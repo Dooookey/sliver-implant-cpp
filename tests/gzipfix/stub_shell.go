@@ -15,11 +15,87 @@ import (
 )
 
 const (
-	stubMsgShellReq   = 20
-	stubMsgShell      = 21
-	stubMsgTunnelData = 22
-	stubShellTunnel   = 4242
+	stubMsgShellReq     = 20
+	stubMsgShell        = 21
+	stubMsgTunnelData   = 22
+	stubShellTunnel     = 4242
+	stubMsgBeaconReg    = 93
+	stubMsgBeaconTasks  = 94
+	stubBeaconTaskID    = 7
+	stubBeaconTaskLsMsg = 5
 )
+
+// stubFields is the minimal protobuf reader the beacon checks need: scalars by
+// field number and every length-delimited occurrence (repeated fields).
+type stubFields struct {
+	varints map[uint64]uint64
+	bytes   map[uint64][][]byte
+}
+
+func stubParseFields(b []byte) stubFields {
+	f := stubFields{varints: map[uint64]uint64{}, bytes: map[uint64][][]byte{}}
+	i := 0
+	for i < len(b) {
+		key, n := uvarint2(b[i:])
+		if n <= 0 {
+			break
+		}
+		i += n
+		field := key >> 3
+		switch key & 7 {
+		case 0:
+			v, n2 := uvarint2(b[i:])
+			if n2 <= 0 {
+				return f
+			}
+			i += n2
+			f.varints[field] = v
+		case 2:
+			l, n2 := uvarint2(b[i:])
+			if n2 <= 0 || int(l)+i+n2 > len(b) {
+				return f
+			}
+			i += n2
+			f.bytes[field] = append(f.bytes[field], b[i:i+int(l)])
+			i += int(l)
+		case 1:
+			if i+8 > len(b) {
+				return f
+			}
+			i += 8
+		case 5:
+			if i+4 > len(b) {
+				return f
+			}
+			i += 4
+		default:
+			return f
+		}
+	}
+	return f
+}
+
+func (f stubFields) firstBytes(field uint64) []byte {
+	if v, ok := f.bytes[field]; ok && len(v) > 0 {
+		return v[0]
+	}
+	return nil
+}
+
+func (f stubFields) count(field uint64) int { return len(f.bytes[field]) }
+
+// stubBeaconTasksReply builds BeaconTasks{ID=1, Tasks=2(repeated Envelope),
+// NextCheckin=3} carrying one Ls request, which is what a listener sends back on
+// a check-in that has nothing pending.
+func stubBeaconTasksReply(beaconID []byte) []byte {
+	lsTask := stubEnvelopeBytes(stubBeaconTaskID, stubBeaconTaskLsMsg,
+		stubFieldBytes(nil, 1, []byte(".")))
+	var b []byte
+	b = stubFieldBytes(b, 1, beaconID)
+	b = stubFieldBytes(b, 2, lsTask)
+	b = stubFieldVarint(b, 3, 1)
+	return stubEnvelopeBytes(0, stubMsgBeaconTasks, b)
+}
 
 func stubUvarint(buf []byte, v uint64) []byte {
 	for v >= 0x80 {

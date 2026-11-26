@@ -19,7 +19,10 @@ param(
   # Burst case: the stub hands out a shell request and feeds it a command that
   # produces ~200 KB, so the implant's reader thread emits many TunnelData frames.
   # This is what proves the batched flush (few writes, many frames).
-  [switch]$ShellBurst
+  [switch]$ShellBurst,
+  # Beacon case: the build carries beacon=true and the stub drives
+  # BeaconRegister(93)/BeaconTasks(94): register -> task -> result on a later check-in.
+  [switch]$Beacon
 )
 
 $ErrorActionPreference = "Stop"
@@ -86,6 +89,9 @@ $env:STUB_SIGN = $(if ($UnsignedBody) { "0" } else { "1" })
 if ($ShellBurst) {
   Remove-Item Env:STUB_TASK -ErrorAction SilentlyContinue
   $env:STUB_SHELL = "1"
+} elseif ($Beacon) {
+  Remove-Item Env:STUB_TASK -ErrorAction SilentlyContinue
+  Remove-Item Env:STUB_SHELL -ErrorAction SilentlyContinue
 } else {
   $env:STUB_TASK = "082a10051a030a012e"
   Remove-Item Env:STUB_SHELL -ErrorAction SilentlyContinue
@@ -105,10 +111,12 @@ try {
     name                  = "stub-implant"
     build_id              = "stub-selftest"
     strategy              = "s"
-    beacon                = $false
+    beacon                = [bool]$Beacon
     poll_timeout          = 0
     reconnect_interval_ns = 60000000000
-    beacon_interval_ns    = 0
+    # A beacon build validates its interval, so a beacon case needs a real one. 2 s
+    # keeps a 25 s window worth several check-ins.
+    beacon_interval_ns    = $(if ($Beacon) { 2000000000 } else { 0 })
     beacon_jitter_ns      = 0
     max_connection_errors = 1000
     features              = @{ mtls = $false; http = $true; dns = $false; wg = $false; pivot = $false }
@@ -148,7 +156,7 @@ try {
   $exe = Join-Path $work "bin\implant.exe"
   Write-Host "==> running the implant against the stub"
   $job = Start-Job -ScriptBlock { param($p) & $p 2>&1 } -ArgumentList $exe
-  $runSeconds = if ($ShellBurst) { 30 } else { 15 }
+  $runSeconds = if ($ShellBurst -or $Beacon) { 30 } else { 15 }
   Start-Sleep -Seconds $runSeconds
   $out = Receive-Job -Job $job -ErrorAction SilentlyContinue
   Stop-Job -Job $job -ErrorAction SilentlyContinue
@@ -167,7 +175,19 @@ try {
     Write-Host "    MISSING: STUB ENCODER $($plan.expect) (codec mismatch on the wire)"
     $fail = 1
   }
-  if ($ShellBurst) {
+  if ($Beacon) {
+    # Beacon over HTTP: register, then a task handed out on one check-in must come
+    # back as a result on a later one. This is the beacon×http offline regression.
+    if ($log -notmatch "STUB BEACON REGISTER ok") { Write-Host "    MISSING: STUB BEACON REGISTER ok"; $fail = 1 }
+    if ($log -notmatch "STUB BEACON CHECKIN ok") { Write-Host "    MISSING: STUB BEACON CHECKIN ok"; $fail = 1 }
+    if ($log -notmatch "STUB BEACON TASK queued") { Write-Host "    MISSING: STUB BEACON TASK queued"; $fail = 1 }
+    if ($log -notmatch "STUB BEACON RESULT ok") {
+      Write-Host "    MISSING: STUB BEACON RESULT ok (task result never uploaded)"
+      $fail = 1
+    }
+    if ($fail -ne 0) { throw "http stub selftest failed (beacon case)" }
+    Write-Host "==> beacon case passed (register + check-in + task + result)"
+  } elseif ($ShellBurst) {
     # Burst case: many TunnelData frames must leave in few writes. The implant logs
     # "flushed N frames (M bytes)" per batch, the stub logs the peak number of
     # requests seen on a single connection (keep-alive).

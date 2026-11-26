@@ -57,11 +57,21 @@ type stubState struct {
 	sawPost  int
 	signer   *stubSigner
 	/* Burst driver (STUB_SHELL=1) and keep-alive accounting. */
-	shellQueued   int
-	tunnelFrames  int
-	shellInputAt  int
-	connSeq       int
-	peakPerConn   int
+	shellQueued  int
+	tunnelFrames int
+	shellInputAt int
+	connSeq      int
+	peakPerConn  int
+	/* Beacon driver: remember the registered id, hand out one task, then watch for
+	 * the result coming back on a later check-in. */
+	beaconID             []byte
+	beaconTaskSent       int
+	beaconResultReported int
+}
+
+// envelopeData returns Envelope.Data (field 3).
+func envelopeData(env []byte) []byte {
+	return stubParseFields(env).firstBytes(3)
 }
 
 func stubEncrypt(key, plaintext []byte) ([]byte, error) {
@@ -313,6 +323,42 @@ func (s *stubState) handle(w http.ResponseWriter, r *http.Request) {
 		if id, typ, ok := stubEnvelope(plaintext); ok && typ != 0 {
 			if typ == 6 { // MsgLs
 				fmt.Printf("STUB RESULT ok: type=%d id=%d\n", typ, id)
+			} else if typ == stubMsgBeaconReg {
+				// BeaconRegister{ID=1, Interval=2, Jitter=3, Name=...}
+				f := stubParseFields(envelopeData(plaintext))
+				id := f.firstBytes(1)
+				fmt.Printf("STUB BEACON REGISTER ok: id=%q interval=%d jitter=%d\n",
+					string(id), int64(f.varints[2]), int64(f.varints[3]))
+				s.mu.Lock()
+				if s.beaconID == nil && len(id) != 0 {
+					s.beaconID = append([]byte(nil), id...)
+				}
+				s.mu.Unlock()
+			} else if typ == stubMsgBeaconTasks {
+				// BeaconTasks{ID=1, Tasks=2(repeated Envelope), NextCheckin=3}: on the
+				// way up, field 2 carries the results the implant is reporting.
+				f := stubParseFields(envelopeData(plaintext))
+				results := f.count(2)
+				fmt.Printf("STUB BEACON CHECKIN ok: tasks=%d\n", results)
+				s.mu.Lock()
+				beaconID := append([]byte(nil), f.firstBytes(1)...)
+				inject := s.beaconTaskSent == 0 && results == 0 && len(beaconID) != 0
+				if inject {
+					s.beaconTaskSent = 1
+					s.queued = append(s.queued, stubBeaconTasksReply(beaconID))
+				}
+				report := results > 0 && s.beaconResultReported == 0
+				if report {
+					s.beaconResultReported = 1
+				}
+				s.mu.Unlock()
+				if inject {
+					fmt.Printf("STUB BEACON TASK queued: type=%d id=%d\n", stubBeaconTaskLsMsg,
+						stubBeaconTaskID)
+				}
+				if report {
+					fmt.Printf("STUB BEACON RESULT ok: results=%d\n", results)
+				}
 			} else if typ == stubMsgShell {
 				fmt.Printf("STUB SHELL ok: type=%d id=%d\n", typ, id)
 				s.mu.Lock()
