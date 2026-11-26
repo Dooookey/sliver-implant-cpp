@@ -34,6 +34,16 @@ int sliver_channel_dial(const char *c2_url, const char *host, uint16_t port,
     return sliver_channel_http_dial(c2_url, age_private_key, server_minisign_pubkey, out,
                                    err, err_len);
   }
+  /* Reserved transports: the seam exists so the scheduler never changes, but the
+   * wire implementation does not. They fail loudly (see the plan document). */
+  if (strncmp(c2_url, "dns://", 6) == 0) {
+    return sliver_channel_dns_dial(c2_url, age_private_key, server_minisign_pubkey, out,
+                                   err, err_len);
+  }
+  if (strncmp(c2_url, "wg://", 5) == 0) {
+    return sliver_channel_wg_dial(c2_url, host, port, age_private_key,
+                                  server_minisign_pubkey, out, err, err_len);
+  }
 
   if (err != NULL && err_len != 0) {
     (void)snprintf(err, err_len, "unsupported transport in %s", c2_url);

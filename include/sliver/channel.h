@@ -57,8 +57,11 @@ struct sliver_channel {
 /* Establishes a channel for the given C2 URL. The scheme selects the
  * implementation:
  *   mtls://  STREAM  TLS1.3 mTLS + "MUX/1" + yamux + signed frame
- *   http://  POLL    HTTP/1.1 POST, one framed envelope per request/response
- *   https:// POLL    reserved (not implemented yet: reports an error)
+ *   http://  POLL    HTTP/1.1 POST, one envelope per request/response
+ *   https:// POLL    same over TLS (no client cert, no server verification; the
+ *                    envelope signature is the real authentication)
+ *   dns://   POLL    reserved: fails with an explicit "not implemented" reason
+ *   wg://    STREAM  reserved: same
  * On success *out is set and 0 returned; otherwise -1 with a printable reason.
  *
  * POLL channels keep the scheduler unchanged: send() performs the round trip and
@@ -77,6 +80,23 @@ int sliver_channel_mtls_dial(const char *host, uint16_t port, const char *ca_pem
 int sliver_channel_http_dial(const char *c2_url, const char *age_private_key,
                              const char *server_minisign_pubkey, sliver_channel_t **out,
                              char *err, size_t err_len);
+
+/* DNS C2 (POLL): one round trip carries a batch of queries; the scheduler keeps
+ * calling send()/recv() exactly as it does for HTTP. Reserved seam: the wire
+ * protocol (dnspb messages, base32 subdomains, TXT/AAAA, split buffers) is
+ * described in docs/refactor/26-dns-wg-transport-plan.md and is not implemented
+ * yet - the dial returns -1 with a precise reason instead of pretending. */
+int sliver_channel_dns_dial(const char *c2_url, const char *age_private_key,
+                            const char *server_minisign_pubkey, sliver_channel_t **out,
+                            char *err, size_t err_len);
+
+/* WireGuard C2 (STREAM): the envelope framing inside the tunnel is the same
+ * "MUX/1" + yamux + signed frame pipeline channel_mtls.c already implements, so
+ * only the device/noise/key-exchange layer is missing (see the plan document). */
+int sliver_channel_wg_dial(const char *c2_url, const char *host, uint16_t port,
+                           const char *age_private_key,
+                           const char *server_minisign_pubkey, sliver_channel_t **out,
+                           char *err, size_t err_len);
 
 /* Closes and frees a channel returned by sliver_channel_dial. */
 void sliver_channel_free(sliver_channel_t *c);
