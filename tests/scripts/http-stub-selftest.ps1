@@ -15,7 +15,11 @@ param(
   [string]$Encoder = "AUTO",
   # Negative case: the stub answers polls with an unverifiable (all zero) signature
   # header, so the implant must refuse the body and never dispatch the task.
-  [switch]$UnsignedBody
+  [switch]$UnsignedBody,
+  # Burst case: the stub hands out a shell request and feeds it a command that
+  # produces ~200 KB, so the implant's reader thread emits many TunnelData frames.
+  # This is what proves the batched flush (few writes, many frames).
+  [switch]$ShellBurst
 )
 
 $ErrorActionPreference = "Stop"
@@ -77,8 +81,15 @@ Remove-Item -Force $signerPub -ErrorAction SilentlyContinue
 $env:STUB_SIGNER_PUB = $signerPub
 $env:STUB_SIGN = $(if ($UnsignedBody) { "0" } else { "1" })
 # Queue one Ls request: Envelope{ID=42, Type=5 (LsReq), Data={Path="."}} so the
-# implant has to dispatch it and post the Ls response back.
-$env:STUB_TASK = "082a10051a030a012e"
+# implant has to dispatch it and post the Ls response back. The burst case lets the
+# stub drive a shell instead, so no Ls task is queued there.
+if ($ShellBurst) {
+  Remove-Item Env:STUB_TASK -ErrorAction SilentlyContinue
+  $env:STUB_SHELL = "1"
+} else {
+  $env:STUB_TASK = "082a10051a030a012e"
+  Remove-Item Env:STUB_SHELL -ErrorAction SilentlyContinue
+}
 $stubLog = Join-Path $build "stub.log"
 $stub = Start-Process -FilePath (Join-Path $build "gzipfix.exe") -ArgumentList "stub" `
   -PassThru -NoNewWindow -RedirectStandardOutput $stubLog `
@@ -137,7 +148,8 @@ try {
   $exe = Join-Path $work "bin\implant.exe"
   Write-Host "==> running the implant against the stub"
   $job = Start-Job -ScriptBlock { param($p) & $p 2>&1 } -ArgumentList $exe
-  Start-Sleep -Seconds 15
+  $runSeconds = if ($ShellBurst) { 30 } else { 15 }
+  Start-Sleep -Seconds $runSeconds
   $out = Receive-Job -Job $job -ErrorAction SilentlyContinue
   Stop-Job -Job $job -ErrorAction SilentlyContinue
   Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
@@ -155,7 +167,28 @@ try {
     Write-Host "    MISSING: STUB ENCODER $($plan.expect) (codec mismatch on the wire)"
     $fail = 1
   }
-  if ($UnsignedBody) {
+  if ($ShellBurst) {
+    # Burst case: many TunnelData frames must leave in few writes. The implant logs
+    # "flushed N frames (M bytes)" per batch, the stub logs the peak number of
+    # requests seen on a single connection (keep-alive).
+    if ($log -notmatch "STUB SHELL ok") { Write-Host "    MISSING: STUB SHELL ok"; $fail = 1 }
+    if ($log -notmatch "STUB BURST ok: frames=(\d+) peak_per_conn=(\d+)") {
+      Write-Host "    MISSING: STUB BURST ok (the implant never posted tunnel frames)"
+      $fail = 1
+    } else {
+      $peak = [int]$Matches[2]
+      if ($peak -lt 2) {
+        Write-Host "    TOO LOW: peak_per_conn=$peak (keep-alive is not in effect)"
+        $fail = 1
+      }
+    }
+    if ($implantLog -notmatch "flushed ([2-9]|\d{2,}) frames") {
+      Write-Host "    MISSING: a multi-frame flush (batching is not in effect)"
+      $fail = 1
+    }
+    if ($fail -ne 0) { throw "http stub selftest failed (burst case)" }
+    Write-Host "==> burst case passed: tunnel frames were batched into few writes"
+  } elseif ($UnsignedBody) {
     # Negative case: the poll body carries no valid minisign signature, so the
     # implant must drop it. Passing this means the signature check is live.
     if ($log -match "STUB RESULT ok") {
@@ -182,5 +215,5 @@ try {
   }
 } finally {
   if ($stub -and -not $stub.HasExited) { Stop-Process -Id $stub.Id -Force }
-  Remove-Item Env:STUB_ADDR, Env:STUB_SERVER_ID, Env:STUB_PEER_ID, Env:STUB_COOKIE, Env:STUB_ENC_MAP, Env:STUB_SIGN, Env:STUB_SIGNER_PUB -ErrorAction SilentlyContinue
+  Remove-Item Env:STUB_ADDR, Env:STUB_SERVER_ID, Env:STUB_PEER_ID, Env:STUB_COOKIE, Env:STUB_ENC_MAP, Env:STUB_SIGN, Env:STUB_SIGNER_PUB, Env:STUB_SHELL, Env:STUB_TASK -ErrorAction SilentlyContinue
 }

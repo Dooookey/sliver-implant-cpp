@@ -1,4 +1,4 @@
-﻿/* sliver/http_session.h - Sliver HTTP(S) C2 session layer.
+/* sliver/http_session.h - Sliver HTTP(S) C2 session layer.
  *
  * Wraps the real listener's session handshake (age key exchange -> cookie) and
  * its encoder + CipherContext payload format, so a scheduler can keep using plain
@@ -34,6 +34,21 @@ typedef struct {
   long long poll_timeout_ns;
   int timeout_ms; /* current request timeout (long poll for GET) */
   int established;
+
+  /* Keep-alive connections. POSTs and the long-poll GET never share one: a
+   * blocking poll would stall the send pipeline. Opaque here; the transport owns
+   * the layout (session_conn_t in http_session.c). */
+  void *post_conn;
+  void *poll_conn;
+
+  /* Coalescing queue: complete HTTP requests waiting for a flush (see
+   * SLIVER_HTTP_SESSION_FLUSH_WINDOW_MS). Batching is a latency optimisation
+   * only; every queued request is already framed and encoded. */
+  unsigned char *pending;
+  size_t pending_len;
+  size_t pending_cap;
+  size_t pending_count;
+  long long pending_since_ms;
 } sliver_http_session_t;
 
 int sliver_http_session_init(sliver_http_session_t *s, const char *host, uint16_t port,
@@ -49,10 +64,17 @@ int sliver_http_session_exchange(sliver_http_session_t *s, const char *method,
 /* HTTPSessionInit + age key exchange + POST; 0 on success. */
 int sliver_http_session_establish(sliver_http_session_t *s);
 
-/* Sends one envelope (POST, expects 202/204). */
+/* Queues one envelope (POST, expects 202/204). The request may be held for up to
+ * SLIVER_HTTP_SESSION_FLUSH_WINDOW_MS so that a burst of frames goes out in one
+ * pipelined write; a beacon build always flushes immediately. 0 on success. */
 int sliver_http_session_send(sliver_http_session_t *s, const void *envelope, size_t len);
 
-/* Polls: 0 = envelope in env_out, 1 = idle (204), -1 = stale/failed. */
+/* Writes everything queued and drains the responses. 0 when the queue is empty or
+ * fully acknowledged, -1 on a link failure (the queue is dropped either way). */
+int sliver_http_session_flush(sliver_http_session_t *s);
+
+/* Polls: 0 = envelope in env_out, 1 = idle or a body that had to be dropped,
+ * -1 = the link must be rebuilt (stale session / transport failure). */
 int sliver_http_session_recv(sliver_http_session_t *s, sliver_buf_t *env_out);
 
 void sliver_http_session_close(sliver_http_session_t *s);

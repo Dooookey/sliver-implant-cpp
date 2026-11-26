@@ -21,21 +21,26 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"filippo.io/age"
 	"golang.org/x/crypto/chacha20poly1305"
 )
+
+var stubConnCounter int32
 
 type stubSession struct {
 	key []byte
@@ -51,6 +56,12 @@ type stubState struct {
 	queued   [][]byte
 	sawPost  int
 	signer   *stubSigner
+	/* Burst driver (STUB_SHELL=1) and keep-alive accounting. */
+	shellQueued   int
+	tunnelFrames  int
+	shellInputAt  int
+	connSeq       int
+	peakPerConn   int
 }
 
 func stubEncrypt(key, plaintext []byte) ([]byte, error) {
@@ -155,8 +166,7 @@ func stubEnvelope(b []byte) (id, typ uint64, ok bool) {
 	return id, typ, true
 }
 
-func uvarint2(b []byte) (uint64, int) {
-	var v uint64
+func uvarint2(b []byte) (uint64, int) {	var v uint64
 	var shift uint
 	for i := 0; i < len(b); i++ {
 		v |= uint64(b[i]&0x7f) << shift
@@ -170,6 +180,37 @@ func uvarint2(b []byte) (uint64, int) {
 	}
 	return 0, -1
 }
+func (s *stubState) connState(r *http.Request) *stubConnState {
+	if v := r.Context().Value(stubConnKeyT{}); v != nil {
+		return v.(*stubConnState)
+	}
+	return &stubConnState{}
+}
+
+func (s *stubState) connIndex(r *http.Request) int {
+	return s.connState(r).idx
+}
+
+// connRequestNo counts requests on the connection this request arrived on, which
+// is the observable keep-alive effect (N requests, one TCP connection).
+func (s *stubState) connRequestNo(r *http.Request) int32 {
+	c := s.connState(r)
+	n := atomic.AddInt32(&c.reqs, 1)
+	s.mu.Lock()
+	if int(n) > s.peakPerConn {
+		s.peakPerConn = int(n)
+	}
+	s.mu.Unlock()
+	return n
+}
+
+type stubConnState struct {
+	idx  int
+	reqs int32
+}
+
+type stubConnKeyT struct{}
+
 func (s *stubState) handle(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 8<<20))
 
@@ -264,14 +305,49 @@ func (s *stubState) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Lock()
 		s.sawPost++
+		firstPost := s.sawPost == 1
 		s.mu.Unlock()
-		fmt.Printf("STUB POST ok: %d bytes\n", len(plaintext))
+		reqOnConn := s.connRequestNo(r)
+		fmt.Printf("STUB POST ok: %d bytes (conn=%d req=%d)\n", len(plaintext),
+			s.connIndex(r), reqOnConn)
 		if id, typ, ok := stubEnvelope(plaintext); ok && typ != 0 {
 			if typ == 6 { // MsgLs
 				fmt.Printf("STUB RESULT ok: type=%d id=%d\n", typ, id)
+			} else if typ == stubMsgShell {
+				fmt.Printf("STUB SHELL ok: type=%d id=%d\n", typ, id)
+				s.mu.Lock()
+				if s.shellInputAt == 0 {
+					s.shellInputAt = 1
+					s.queued = append(s.queued, stubShellInput(0, stubShellCommand()))
+				}
+				s.mu.Unlock()
+			} else if typ == stubMsgTunnelData {
+				s.mu.Lock()
+				s.tunnelFrames++
+				frames := s.tunnelFrames
+				s.mu.Unlock()
+				if frames <= 3 || frames%10 == 0 {
+					fmt.Printf("STUB TUNNEL ok: frames=%d len=%d\n", frames, len(plaintext))
+				}
+				if frames == 5 {
+					s.mu.Lock()
+					peak := s.peakPerConn
+					s.mu.Unlock()
+					fmt.Printf("STUB BURST ok: frames=%d peak_per_conn=%d\n", frames, peak)
+				}
 			} else {
 				fmt.Printf("STUB ENVELOPE ok: type=%d id=%d\n", typ, id)
 			}
+		}
+		// The burst driver starts once the implant has registered: queue the shell
+		// request so the first poll hands it out.
+		if firstPost && stubShellEnabled() {
+			s.mu.Lock()
+			if s.shellQueued == 0 {
+				s.shellQueued = 1
+				s.queued = append(s.queued, stubShellReq())
+			}
+			s.mu.Unlock()
 		}
 		w.WriteHeader(http.StatusAccepted)
 	case http.MethodGet:
@@ -367,7 +443,17 @@ func runStub() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", state.handle)
 	fmt.Printf("STUB listening on %s (cookie %s, signing=%v)\n", addr, cookie, sign)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	// ConnContext gives every request a per-connection counter, which is how the
+	// harness observes keep-alive (many requests, few connections).
+	srv := &http.Server{
+		Addr:    addr,
+		Handler: mux,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			idx := int(atomic.AddInt32(&stubConnCounter, 1))
+			return context.WithValue(ctx, stubConnKeyT{}, &stubConnState{idx: idx})
+		},
+	}
+	if err := srv.ListenAndServe(); err != nil {
 		fmt.Println("stub:", err)
 		os.Exit(1)
 	}

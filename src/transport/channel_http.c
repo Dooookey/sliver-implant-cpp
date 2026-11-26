@@ -1,4 +1,4 @@
-﻿/* src/transport/channel_http.c - POLL channel over HTTP(S)/1.1.
+/* src/transport/channel_http.c - POLL channel over HTTP(S)/1.1.
  *
  * One request carries one signed envelope; the response body carries at most one
  * reply envelope. That is how Sliver's HTTP transport behaves, so a scheduler
@@ -808,8 +808,16 @@ static int http_session_send_cb(sliver_channel_t *c, const void *envelope, size_
 static int http_session_recv_cb(sliver_channel_t *c, sliver_buf_t *env_out) {
   http_channel_t *h = (http_channel_t *)c->state;
   int rc = sliver_http_session_recv(&h->sess, env_out);
-  /* Scheduler contract: -1 means "no envelope right now, keep looping". */
-  return rc == 1 ? -1 : rc;
+  /* Scheduler contract: -1 means "no envelope right now, keep looping" and 1 means
+   * "the link is gone, reconnect". The session layer distinguishes an idle poll or
+   * a body it had to drop (1) from a transport failure (-1). */
+  if (rc == 1) {
+    return -1;
+  }
+  if (rc < 0) {
+    return 1;
+  }
+  return rc;
 }
 
 static void http_session_close_cb(sliver_channel_t *c) {
