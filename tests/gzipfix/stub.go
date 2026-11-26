@@ -5,15 +5,18 @@ package main
 //   POST, no cookie : HTTPSessionInit (age key exchange) -> 200 + Set-Cookie,
 //                     body = CipherCtx.Encrypt(session id)
 //   POST, cookie    : CipherCtx.Decrypt(envelope) -> 202
-//   GET,  cookie    : 200 with [74B header][CipherCtx.Encrypt(envelope)] or 204
+//   GET,  cookie    : 200 with CipherCtx.Encrypt(envelope) (i.e. a 74 byte minisign
+//                     signature followed by nonce||AEAD) or 204
 //
 // Configuration comes from the environment so the PowerShell harness can drive it
 // without flag plumbing:
-//   STUB_ADDR       listen address (default 127.0.0.1:9780)
-//   STUB_SERVER_ID  age identity of the "server" (AGE-SECRET-KEY-1...)
-//   STUB_PEER_ID    age identity of the "implant" (for the HMAC check)
-//   STUB_COOKIE     cookie name (default "sid")
-//   STUB_TASK       optional hex-encoded envelope to hand out on the first poll
+//   STUB_ADDR        listen address (default 127.0.0.1:9780)
+//   STUB_SERVER_ID   age identity of the "server" (AGE-SECRET-KEY-1...)
+//   STUB_PEER_ID     age identity of the "implant" (for the HMAC check)
+//   STUB_COOKIE      cookie name (default "sid")
+//   STUB_TASK        optional hex-encoded envelope to hand out on the first poll
+//   STUB_SIGNER_PUB  path to write the minisign public key file for the build config
+//   STUB_SIGN        "0" sends an unsigned (all zero) header instead of signing
 
 import (
 	"bytes"
@@ -47,6 +50,7 @@ type stubState struct {
 	cookie   string
 	queued   [][]byte
 	sawPost  int
+	signer   *stubSigner
 }
 
 func stubEncrypt(key, plaintext []byte) ([]byte, error) {
@@ -240,6 +244,7 @@ func (s *stubState) handle(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(enc)
 		}
 		fmt.Printf("STUB SESSION ok: %s\n", id)
+		fmt.Printf("STUB ENCODER %s\n", codec.Name())
 		return
 	}
 
@@ -301,13 +306,14 @@ func (s *stubState) handle(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		header := make([]byte, 74) // mirrors the listener's minisign prefix
+		// Mirror server/c2/http.go pollHandler: the response body is
+		// encoder.Encode([74B minisign signature][ciphertext]).
+		body := s.signer.seal(ct)
 		w.WriteHeader(http.StatusOK)
-		if enc, eerr := codec.Encode(ct); eerr == nil {
-			_, _ = w.Write(header)
+		if enc, eerr := codec.Encode(body); eerr == nil {
 			_, _ = w.Write(enc)
 		}
-		fmt.Printf("STUB POLL ok: %d bytes\n", len(task))
+		fmt.Printf("STUB POLL ok: %d bytes (signed=%v)\n", len(task), s.signer.sign)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
@@ -343,15 +349,24 @@ func runStub() {
 	if cookie == "" {
 		cookie = "sid"
 	}
+	sign := os.Getenv("STUB_SIGN") != "0"
+	signer := newStubSigner(serverIDText, sign)
+	if pubPath := os.Getenv("STUB_SIGNER_PUB"); pubPath != "" {
+		if err := os.WriteFile(pubPath, []byte(signer.publicKeyText()), 0o600); err != nil {
+			fmt.Println("stub: cannot write the signer public key:", err)
+			os.Exit(2)
+		}
+	}
 	state := &stubState{
 		sessions: map[string]*stubSession{},
 		serverID: identity,
 		peerID:   peerID,
 		cookie:   cookie,
+		signer:   signer,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", state.handle)
-	fmt.Printf("STUB listening on %s (cookie %s)\n", addr, cookie)
+	fmt.Printf("STUB listening on %s (cookie %s, signing=%v)\n", addr, cookie, sign)
 	if err := http.ListenAndServe(addr, mux); err != nil {
 		fmt.Println("stub:", err)
 		os.Exit(1)

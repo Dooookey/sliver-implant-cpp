@@ -1,19 +1,50 @@
-﻿# http-stub-selftest.ps1 - offline regression for the HTTP C2 protocol.
+# http-stub-selftest.ps1 - offline regression for the HTTP C2 protocol.
 #
 # Starts tests/gzipfix's listener stub (real age exchange + CipherContext +
 # cookie semantics), builds an implant whose HTTP config points at it, runs it and
 # asserts the session handshake plus at least one authenticated POST.
 #
 #   pwsh -File tests/scripts/http-stub-selftest.ps1 -Port 9780
+#   pwsh -File tests/scripts/http-stub-selftest.ps1 -Port 9780 -Encoder HEX
 param(
   [int]$Port = 9780,
-  [string]$Address = "127.0.0.1"
+  [string]$Address = "127.0.0.1",
+  # Codec for this run. AUTO lets the implant pick at run time (base64, because the
+  # configuration below carries an id for it); every other name pins the codec
+  # through -DSLIVER_HTTP_ENCODER so the stub and the implant must agree on it.
+  [string]$Encoder = "AUTO",
+  # Negative case: the stub answers polls with an unverifiable (all zero) signature
+  # header, so the implant must refuse the body and never dispatch the task.
+  [switch]$UnsignedBody
 )
 
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $build = Join-Path $root "build"
 $work = Join-Path $build "stub-implant"
+# Fresh build directory per run: a stale CMake cache or object file could keep an
+# earlier encoder pin (the "incremental build links the old sliver_core.lib"
+# pitfall in docs/refactor/25-handoff.md).
+Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+
+# The ids below are the ones written into the test configuration's encoders{}
+# block; STUB_ENC_MAP tells the stub which codec each id means (mirroring the
+# listener's EncoderFromNonce lookup).
+$encoders = @{ base64 = 101; base58 = 102; base32 = 103; hex = 104; english = 105; gzip = 106; png = 107 }
+$encoderPlan = @{
+  AUTO   = @{ map = "$($encoders.base64):base64"; expect = "base64"; pin = "AUTO" }
+  NOP    = @{ map = "";                          expect = "nop";    pin = "NOP" }
+  BASE64 = @{ map = "$($encoders.base64):base64"; expect = "base64"; pin = "BASE64" }
+  HEX    = @{ map = "$($encoders.hex):hex";       expect = "hex";    pin = "HEX" }
+  BASE32 = @{ map = "$($encoders.base32):base32"; expect = "base32"; pin = "BASE32" }
+  GZIP   = @{ map = "$($encoders.gzip):gzip";     expect = "gzip";   pin = "GZIP" }
+}
+$encName = $Encoder.ToUpperInvariant()
+if (-not $encoderPlan.ContainsKey($encName)) {
+  throw "unknown -Encoder '$Encoder' (AUTO|NOP|BASE64|HEX|BASE32|GZIP)"
+}
+$plan = $encoderPlan[$encName]
+Write-Host "==> encoder under test: $encName (expects the stub to use '$($plan.expect)')"
 
 Write-Host "==> building the stub + fixture tool"
 Push-Location (Join-Path $root "tests\gzipfix")
@@ -35,6 +66,16 @@ $env:STUB_ADDR = "${Address}:${Port}"
 $env:STUB_SERVER_ID = $serverId
 $env:STUB_PEER_ID = $peerId
 $env:STUB_COOKIE = "sid"
+# Which codec each encoder id means, so the stub decodes exactly like the listener
+# would (EncoderFromNonce -> registry lookup).
+$env:STUB_ENC_MAP = $plan.map
+# The listener signs every poll body with its minisign key; the stub derives the
+# same kind of key from its age identity and writes the public half here so it can
+# be injected into the build (minisign_server_public_key).
+$signerPub = Join-Path $build "stub-signer.pub"
+Remove-Item -Force $signerPub -ErrorAction SilentlyContinue
+$env:STUB_SIGNER_PUB = $signerPub
+$env:STUB_SIGN = $(if ($UnsignedBody) { "0" } else { "1" })
 # Queue one Ls request: Envelope{ID=42, Type=5 (LsReq), Data={Path="."}} so the
 # implant has to dispatch it and post the Ls response back.
 $env:STUB_TASK = "082a10051a030a012e"
@@ -45,6 +86,8 @@ $stub = Start-Process -FilePath (Join-Path $build "gzipfix.exe") -ArgumentList "
 
 try {
   Start-Sleep -Seconds 2
+  if (-not (Test-Path $signerPub)) { throw "the stub did not write its minisign public key" }
+  $serverMinisignPub = (Get-Content $signerPub -Raw).Trim()
 
   Write-Host "==> writing the build configuration"
   $config = @{
@@ -69,7 +112,7 @@ try {
       peer_private_key         = $peerId
       peer_public_key_signature = ""
       age_server_public_key    = $serverPub
-      minisign_server_public_key = "RWQdummykeyforthestubtestonly000000000000000000000000000000000000="
+      minisign_server_public_key = $serverMinisignPub
       mtls_ca_cert             = ""
       mtls_cert                = ""
       mtls_key                 = ""
@@ -85,7 +128,8 @@ try {
 
   Write-Host "==> configure + build"
   & cmake -S $root -B $work -G "Visual Studio 17 2022" -A x64 `
-      "-DSLIVER_CONFIG_JSON=$configPath" -DIMPLANT_FORMAT=exe -DIMPLANT_DEBUG_LOG=ON -DBUILD_TESTING=OFF
+      "-DSLIVER_CONFIG_JSON=$configPath" "-DSLIVER_HTTP_ENCODER=$($plan.pin)" `
+      -DIMPLANT_FORMAT=exe -DIMPLANT_DEBUG_LOG=ON -DBUILD_TESTING=OFF
   if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
   & cmake --build $work --config Release
   if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
@@ -98,15 +142,45 @@ try {
   Stop-Job -Job $job -ErrorAction SilentlyContinue
   Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
   $out | ForEach-Object { Write-Host $_ }
+  # -match on an array filters it, so collapse the log first.
+  $implantLog = ($out | Out-String)
 
   $log = Get-Content $stubLog -Raw -ErrorAction SilentlyContinue
   $fail = 0
   if ($log -notmatch "STUB SESSION ok") { Write-Host "    MISSING: STUB SESSION ok"; $fail = 1 }
   if ($log -notmatch "STUB POST ok") { Write-Host "    MISSING: STUB POST ok"; $fail = 1 }
-  if ($log -notmatch "STUB RESULT ok") { Write-Host "    MISSING: STUB RESULT ok (task dispatch + result upload)"; $fail = 1 }
-  if ($fail -ne 0) { throw "http stub selftest failed" }
-  Write-Host "==> http stub selftest passed (session + authenticated post)"
+  # A silent fall back to NOP (identity) would still pass the checks below, so pin
+  # down the codec the stub actually selected for this session.
+  if ($log -notmatch "STUB ENCODER $($plan.expect)") {
+    Write-Host "    MISSING: STUB ENCODER $($plan.expect) (codec mismatch on the wire)"
+    $fail = 1
+  }
+  if ($UnsignedBody) {
+    # Negative case: the poll body carries no valid minisign signature, so the
+    # implant must drop it. Passing this means the signature check is live.
+    if ($log -match "STUB RESULT ok") {
+      Write-Host "    UNEXPECTED: STUB RESULT ok (an unverified body was dispatched)"
+      $fail = 1
+    }
+    if ($implantLog -notmatch "signature invalid") {
+      Write-Host "    MISSING: the implant did not report the bad signature"
+      $fail = 1
+    }
+    if ($fail -ne 0) { throw "http stub selftest failed (negative case)" }
+    Write-Host "==> negative case passed: the unsigned poll body was rejected"
+  } else {
+    if ($log -notmatch "STUB RESULT ok") {
+      Write-Host "    MISSING: STUB RESULT ok (task dispatch + result upload)"
+      $fail = 1
+    }
+    if ($log -notmatch "STUB POLL ok: \d+ bytes \(signed=true\)") {
+      Write-Host "    MISSING: a signed poll body"
+      $fail = 1
+    }
+    if ($fail -ne 0) { throw "http stub selftest failed" }
+    Write-Host "==> http stub selftest passed (session + authenticated post, encoder $($plan.expect))"
+  }
 } finally {
   if ($stub -and -not $stub.HasExited) { Stop-Process -Id $stub.Id -Force }
-  Remove-Item Env:STUB_ADDR, Env:STUB_SERVER_ID, Env:STUB_PEER_ID, Env:STUB_COOKIE -ErrorAction SilentlyContinue
+  Remove-Item Env:STUB_ADDR, Env:STUB_SERVER_ID, Env:STUB_PEER_ID, Env:STUB_COOKIE, Env:STUB_ENC_MAP, Env:STUB_SIGN, Env:STUB_SIGNER_PUB -ErrorAction SilentlyContinue
 }

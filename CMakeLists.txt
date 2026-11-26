@@ -9,6 +9,37 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 include(SliverOptions)
 include(SliverWarnings)
 
+# --- HTTP session encoder pin ---------------------------------------------
+# SLIVER_HTTP_ENCODER pins http_session.c's codec (see cmake/SliverOptions.cmake).
+# The C side compares against the sliver_encoder_kind_t ordinal from
+# include/sliver/crypto.h, so translate the name here and keep the numbers in one
+# place.
+string(TOUPPER "${SLIVER_HTTP_ENCODER}" _sliver_http_encoder)
+if(_sliver_http_encoder STREQUAL "AUTO")
+  set(SLIVER_HTTP_SESSION_ENCODER_DEF -1)
+elseif(_sliver_http_encoder STREQUAL "NOP")
+  set(SLIVER_HTTP_SESSION_ENCODER_DEF 0)
+elseif(_sliver_http_encoder STREQUAL "BASE64")
+  set(SLIVER_HTTP_SESSION_ENCODER_DEF 1)
+elseif(_sliver_http_encoder STREQUAL "BASE58")
+  set(SLIVER_HTTP_SESSION_ENCODER_DEF 2)
+elseif(_sliver_http_encoder STREQUAL "BASE32")
+  set(SLIVER_HTTP_SESSION_ENCODER_DEF 3)
+elseif(_sliver_http_encoder STREQUAL "HEX")
+  set(SLIVER_HTTP_SESSION_ENCODER_DEF 4)
+elseif(_sliver_http_encoder STREQUAL "ENGLISH")
+  set(SLIVER_HTTP_SESSION_ENCODER_DEF 5)
+elseif(_sliver_http_encoder STREQUAL "GZIP")
+  set(SLIVER_HTTP_SESSION_ENCODER_DEF 6)
+elseif(_sliver_http_encoder STREQUAL "PNG")
+  set(SLIVER_HTTP_SESSION_ENCODER_DEF 7)
+else()
+  message(FATAL_ERROR
+    "SLIVER_HTTP_ENCODER='${SLIVER_HTTP_ENCODER}' is not one of "
+    "AUTO|NOP|BASE64|BASE58|BASE32|HEX|ENGLISH|GZIP|PNG")
+endif()
+message(STATUS "sliver http session encoder: ${_sliver_http_encoder} (${SLIVER_HTTP_SESSION_ENCODER_DEF})")
+
 option(IMPLANT_CRYPTO "Build the crypto layer (mbedTLS + monocypher)" ON)
 
 # ---------------------------------------------------------------------------
@@ -170,6 +201,7 @@ endif()
 sliver_apply_warnings(sliver_core)
 target_compile_definitions(sliver_core PRIVATE _CRT_SECURE_NO_WARNINGS
   SLIVER_BUILD_SEED="${SLIVER_BUILD_SEED}"
+  SLIVER_HTTP_SESSION_ENCODER=${SLIVER_HTTP_SESSION_ENCODER_DEF}
   $<$<BOOL:${WIN32}>:_WIN32_WINNT=0x0601;WIN32_LEAN_AND_MEAN;NOMINMAX>)
 
 # ---------------------------------------------------------------------------

@@ -18,6 +18,13 @@ option(IMPLANT_STRIP       "Strip symbols and section garbage (size)"           
 option(IMPLANT_STATIC_CRT  "Link the C runtime statically (/MT, -static-libgcc)"    ON)
 option(IMPLANT_STATIC_LINK "Fully static ELF link (-static); exe only"              ON)
 
+# HTTP C2 session encoder. AUTO resolves at run time (base64 -> hex -> base32 ->
+# nop, i.e. the first codec the injected configuration carries an id for); any
+# other value pins that codec, which is how the offline encoder regression drives
+# base64/hex/base32/gzip against the listener stub one codec at a time.
+set(SLIVER_HTTP_ENCODER "AUTO" CACHE STRING "HTTP session encoder: AUTO|NOP|BASE64|HEX|BASE32|GZIP")
+set_property(CACHE SLIVER_HTTP_ENCODER PROPERTY STRINGS AUTO NOP BASE64 HEX BASE32 GZIP)
+
 # Platform implementation directory (platform/<dir>/thread.c)
 if(WIN32)
   set(SLIVER_PLATFORM_DIR "win32")
