@@ -31,17 +31,33 @@
 #define SLIVER_BEACON_DEFAULT_INTERVAL_NS 60000000000LL
 
 /* --- pending result queue ------------------------------------------------ */
+/* One bounded queue with two kinds of producer:
+ *
+ *   check-in loop  : RPC results. Must NEVER block - it is the only thread that
+ *                    drains the queue, so blocking here is a self deadlock.
+ *   shell reader   : TunnelData frames. MUST block when the queue is full:
+ *                    dropping a frame leaves a hole in the tunnel's sequence
+ *                    numbering, which the peer can never recover from (it waits
+ *                    for the missing sequence forever).
+ *
+ * So backpressure only ever parks a producer thread; the check-in loop keeps
+ * draining once per interval and wakes the producer after each drop. */
 static sliver_buf_t g_pending[SLIVER_BEACON_MAX_PENDING];
 static size_t g_pending_count = 0;
 static sliver_mutex_t *g_pending_lock = NULL;
+static sliver_cond_t *g_pending_space = NULL; /* signalled after a drain */
+static volatile int g_pending_stop = 0;
 
 static void pending_init(void) {
   if (g_pending_lock == NULL) {
     g_pending_lock = sliver_mutex_create();
   }
+  if (g_pending_space == NULL) {
+    g_pending_space = sliver_cond_create();
+  }
 }
 
-/* Takes ownership of env on success. */
+/* Takes ownership of env on success. Never blocks: for RPC results. */
 static int pending_push(sliver_buf_t *env) {
   int rc = -1;
   if (g_pending_lock != NULL) {
@@ -57,6 +73,30 @@ static int pending_push(sliver_buf_t *env) {
   return rc;
 }
 
+/* Takes ownership of env on success. Waits while the queue is full: this is the
+ * backpressure path used by the shell reader thread only. Returns -1 when the
+ * queue is shutting down or no condition variable is available. */
+static int pending_push_blocking(sliver_buf_t *env) {
+  if (g_pending_lock == NULL || g_pending_space == NULL) {
+    return pending_push(env);
+  }
+  sliver_mutex_lock(g_pending_lock);
+  while (g_pending_count >= SLIVER_BEACON_MAX_PENDING && !g_pending_stop) {
+    if (sliver_cond_wait(g_pending_space, g_pending_lock) != 0) {
+      /* No usable wait primitive: fail instead of spinning at 100% CPU. */
+      sliver_mutex_unlock(g_pending_lock);
+      return -1;
+    }
+  }
+  if (g_pending_stop || g_pending_count >= SLIVER_BEACON_MAX_PENDING) {
+    sliver_mutex_unlock(g_pending_lock);
+    return -1;
+  }
+  g_pending[g_pending_count++] = *env;
+  sliver_mutex_unlock(g_pending_lock);
+  return 0;
+}
+
 static size_t pending_count(void) {
   size_t n;
   if (g_pending_lock != NULL) {
@@ -69,7 +109,28 @@ static size_t pending_count(void) {
   return n;
 }
 
-/* Drops the first n entries (they were just delivered). */
+/* Copies the oldest `max` envelopes out under the lock. The encoder used to read
+ * g_pending[] directly, which raced with a producer appending a new frame. */
+static size_t pending_take(sliver_buf_t *out, size_t max) {
+  size_t n;
+  if (out == NULL || max == 0) {
+    return 0;
+  }
+  if (g_pending_lock != NULL) {
+    sliver_mutex_lock(g_pending_lock);
+  }
+  n = g_pending_count < max ? g_pending_count : max;
+  if (n != 0) {
+    memcpy(out, &g_pending[0], n * sizeof(g_pending[0]));
+  }
+  if (g_pending_lock != NULL) {
+    sliver_mutex_unlock(g_pending_lock);
+  }
+  return n;
+}
+
+/* Drops the first n entries (they were just delivered) and wakes the producers
+ * parked on the backpressure condition. */
 static void pending_drop(size_t n) {
   size_t i;
   if (g_pending_lock != NULL) {
@@ -85,6 +146,23 @@ static void pending_drop(size_t n) {
     memmove(&g_pending[0], &g_pending[n], (g_pending_count - n) * sizeof(g_pending[0]));
   }
   g_pending_count -= n;
+  if (n != 0 && g_pending_space != NULL) {
+    sliver_cond_broadcast(g_pending_space);
+  }
+  if (g_pending_lock != NULL) {
+    sliver_mutex_unlock(g_pending_lock);
+  }
+}
+
+/* Releases parked producers (process teardown). */
+static void pending_stop(void) {
+  if (g_pending_lock != NULL) {
+    sliver_mutex_lock(g_pending_lock);
+  }
+  g_pending_stop = 1;
+  if (g_pending_space != NULL) {
+    sliver_cond_broadcast(g_pending_space);
+  }
   if (g_pending_lock != NULL) {
     sliver_mutex_unlock(g_pending_lock);
   }
@@ -100,6 +178,24 @@ static int beacon_rpc_send(int64_t envelope_id, uint32_t type, const void *data,
     return -1;
   }
   if (pending_push(&env) != 0) {
+    sliver_buf_free(&env);
+    return -1;
+  }
+  return 0;
+}
+
+/* Shell sender for beacon mode: builds a TunnelData envelope and queues it with
+ * backpressure. Called from the shell reader thread only, so parking here is
+ * exactly the intended behaviour (the child's stdout pipe fills up and the child
+ * blocks, instead of us dropping frames or buffering without bound). */
+static int beacon_shell_send(uint32_t type, const void *data, size_t len) {
+  sliver_buf_t env;
+  sliver_buf_init(&env);
+  if (sliver_envelope_encode(&env, 0, type, data, len) != 0) {
+    sliver_buf_free(&env);
+    return -1;
+  }
+  if (pending_push_blocking(&env) != 0) {
     sliver_buf_free(&env);
     return -1;
   }
@@ -167,6 +263,7 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
   sliver_channel_t *ch = NULL;
   char err[256];
   size_t to_send;
+  sliver_buf_t batch[SLIVER_BEACON_MAX_PENDING];
   int rc = 0;
 
   err[0] = '\0';
@@ -177,16 +274,15 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
     return -1;
   }
 
-  to_send = pending_count();
-  if (to_send > SLIVER_BEACON_MAX_PENDING) {
-    to_send = SLIVER_BEACON_MAX_PENDING;
-  }
+  /* Snapshot the queue: producers may append while the encoder runs. */
+  memset(batch, 0, sizeof(batch));
+  to_send = pending_take(batch, SLIVER_BEACON_MAX_PENDING);
   {
     sliver_buf_t tasks_env;
     sliver_buf_t env;
     sliver_buf_init(&tasks_env);
     sliver_buf_init(&env);
-    if (sliver_beacon_tasks_encode(&tasks_env, id, next_checkin, g_pending, to_send) == 0 &&
+    if (sliver_beacon_tasks_encode(&tasks_env, id, next_checkin, batch, to_send) == 0 &&
         sliver_envelope_encode(&env, 0, SLIVER_MSG_BEACON_TASKS, tasks_env.data,
                                tasks_env.len) == 0) {
       if (ch->send(ch, env.data, env.len) == 0) {
@@ -229,6 +325,161 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
   return rc;
 }
 
+/* --- queue selftest ------------------------------------------------------ */
+static volatile int g_block_done = 0;
+static int g_block_rc = -2;
+
+static void selftest_blocking_producer(void *arg) {
+  sliver_buf_t *env = (sliver_buf_t *)arg;
+  int rc = pending_push_blocking(env);
+  if (rc != 0) {
+    sliver_buf_free(env); /* the queue did not take ownership */
+  }
+  g_block_rc = rc;
+  g_block_done = 1;
+}
+
+/* Deterministic check of the backpressure contract (no network): the queue holds
+ * exactly SLIVER_BEACON_MAX_PENDING frames, a blocking producer parks instead of
+ * dropping, a drain wakes it in FIFO order, and pending_stop() releases a parked
+ * producer instead of letting the process hang on shutdown. */
+int sliver_beacon_queue_selftest(void) {
+  size_t i;
+  int failures = 0;
+
+  pending_init();
+  if (pending_count() != 0) {
+    LOG_ERROR("beacon queue selftest: queue is not empty at start");
+    return 1;
+  }
+
+  /* 1) fill exactly to the limit with non-blocking pushes (RPC result path) */
+  for (i = 0; i < SLIVER_BEACON_MAX_PENDING; ++i) {
+    sliver_buf_t env;
+    sliver_buf_init(&env);
+    if (sliver_envelope_encode(&env, (int64_t)i, SLIVER_MSG_TUNNEL_DATA, "q", 1) != 0) {
+      LOG_ERROR("beacon queue selftest: encode failed");
+      return 1;
+    }
+    if (pending_push(&env) != 0) {
+      LOG_ERROR("beacon queue selftest: push %u failed before the limit", (unsigned)i);
+      sliver_buf_free(&env);
+      return 1;
+    }
+  }
+  if (pending_count() != SLIVER_BEACON_MAX_PENDING) {
+    LOG_ERROR("beacon queue selftest: count %u != %u", (unsigned)pending_count(),
+              (unsigned)SLIVER_BEACON_MAX_PENDING);
+    failures++;
+  }
+
+  /* 2) the non-blocking producer is rejected instead of growing the queue */
+  {
+    sliver_buf_t extra;
+    sliver_buf_init(&extra);
+    if (sliver_envelope_encode(&extra, 0, SLIVER_MSG_TUNNEL_DATA, "x", 1) == 0) {
+      if (pending_push(&extra) == 0) {
+        LOG_ERROR("beacon queue selftest: non-blocking push exceeded the limit");
+        failures++;
+      }
+      sliver_buf_free(&extra);
+    }
+  }
+
+  /* 3) a blocking producer (shell reader path) parks on the full queue and is
+   *    released by a drain; what comes out is in FIFO order. */
+  {
+    sliver_buf_t env;
+    sliver_thread_t *th;
+    sliver_buf_t drained[SLIVER_BEACON_MAX_PENDING];
+    size_t got;
+    sliver_buf_init(&env);
+    if (sliver_envelope_encode(&env, 999, SLIVER_MSG_TUNNEL_DATA, "z", 1) != 0) {
+      LOG_ERROR("beacon queue selftest: encode failed");
+      return 1;
+    }
+    g_block_done = 0;
+    g_block_rc = -2;
+    th = sliver_thread_create(selftest_blocking_producer, &env);
+    if (th == NULL) {
+      LOG_ERROR("beacon queue selftest: cannot start the producer thread");
+      sliver_buf_free(&env);
+      return 1;
+    }
+    sliver_sleep_ms(150);
+    if (g_block_done != 0) {
+      LOG_ERROR("beacon queue selftest: producer did not park on a full queue");
+      failures++;
+    }
+    memset(drained, 0, sizeof(drained));
+    got = pending_take(drained, SLIVER_BEACON_MAX_PENDING);
+    if (got != SLIVER_BEACON_MAX_PENDING) {
+      LOG_ERROR("beacon queue selftest: take returned %u", (unsigned)got);
+      failures++;
+    }
+    for (i = 0; i < got; ++i) {
+      sliver_envelope_t decoded;
+      if (sliver_envelope_decode(drained[i].data, drained[i].len, &decoded) != 0 ||
+          decoded.id != (int64_t)i) {
+        LOG_ERROR("beacon queue selftest: FIFO order broken at %u", (unsigned)i);
+        failures++;
+        break;
+      }
+    }
+    pending_drop(got);
+    sliver_thread_join(th);
+    if (g_block_done != 1 || g_block_rc != 0) {
+      LOG_ERROR("beacon queue selftest: parked producer was not released (done=%d rc=%d)",
+                g_block_done, g_block_rc);
+      failures++;
+    }
+    if (pending_count() != 1) {
+      LOG_ERROR("beacon queue selftest: queued %u after the drain, expected 1",
+                (unsigned)pending_count());
+      failures++;
+    }
+    pending_drop(pending_count());
+  }
+
+  /* 4) pending_stop() releases a parked producer (shutdown path). */
+  {
+    sliver_buf_t env;
+    sliver_thread_t *th;
+    for (i = 0; i < SLIVER_BEACON_MAX_PENDING; ++i) {
+      sliver_buf_init(&env);
+      if (sliver_envelope_encode(&env, (int64_t)i, SLIVER_MSG_TUNNEL_DATA, "s", 1) == 0) {
+        (void)pending_push(&env);
+        sliver_buf_free(&env);
+      }
+    }
+    sliver_buf_init(&env);
+    if (sliver_envelope_encode(&env, 1000, SLIVER_MSG_TUNNEL_DATA, "s", 1) == 0) {
+      g_block_done = 0;
+      g_block_rc = -2;
+      th = sliver_thread_create(selftest_blocking_producer, &env);
+      if (th != NULL) {
+        sliver_sleep_ms(100);
+        pending_stop();
+        sliver_thread_join(th);
+        if (g_block_done != 1 || g_block_rc != -1) {
+          LOG_ERROR("beacon queue selftest: stop did not fail the producer (done=%d rc=%d)",
+                    g_block_done, g_block_rc);
+          failures++;
+        }
+      } else {
+        sliver_buf_free(&env);
+      }
+    }
+    pending_drop(pending_count());
+  }
+
+  if (failures == 0) {
+    LOG_INFO("beacon queue selftest: ok (limit %u frames, backpressure + FIFO + stop)",
+             (unsigned)SLIVER_BEACON_MAX_PENDING);
+  }
+  return failures == 0 ? 0 : 1;
+}
+
 int sliver_beacon_run(const char *argv0) {
   sliver_session_config_t cfg;
   char host[256];
@@ -256,9 +507,11 @@ int sliver_beacon_run(const char *argv0) {
 
   pending_init();
   sliver_rpc_set_sender(beacon_rpc_send);
-  /* No duplex link: shell / tunnels / port forwarding are refused up front
-   * instead of leaving the operator waiting for frames that cannot be sent. */
-  sliver_rpc_set_capabilities(0);
+  /* No duplex link, so tunnels and port forwarding stay refused; a shell is
+   * allowed because its frames are queued and delivered on later check-ins
+   * (SLIVER_CAP_SHELL_BUFFERED gates exactly that). */
+  sliver_shell_set_sender(beacon_shell_send);
+  sliver_rpc_set_capabilities(SLIVER_CAP_SHELL_BUFFERED);
 
   /* Register once. */
   {

@@ -32,6 +32,11 @@ struct sliver_thread {
   volatile LONG refs; /* creator + trampoline */
 };
 
+struct sliver_cond {
+  CONDITION_VARIABLE cv;
+  int initialized;
+};
+
 int sliver_plat_init(void) {
   WSADATA wsa;
   return (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) ? 0 : -1;
@@ -70,6 +75,45 @@ void sliver_mutex_lock(sliver_mutex_t *m) {
 void sliver_mutex_unlock(sliver_mutex_t *m) {
   if (m != NULL) {
     LeaveCriticalSection(&m->cs);
+  }
+}
+
+/* --- condition variables ------------------------------------------------ */
+sliver_cond_t *sliver_cond_create(void) {
+  sliver_cond_t *c = (sliver_cond_t *)calloc(1, sizeof(*c));
+  if (c == NULL) {
+    return NULL;
+  }
+  InitializeConditionVariable(&c->cv);
+  c->initialized = 1;
+  return c;
+}
+
+void sliver_cond_destroy(sliver_cond_t *c) {
+  if (c == NULL) {
+    return;
+  }
+  /* CONDITION_VARIABLE has no destructor on Windows. */
+  c->initialized = 0;
+  free(c);
+}
+
+int sliver_cond_wait(sliver_cond_t *c, sliver_mutex_t *m) {
+  if (c == NULL || m == NULL || !c->initialized) {
+    return -1;
+  }
+  return SleepConditionVariableCS(&c->cv, &m->cs, INFINITE) ? 0 : -1;
+}
+
+void sliver_cond_signal(sliver_cond_t *c) {
+  if (c != NULL && c->initialized) {
+    WakeConditionVariable(&c->cv);
+  }
+}
+
+void sliver_cond_broadcast(sliver_cond_t *c) {
+  if (c != NULL && c->initialized) {
+    WakeAllConditionVariable(&c->cv);
   }
 }
 

@@ -18,6 +18,7 @@ const (
 	stubMsgShellReq     = 20
 	stubMsgShell        = 21
 	stubMsgTunnelData   = 22
+	stubMsgTunnelClose  = 23
 	stubShellTunnel     = 4242
 	stubMsgBeaconReg    = 93
 	stubMsgBeaconTasks  = 94
@@ -146,12 +147,25 @@ func stubShellInput(seq uint64, cmd string) []byte {
 	return stubEnvelopeBytes(0, stubMsgTunnelData, b)
 }
 
+// stubTunnelCloseInput builds TunnelData{Closed=2, Sequence=3, TunnelID=8}: the
+// peer closed stdin, so the child exits and the reader sends MsgTunnelClose.
+func stubTunnelCloseInput(seq, tunnel uint64) []byte {
+	var b []byte
+	b = stubFieldVarint(b, 2, 1)
+	b = stubFieldVarint(b, 3, seq)
+	b = stubFieldVarint(b, 8, tunnel)
+	return stubEnvelopeBytes(0, stubMsgTunnelData, b)
+}
+
 func stubShellEnabled() bool { return os.Getenv("STUB_SHELL") == "1" }
 
 func stubShellCommand() string {
 	if v := os.Getenv("STUB_SHELL_CMD"); v != "" {
 		return v
 	}
-	// ~200 KB of output: enough 16 KB reads to fill several flush batches.
-	return "for /L %i in (1,1,5000) do @echo 0123456789012345678901234567890123456789\r\n"
+	// ~25 KB of output. The child's pipe is read in small chunks (measured ~113
+	// bytes per TunnelData frame), so this is roughly 200 frames: comfortably more
+	// than the beacon result queue can hold (64), which forces the reader to park
+	// on the backpressure condition, while still draining in a few check-ins.
+	return "for /L %i in (1,1,600) do @echo 0123456789012345678901234567890123456789\r\n"
 }

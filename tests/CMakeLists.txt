@@ -1,4 +1,4 @@
-﻿add_executable(test_config unit/test_config.c)
+add_executable(test_config unit/test_config.c)
 target_link_libraries(test_config PRIVATE sliver_core)
 sliver_apply_warnings(test_config)
 add_test(NAME config_self_check COMMAND test_config)
@@ -48,4 +48,11 @@ if(IMPLANT_CRYPTO)
     SLIVER_ENCODER_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../build")
   sliver_apply_warnings(test_encoders)
   add_test(NAME encoders COMMAND test_encoders)
+
+  # The beacon result queue's backpressure contract lives in the artifact itself
+  # (it needs the real queue, the real platform condition variable and the real
+  # thread wrapper), so run the implant binary in selftest mode.
+  if(TARGET implant)
+    add_test(NAME beacon_queue COMMAND implant --beacon-queue-selftest)
+  endif()
 endif()

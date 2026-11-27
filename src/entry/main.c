@@ -926,6 +926,13 @@ int sliver_cli_main(int argc, char **argv) {
     sliver_plat_cleanup();
     return rc;
   }
+  if (argc > 1 && strcmp(argv[1], "--beacon-queue-selftest") == 0) {
+    /* Backpressure contract of the beacon result queue: bounded, blocking
+     * producer, FIFO, and a stop path that releases a parked producer. */
+    int rc = sliver_beacon_queue_selftest();
+    sliver_plat_cleanup();
+    return rc;
+  }
   if (argc > 1 && strcmp(argv[1], "--children-selftest") == 0) {
     int rc = run_children_selftest();
     sliver_plat_cleanup();

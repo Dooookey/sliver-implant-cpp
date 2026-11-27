@@ -33,6 +33,11 @@ struct sliver_thread {
   pthread_mutex_t ref_lock;
 };
 
+struct sliver_cond {
+  pthread_cond_t handle;
+  int initialized;
+};
+
 int sliver_plat_init(void) {
   /* Writing to a closed socket must fail, not terminate the process. */
   (void)signal(SIGPIPE, SIG_IGN);
@@ -85,6 +90,49 @@ void sliver_mutex_lock(sliver_mutex_t *m) {
 void sliver_mutex_unlock(sliver_mutex_t *m) {
   if (m != NULL) {
     (void)pthread_mutex_unlock(&m->handle);
+  }
+}
+
+/* --- condition variables ------------------------------------------------ */
+sliver_cond_t *sliver_cond_create(void) {
+  sliver_cond_t *c = (sliver_cond_t *)calloc(1, sizeof(*c));
+  if (c == NULL) {
+    return NULL;
+  }
+  if (pthread_cond_init(&c->handle, NULL) != 0) {
+    free(c);
+    return NULL;
+  }
+  c->initialized = 1;
+  return c;
+}
+
+void sliver_cond_destroy(sliver_cond_t *c) {
+  if (c == NULL) {
+    return;
+  }
+  if (c->initialized) {
+    (void)pthread_cond_destroy(&c->handle);
+  }
+  free(c);
+}
+
+int sliver_cond_wait(sliver_cond_t *c, sliver_mutex_t *m) {
+  if (c == NULL || m == NULL || !c->initialized) {
+    return -1;
+  }
+  return pthread_cond_wait(&c->handle, &m->handle) == 0 ? 0 : -1;
+}
+
+void sliver_cond_signal(sliver_cond_t *c) {
+  if (c != NULL && c->initialized) {
+    (void)pthread_cond_signal(&c->handle);
+  }
+}
+
+void sliver_cond_broadcast(sliver_cond_t *c) {
+  if (c != NULL && c->initialized) {
+    (void)pthread_cond_broadcast(&c->handle);
   }
 }
 

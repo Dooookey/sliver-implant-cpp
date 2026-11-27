@@ -22,6 +22,11 @@ int sliver_implant_run(const char *argv0);
 /* Runs the beacon register/check-in loop (interval + jitter). */
 int sliver_beacon_run(const char *argv0);
 
+/* Deterministic selftest of the beacon result queue: bounded capacity,
+ * backpressure (a blocking producer parks instead of dropping a tunnel frame),
+ * FIFO delivery and the shutdown path. 0 = pass. */
+int sliver_beacon_queue_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

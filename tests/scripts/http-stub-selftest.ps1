@@ -1,4 +1,4 @@
-# http-stub-selftest.ps1 - offline regression for the HTTP C2 protocol.
+﻿# http-stub-selftest.ps1 - offline regression for the HTTP C2 protocol.
 #
 # Starts tests/gzipfix's listener stub (real age exchange + CipherContext +
 # cookie semantics), builds an implant whose HTTP config points at it, runs it and
@@ -22,7 +22,13 @@ param(
   [switch]$ShellBurst,
   # Beacon case: the build carries beacon=true and the stub drives
   # BeaconRegister(93)/BeaconTasks(94): register -> task -> result on a later check-in.
-  [switch]$Beacon
+  [switch]$Beacon,
+  # Buffered-shell case: beacon mode, but the stub drives a shell whose output
+  # (~1.7 MB, ~100 TunnelData frames) exceeds the 64 slot result queue, so the
+  # reader has to park on the backpressure condition. Asserts contiguous
+  # sequences and that the reader reached EOF (MsgTunnelClose) instead of dying
+  # on a full queue.
+  [switch]$BeaconShell
 )
 
 $ErrorActionPreference = "Stop"
@@ -89,12 +95,19 @@ $env:STUB_SIGN = $(if ($UnsignedBody) { "0" } else { "1" })
 if ($ShellBurst) {
   Remove-Item Env:STUB_TASK -ErrorAction SilentlyContinue
   $env:STUB_SHELL = "1"
+  Remove-Item Env:STUB_BEACON_SHELL -ErrorAction SilentlyContinue
+} elseif ($BeaconShell) {
+  Remove-Item Env:STUB_TASK -ErrorAction SilentlyContinue
+  Remove-Item Env:STUB_SHELL -ErrorAction SilentlyContinue
+  $env:STUB_BEACON_SHELL = "1"
 } elseif ($Beacon) {
   Remove-Item Env:STUB_TASK -ErrorAction SilentlyContinue
   Remove-Item Env:STUB_SHELL -ErrorAction SilentlyContinue
+  Remove-Item Env:STUB_BEACON_SHELL -ErrorAction SilentlyContinue
 } else {
   $env:STUB_TASK = "082a10051a030a012e"
   Remove-Item Env:STUB_SHELL -ErrorAction SilentlyContinue
+  Remove-Item Env:STUB_BEACON_SHELL -ErrorAction SilentlyContinue
 }
 $stubLog = Join-Path $build "stub.log"
 $stub = Start-Process -FilePath (Join-Path $build "gzipfix.exe") -ArgumentList "stub" `
@@ -111,12 +124,12 @@ try {
     name                  = "stub-implant"
     build_id              = "stub-selftest"
     strategy              = "s"
-    beacon                = [bool]$Beacon
+    beacon                = [bool]($Beacon -or $BeaconShell)
     poll_timeout          = 0
     reconnect_interval_ns = 60000000000
     # A beacon build validates its interval, so a beacon case needs a real one. 2 s
     # keeps a 25 s window worth several check-ins.
-    beacon_interval_ns    = $(if ($Beacon) { 2000000000 } else { 0 })
+    beacon_interval_ns    = $(if ($Beacon -or $BeaconShell) { 2000000000 } else { 0 })
     beacon_jitter_ns      = 0
     max_connection_errors = 1000
     features              = @{ mtls = $false; http = $true; dns = $false; wg = $false; pivot = $false }
@@ -156,7 +169,7 @@ try {
   $exe = Join-Path $work "bin\implant.exe"
   Write-Host "==> running the implant against the stub"
   $job = Start-Job -ScriptBlock { param($p) & $p 2>&1 } -ArgumentList $exe
-  $runSeconds = if ($ShellBurst -or $Beacon) { 30 } else { 15 }
+  $runSeconds = if ($BeaconShell) { 90 } elseif ($ShellBurst) { 45 } elseif ($Beacon) { 30 } else { 15 }
   Start-Sleep -Seconds $runSeconds
   $out = Receive-Job -Job $job -ErrorAction SilentlyContinue
   Stop-Job -Job $job -ErrorAction SilentlyContinue
@@ -175,9 +188,28 @@ try {
     Write-Host "    MISSING: STUB ENCODER $($plan.expect) (codec mismatch on the wire)"
     $fail = 1
   }
-  if ($Beacon) {
+  if ($BeaconShell) {
+    # Buffered shell over beacon: the output must arrive complete (contiguous
+    # sequences) and the reader must reach EOF, which it can only do by parking on
+    # the full queue rather than dropping a frame.
+    if ($log -notmatch "STUB BEACON SHELL ok: frames=(\d+) gaps=(\d+) close_seq=(\d+)") {
+      Write-Host "    MISSING: STUB BEACON SHELL ok (the buffered shell never completed)"
+      $fail = 1
+    } else {
+      $frames = [int]$Matches[1]; $gaps = [int]$Matches[2]; $closeSeq = [int]$Matches[3]
+      Write-Host ("    buffered shell: frames={0} gaps={1} close_seq={2}" -f $frames, $gaps, $closeSeq)
+      if ($frames -le 64) {
+        Write-Host "    TOO FEW FRAMES: $frames (must exceed the 64 slot queue to exercise backpressure)"
+        $fail = 1
+      }
+      if ($gaps -ne 0) { Write-Host "    SEQUENCE GAPS: $gaps (a frame was dropped)"; $fail = 1 }
+      if ($closeSeq -ne $frames) { Write-Host "    BAD CLOSE: terminal seq $closeSeq != $frames"; $fail = 1 }
+    }
+    if ($fail -ne 0) { throw "http stub selftest failed (beacon buffered shell)" }
+    Write-Host "==> beacon buffered shell passed (backpressure, contiguous, closed)"
+  } elseif ($Beacon) {
     # Beacon over HTTP: register, then a task handed out on one check-in must come
-    # back as a result on a later one. This is the beacon×http offline regression.
+    # back as a result on a later one. This is the beacon脳http offline regression.
     if ($log -notmatch "STUB BEACON REGISTER ok") { Write-Host "    MISSING: STUB BEACON REGISTER ok"; $fail = 1 }
     if ($log -notmatch "STUB BEACON CHECKIN ok") { Write-Host "    MISSING: STUB BEACON CHECKIN ok"; $fail = 1 }
     if ($log -notmatch "STUB BEACON TASK queued") { Write-Host "    MISSING: STUB BEACON TASK queued"; $fail = 1 }

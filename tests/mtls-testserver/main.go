@@ -1,4 +1,4 @@
-// Command mtls-testserver is an end-to-end peer for the C implant's session
+﻿// Command mtls-testserver is an end-to-end peer for the C implant's session
 // loop: TLS 1.3 mTLS + MUX/1 + yamux + signed Envelope frames.
 //
 // It does what a Sliver server does at the protocol level, minus the RPC:
@@ -308,13 +308,16 @@ func handleBeacon(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519
 		fmt.Printf("BEACON CHECKIN ok: tasks=%d\n", tasks)
 		if tasks == 0 && atomic.CompareAndSwapInt32(&beaconTaskInjected, 0, 1) {
 			id := string(bb[1])
-			// Two tasks: an `ls` (must succeed) and a `shell` (must be refused by
-			// the implant's capability gate rather than hanging).
+			// Two tasks: an `ls` (must succeed) and a `portfwd` (must be refused by
+			// the implant's capability gate rather than hanging). A shell used to be
+			// the "refused" probe, but beacon now buffers shell frames
+			// (SLIVER_CAP_SHELL_BUFFERED), so that task would spawn a real child and
+			// leave its output in later check-ins.
 			lsTask := makeEnvelope(7, 5, protoStr(1, "."))
-			shellTask := makeEnvelope(8, 20, protoStr(1, "cmd.exe"))
+			fwdTask := makeEnvelope(8, 80, protoStr(1, "127.0.0.1"))
 			var bt []byte
 			bt = append(bt, protoStr(1, id)...)
-			for _, task := range [][]byte{lsTask, shellTask} {
+			for _, task := range [][]byte{lsTask, fwdTask} {
 				bt = append(bt, appendUvarint(nil, 2<<3|2)...)
 				bt = appendUvarint(bt, uint64(len(task)))
 				bt = append(bt, task...)
@@ -325,7 +328,7 @@ func handleBeacon(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519
 			if rs, rerr := sess.OpenStream(); rerr == nil {
 				_ = writeFrame(rs, rawSignature(serverPriv, serverPub, reply), reply)
 				_ = rs.Close()
-				fmt.Printf("BEACON TASKS sent: ls(type=5,id=7) shell(type=20,id=8)\n")
+				fmt.Printf("BEACON TASKS sent: ls(type=5,id=7) portfwd(type=80,id=8)\n")
 			} else {
 				log.Printf("beacon reply stream: %v", rerr)
 			}
@@ -816,7 +819,7 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		tunnel := sv[8]
 		_, shr := envelopeFields(sb[9])
 		fmt.Printf("SHELL ok: pid=%d tunnel=%d (client asked %d) err=%q\n", sv[3], tunnel, clientTunnel, string(shr[1]))
-		stdin := append(protoStrBytes(1, []byte("dir C:\\Windows\\System32\r\necho 中文测试\r\necho after-big\r\n")), appendUvarint(nil, 8<<3)...)
+		stdin := append(protoStrBytes(1, []byte("dir C:\\Windows\\System32\r\necho 涓枃娴嬭瘯\r\necho after-big\r\n")), appendUvarint(nil, 8<<3)...)
 		stdin = appendUvarint(stdin, tunnel)
 		env := makeEnvelope(53, 22, stdin)
 		st, err := sess.OpenStream()

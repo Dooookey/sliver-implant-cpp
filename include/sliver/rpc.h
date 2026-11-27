@@ -78,6 +78,10 @@ int sliver_rpc_execute_async(const sliver_envelope_t *req);
  * so any code path that does not call the setter (and therefore every session
  * build) keeps the previous behaviour. */
 #define SLIVER_CAP_TUNNEL 0x1u
+/* Beacon has no duplex link, but tunnel frames can be queued and delivered on the
+ * next check-in (buffered shell). Kept separate from SLIVER_CAP_TUNNEL so
+ * port forwarding, which needs a live round trip, stays refused there. */
+#define SLIVER_CAP_SHELL_BUFFERED 0x2u
 void sliver_rpc_set_capabilities(unsigned caps);
 int sliver_rpc_has_capability(unsigned cap);
 

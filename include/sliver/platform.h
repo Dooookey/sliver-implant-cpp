@@ -17,6 +17,7 @@ extern "C" {
 typedef struct sliver_mutex sliver_mutex_t;
 typedef struct sliver_thread sliver_thread_t;
 typedef struct sliver_socket sliver_socket_t;
+typedef struct sliver_cond sliver_cond_t;
 
 typedef void (*sliver_thread_fn)(void *arg);
 
@@ -31,6 +32,17 @@ sliver_mutex_t *sliver_mutex_create(void);
 void sliver_mutex_destroy(sliver_mutex_t *m);
 void sliver_mutex_lock(sliver_mutex_t *m);
 void sliver_mutex_unlock(sliver_mutex_t *m);
+
+/* Condition variable, always paired with a sliver_mutex_t. Used for
+ * backpressure: a producer waits here while a bounded queue is full and the
+ * consumer signals after draining it. sliver_cond_wait() releases the mutex
+ * while blocked and re-acquires it before returning, so the caller must re-check
+ * its predicate in a loop. Returns 0 when woken, -1 on error/unsupported. */
+sliver_cond_t *sliver_cond_create(void);
+void sliver_cond_destroy(sliver_cond_t *c);
+int sliver_cond_wait(sliver_cond_t *c, sliver_mutex_t *m);
+void sliver_cond_signal(sliver_cond_t *c);
+void sliver_cond_broadcast(sliver_cond_t *c);
 
 sliver_thread_t *sliver_thread_create(sliver_thread_fn fn, void *arg);
 /* Blocks until the thread finishes; destroys the handle. */

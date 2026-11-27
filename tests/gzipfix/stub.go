@@ -67,6 +67,8 @@ type stubState struct {
 	beaconID             []byte
 	beaconTaskSent       int
 	beaconResultReported int
+	/* Buffered-shell driver for beacon mode (STUB_BEACON_SHELL=1). */
+	shellDrive *beaconShellDriver
 }
 
 // envelopeData returns Envelope.Data (field 3).
@@ -342,12 +344,20 @@ func (s *stubState) handle(w http.ResponseWriter, r *http.Request) {
 				fmt.Printf("STUB BEACON CHECKIN ok: tasks=%d\n", results)
 				s.mu.Lock()
 				beaconID := append([]byte(nil), f.firstBytes(1)...)
-				inject := s.beaconTaskSent == 0 && results == 0 && len(beaconID) != 0
+				var shellReply []byte
+				if s.shellDrive != nil {
+					shellReply = s.shellDrive.step(beaconID, f.bytes[2])
+				}
+				inject := s.shellDrive == nil && s.beaconTaskSent == 0 && results == 0 &&
+					len(beaconID) != 0
 				if inject {
 					s.beaconTaskSent = 1
 					s.queued = append(s.queued, stubBeaconTasksReply(beaconID))
 				}
-				report := results > 0 && s.beaconResultReported == 0
+				if shellReply != nil {
+					s.queued = append(s.queued, shellReply)
+				}
+				report := s.shellDrive == nil && results > 0 && s.beaconResultReported == 0
 				if report {
 					s.beaconResultReported = 1
 				}
@@ -485,6 +495,10 @@ func runStub() {
 		peerID:   peerID,
 		cookie:   cookie,
 		signer:   signer,
+	}
+	if stubBeaconShellEnabled() {
+		state.shellDrive = &beaconShellDriver{}
+		fmt.Printf("STUB BEACON SHELL driver enabled\n")
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", state.handle)
