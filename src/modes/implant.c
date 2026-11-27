@@ -29,15 +29,17 @@ int sliver_session_config_build(sliver_session_config_t *cfg, char *host_buf,
     return -1;
   }
   if (strncmp(c2, "mtls://", 7) != 0 && strncmp(c2, "http://", 7) != 0 &&
-      strncmp(c2, "https://", 8) != 0) {
-    LOG_ERROR("config: transport %s is not implemented yet (mtls, http)", c2);
+      strncmp(c2, "https://", 8) != 0 && strncmp(c2, "dns://", 6) != 0 &&
+      strncmp(c2, "wg://", 5) != 0) {
+    LOG_ERROR("config: transport %s is not implemented yet (mtls, http, https, dns)", c2);
     return -1;
   }
   host_part = strstr(c2, "://") + 3;
   {
-    /* Host ends at the first ':' or '/' after the scheme. */
+    /* Host ends at the first ':' or '/' or '?' after the scheme. A DNS endpoint is
+     * "dns://<parent>?resolvers=..." so the query string must stop the host too. */
     const char *end = host_part;
-    while (*end != '\0' && *end != ':' && *end != '/') {
+    while (*end != '\0' && *end != ':' && *end != '/' && *end != '?') {
       end++;
     }
     host_len = (size_t)(end - host_part);
@@ -55,6 +57,8 @@ int sliver_session_config_build(sliver_session_config_t *cfg, char *host_buf,
   cfg->url = c2;
   if (colon != NULL) {
     cfg->port = (uint16_t)strtoul(colon + 1, NULL, 10);
+  } else if (strncmp(c2, "dns://", 6) == 0 || strncmp(c2, "wg://", 5) == 0) {
+    cfg->port = 0; /* the DNS channel resolves through its own resolver list */
   } else if (strncmp(c2, "http://", 7) == 0) {
     cfg->port = 80;
   } else if (strncmp(c2, "https://", 8) == 0) {

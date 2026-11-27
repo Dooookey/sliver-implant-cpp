@@ -1,4 +1,4 @@
-# live-listener-smoke.ps1 - end-to-end smoke against a REAL sliver-server listener.
+﻿# live-listener-smoke.ps1 - end-to-end smoke against a REAL sliver-server listener.
 #
 # Offline stubs (http-stub-selftest / inject-config-selftest) prove the protocol
 # byte for byte, but they cannot prove that the artifact built by the server's own
@@ -32,13 +32,17 @@
 #     matching happens.
 param(
   [string]$Server = "",
-  [ValidateSet("mtls", "http")][string]$Listener = "mtls",
+  [ValidateSet("mtls", "http", "dns")][string]$Listener = "mtls",
   [ValidateSet("session", "beacon")][string]$Mode = "session",
   [int]$Port = 0,
   [int]$TimeoutSec = 300,
   [string]$Work = "",
   [string]$Implant = "",
   [switch]$KeepWork,
+  # Also drive an interactive shell over the tunnel: `shell cmd.exe`, type an
+  # echo marker and wait for it to come back. On beacon this exercises the
+  # buffered shell path (frames queued and delivered on later check-ins).
+  [switch]$ShellCheck,
   # Run the whole matrix (4 combinations) by re-invoking this script per combo.
   [switch]$All
 )
@@ -52,7 +56,8 @@ if ($All) {
   $results = @()
   foreach ($pair in @(
       @{ l = "mtls"; m = "session" }, @{ l = "http"; m = "session" },
-      @{ l = "mtls"; m = "beacon" }, @{ l = "http"; m = "beacon" })) {
+      @{ l = "mtls"; m = "beacon" }, @{ l = "http"; m = "beacon" },
+      @{ l = "dns"; m = "session" }, @{ l = "dns"; m = "beacon" })) {
     Write-Host ""
     Write-Host "########### live smoke: $($pair.l) x $($pair.m) ###########"
     $childArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $PSCommandPath,
@@ -70,7 +75,7 @@ if ($All) {
   }
   $bad = @($results | Where-Object { -not $_.Ok })
   if ($bad.Count -ne 0) { throw "live smoke matrix failed: $($bad.Combo -join ', ')" }
-  Write-Host "==> live smoke matrix passed (4 combinations)"
+  Write-Host "==> live smoke matrix passed ($($results.Count) combinations)"
   return
 }
 
@@ -241,6 +246,10 @@ try {
   $off = (console-text).Length
   if ($Listener -eq "mtls") {
     Send-Console "mtls --lport $Port"
+  } elseif ($Listener -eq "dns") {
+    # A DNS listener is authoritative for the parent domain; pointing the implant's
+    # resolver at 127.0.0.1:$Port makes the loop local with no recursion needed.
+    Send-Console "dns --domains smoke.test --lhost 127.0.0.1 --lport $Port"
   } else {
     Send-Console "http --lhost 127.0.0.1 --lport $Port --domain 127.0.0.1"
   }
@@ -262,6 +271,8 @@ try {
     # HTTP vs HTTPS, exactly like the documented generate-cpp usage).
     if ($Listener -eq "mtls") {
       $c2 = "127.0.0.1:$Port"; $flag = "--mtls"
+    } elseif ($Listener -eq "dns") {
+      $c2 = "dns://smoke.test?resolvers=127.0.0.1:$Port"; $flag = "--dns"
     } else {
       $c2 = "http://127.0.0.1:$Port"; $flag = "--http"
     }
@@ -359,6 +370,23 @@ try {
   } else {
     Write-Host "==> pwd returned the marker dir"
   }
+
+  # 7) interactive shell round trip (optional). On beacon this is the buffered
+  # shell: the child's output is queued and delivered on later check-ins, so the
+  # marker comes back a few intervals after it is typed.
+  if ($ShellCheck) {
+    $off = (console-text).Length
+    Send-Console "shell cmd.exe"
+    Start-Sleep -Seconds 8
+    Send-Console "echo smoke-shell-marker"
+    if (-not (Wait-For "smoke-shell-marker" 90 $off)) {
+      Fail "the shell never echoed back the marker"
+    } else {
+      Write-Host "==> shell echoed back the marker"
+    }
+    Send-Console "exit"
+    Start-Sleep -Seconds 2
+  }
 }
 catch {
   # An abort is a failure: without this the script would report "passed" after
@@ -386,7 +414,7 @@ finally {
 
   if ($script:failures.Count -ne 0) {
     Write-Host ""
-    Write-Host "===== 婢惰精瑙︽稉濠佺瑓閺傚浄绱欓幒褍鍩楅崣鏉跨啲闁煉绱?====="
+    Write-Host "===== 濠㈡儼绮剧憴锔界▔婵犱胶鐟撻柡鍌氭祫缁辨瑩骞掕閸╂宕ｉ弶璺ㄥ暡闂侇噮鐓夌槐?====="
     $tail = Strip-Ansi (console-text)
     ($tail -split "`r?`n") | Select-Object -Last 40 | ForEach-Object { Write-Host "  $_" }
     Write-Host "===== implant stderr ====="

@@ -263,6 +263,8 @@ func main() {
 	case "stub":
 		runStub()
 		fail = keyexCheck(d)
+	case "dnsstub":
+		runDNSStub()
 	default:
 		fmt.Println("unknown mode:", mode)
 		os.Exit(2)

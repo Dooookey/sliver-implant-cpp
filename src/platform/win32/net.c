@@ -64,6 +64,51 @@ sliver_socket_t *sliver_tcp_connect(const char *host, uint16_t port) {
   return sock;
 }
 
+sliver_socket_t *sliver_udp_open(const char *host, uint16_t port) {
+  struct addrinfo hints;
+  struct addrinfo *res = NULL;
+  struct addrinfo *it;
+  char service[8];
+  sliver_socket_t *sock = NULL;
+  SOCKET fd = INVALID_SOCKET;
+
+  if (host == NULL) {
+    return NULL;
+  }
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_DGRAM;
+  hints.ai_protocol = IPPROTO_UDP;
+  (void)snprintf(service, sizeof(service), "%u", (unsigned)port);
+  if (getaddrinfo(host, service, &hints, &res) != 0) {
+    return NULL;
+  }
+  for (it = res; it != NULL; it = it->ai_next) {
+    fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+    if (fd == INVALID_SOCKET) {
+      continue;
+    }
+    (void)SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, 0);
+    /* Connecting keeps send/recv usable and makes the OS drop stray datagrams
+     * from anything but the resolver. */
+    if (connect(fd, it->ai_addr, (int)it->ai_addrlen) == 0) {
+      sock = (sliver_socket_t *)calloc(1, sizeof(*sock));
+      if (sock != NULL) {
+        sock->fd = fd;
+        fd = INVALID_SOCKET;
+      }
+      break;
+    }
+    closesocket(fd);
+    fd = INVALID_SOCKET;
+  }
+  freeaddrinfo(res);
+  if (fd != INVALID_SOCKET) {
+    closesocket(fd);
+  }
+  return sock;
+}
+
 long sliver_socket_send(sliver_socket_t *s, const void *buf, size_t len) {
   int n;
   if (s == NULL || buf == NULL) {

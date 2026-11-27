@@ -28,6 +28,11 @@
 /* Give the server time to consume a frame before the session is torn down; the
  * Go beacon does Send then Sleep(1s) for the same reason. */
 #define SLIVER_BEACON_GRACE_MS 1000u
+/* A poll channel without a long poll can answer "nothing yet" before the server
+ * has staged the reply for this check-in (DNS). Retry a few times on the same
+ * channel: the session's queue dies with it. */
+#define SLIVER_BEACON_POLL_ATTEMPTS 4
+#define SLIVER_BEACON_POLL_RETRY_MS 400u
 #define SLIVER_BEACON_DEFAULT_INTERVAL_NS 60000000000LL
 
 /* --- pending result queue ------------------------------------------------ */
@@ -294,29 +299,45 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
     sliver_buf_free(&env);
   }
 
-  /* A result-only check-in does not wait for tasks (Go behaviour). */
+  /* A result-only check-in does not wait for tasks (Go behaviour). Poll channels
+   * without a long poll (DNS) return "nothing yet" before the server has finished
+   * staging the reply for this very check-in, so retry briefly on the same
+   * channel before giving up - closing the channel drops that session's queue. */
   if (to_send == 0) {
-    sliver_buf_t reply;
-    sliver_envelope_t env_resp;
-    sliver_buf_init(&reply);
-    if (ch->recv(ch, &reply) == 0 && reply.len != 0 &&
-        sliver_envelope_decode(reply.data, reply.len, &env_resp) == 0 &&
-        env_resp.type == SLIVER_MSG_BEACON_TASKS) {
-      char bid[64];
-      int64_t next = 0;
-      sliver_envelope_t tasks[SLIVER_BEACON_MAX_PENDING];
-      size_t task_count = 0;
-      if (sliver_beacon_tasks_decode(env_resp.data, env_resp.data_len, bid, sizeof(bid),
-                                     &next, tasks,
-                                     sizeof(tasks) / sizeof(tasks[0]), &task_count) == 0) {
-        size_t i;
-        LOG_DEBUG("beacon: %u task(s) received", (unsigned)task_count);
-        for (i = 0; i < task_count; ++i) {
-          beacon_dispatch_task(&tasks[i]);
+    int attempt;
+    for (attempt = 0; attempt < SLIVER_BEACON_POLL_ATTEMPTS; ++attempt) {
+      sliver_buf_t reply;
+      sliver_envelope_t env_resp;
+      int got_tasks = 0;
+      sliver_buf_init(&reply);
+      if (ch->recv(ch, &reply) == 0 && reply.len != 0 &&
+          sliver_envelope_decode(reply.data, reply.len, &env_resp) == 0 &&
+          env_resp.type == SLIVER_MSG_BEACON_TASKS) {
+        char bid[64];
+        int64_t next = 0;
+        sliver_envelope_t tasks[SLIVER_BEACON_MAX_PENDING];
+        size_t task_count = 0;
+        if (sliver_beacon_tasks_decode(env_resp.data, env_resp.data_len, bid, sizeof(bid), &next,
+                                       tasks, sizeof(tasks) / sizeof(tasks[0]),
+                                       &task_count) == 0) {
+          size_t i;
+          if (task_count != 0) {
+            LOG_DEBUG("beacon: %u task(s) received", (unsigned)task_count);
+          }
+          for (i = 0; i < task_count; ++i) {
+            beacon_dispatch_task(&tasks[i]);
+          }
+          got_tasks = task_count != 0;
         }
       }
+      sliver_buf_free(&reply);
+      if (got_tasks) {
+        break;
+      }
+      if (attempt + 1 < SLIVER_BEACON_POLL_ATTEMPTS) {
+        sliver_sleep_ms(SLIVER_BEACON_POLL_RETRY_MS);
+      }
     }
-    sliver_buf_free(&reply);
   }
 
   rc = 0;

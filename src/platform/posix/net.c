@@ -29,6 +29,48 @@ struct sliver_socket {
   int fd;
 };
 
+sliver_socket_t *sliver_udp_open(const char *host, uint16_t port) {
+  struct addrinfo hints;
+  struct addrinfo *res = NULL;
+  struct addrinfo *it;
+  char service[8];
+  sliver_socket_t *sock = NULL;
+  int fd = -1;
+
+  if (host == NULL) {
+    return NULL;
+  }
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_DGRAM;
+  (void)snprintf(service, sizeof(service), "%u", (unsigned)port);
+  if (getaddrinfo(host, service, &hints, &res) != 0) {
+    return NULL;
+  }
+  for (it = res; it != NULL; it = it->ai_next) {
+    fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+    if (fd < 0) {
+      continue;
+    }
+    /* Connected UDP: send/recv work and datagrams from other peers are dropped. */
+    if (connect(fd, it->ai_addr, it->ai_addrlen) == 0) {
+      sock = (sliver_socket_t *)calloc(1, sizeof(*sock));
+      if (sock != NULL) {
+        sock->fd = fd;
+        fd = -1;
+      }
+      break;
+    }
+    (void)close(fd);
+    fd = -1;
+  }
+  freeaddrinfo(res);
+  if (fd >= 0) {
+    (void)close(fd);
+  }
+  return sock;
+}
+
 sliver_socket_t *sliver_tcp_connect(const char *host, uint16_t port) {
   struct addrinfo hints;
   struct addrinfo *res = NULL;

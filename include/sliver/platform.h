@@ -53,6 +53,10 @@ void sliver_thread_detach(sliver_thread_t *t);
 /* --- TCP sockets (blocking) -------------------------------------------- */
 /* Returns NULL on failure. host may be a name or a literal address. */
 sliver_socket_t *sliver_tcp_connect(const char *host, uint16_t port);
+/* Connected UDP socket to host:port (the DNS C2 transport needs datagrams). A
+ * connected UDP socket still uses sliver_socket_send/recv and honours
+ * sliver_socket_set_recv_timeout(). */
+sliver_socket_t *sliver_udp_open(const char *host, uint16_t port);
 /* Returns the number of bytes transferred, or -1 on error. */
 long sliver_socket_send(sliver_socket_t *s, const void *buf, size_t len);
 long sliver_socket_recv(sliver_socket_t *s, void *buf, size_t len);
