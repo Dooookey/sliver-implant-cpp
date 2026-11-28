@@ -855,7 +855,12 @@ static int dns_parse_url(const char *url, dns_chan_t *d, char *err, size_t err_l
       for (i = 0; i < n; ++i) {
         d->resolver_port[i] = 53;
       }
-      LOG_INFO("dns: using %d system resolver(s), first %s:53", n, d->resolver_host[0]);
+      /* Loud on purpose: the parent domain must be authoritative on these
+       * resolvers, otherwise the channel never comes online and the only symptom
+       * is silence. An explicit ?resolvers= avoids the whole class of problem. */
+      LOG_WARN("dns: no ?resolvers= in the C2 URL, falling back to %d system resolver(s) "
+               "(first %s:53); the parent domain must be authoritative there",
+               n, d->resolver_host[0]);
     }
   }
   if (d->resolver_count == 0) {

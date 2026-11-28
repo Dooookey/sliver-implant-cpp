@@ -306,7 +306,14 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
    * channel before giving up - closing the channel drops that session's queue. */
   if (to_send == 0) {
     int attempt;
-    for (attempt = 0; attempt < SLIVER_BEACON_POLL_ATTEMPTS; ++attempt) {
+    /* A STREAM channel (mtls/wg) blocks in recv with no timeout, and the server
+     * sends exactly one reply per task-less check-in. Looping there hung the beacon
+     * forever after the first check-in: it never reached the next sleep, so tasks
+     * staged later were never fetched (online, but no task ever executed). Only a
+     * POLL channel (http/dns) needs the retry loop, because its reply may not be
+     * staged yet when the request returns. */
+    int attempts = ch->kind == SLIVER_CHANNEL_POLL ? SLIVER_BEACON_POLL_ATTEMPTS : 1;
+    for (attempt = 0; attempt < attempts; ++attempt) {
       sliver_buf_t reply;
       sliver_envelope_t env_resp;
       int got_tasks = 0;
@@ -335,7 +342,7 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
       if (got_tasks) {
         break;
       }
-      if (attempt + 1 < SLIVER_BEACON_POLL_ATTEMPTS) {
+      if (attempt + 1 < attempts) {
         sliver_sleep_ms(SLIVER_BEACON_POLL_RETRY_MS);
       }
     }
