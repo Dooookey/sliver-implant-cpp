@@ -217,6 +217,80 @@ static int dns_parse_answers(const unsigned char *pkt, size_t len, uint16_t want
 }
 
 /* --- message exchange ---------------------------------------------------- */
+/* Sends `query` to every resolver. Returns the number of sockets that accepted it. */
+static int dns_send_all(dns_chan_t *d, const unsigned char *query, size_t query_len) {
+  int sent = 0;
+  int i;
+  for (i = 0; i < d->resolver_count; ++i) {
+    if (sliver_socket_send(d->socks[i], query, query_len) >= 0) {
+      sent++;
+    }
+  }
+  return sent;
+}
+
+/* Waits for an answer to `txid` on any resolver; returns its index or -1.
+ * rcode errors from one resolver do not end the wait: another may still answer. */
+static int dns_wait_answer(dns_chan_t *d, unsigned char *packet, size_t packet_cap,
+                           uint16_t txid, long *len_out) {
+  int round;
+  int i;
+  for (round = 0; round < DNS_DRAIN_ROUNDS; ++round) {
+    for (i = 0; i < d->resolver_count; ++i) {
+      long n = sliver_socket_recv(d->socks[i], packet, packet_cap);
+      if (n <= 0) {
+        continue; /* this socket has nothing yet */
+      }
+      if (dns_get_u16(packet) != txid) {
+        continue; /* stale datagram from an earlier query */
+      }
+      if ((packet[3] & 0x0f) != 0) {
+        LOG_WARN("dns: rcode %u from %s", (unsigned)(packet[3] & 0x0f), d->resolver_host[i]);
+        continue;
+      }
+      *len_out = n;
+      return i;
+    }
+  }
+  return -1;
+}
+
+/* Decodes the payload carried by an answer: TXT answers are base64 wrapped, A
+ * answers carry the checksum only. */
+static int dns_decode_payload(const unsigned char *packet, size_t packet_len, uint16_t qtype,
+                              unsigned char *out, size_t cap, size_t *out_len) {
+  if (out_len != NULL) {
+    *out_len = 0;
+  }
+  if (qtype == 16) {
+    unsigned char b64[DNS_MAX_PACKET];
+    size_t b64_len = 0;
+    unsigned char *decoded = NULL;
+    size_t decoded_len = 0;
+    if (dns_parse_answers(packet, packet_len, 16, b64, sizeof(b64), &b64_len) != 0) {
+      return -1;
+    }
+    if (sliver_encoder_decode(SLIVER_ENCODER_BASE64, b64, b64_len, &decoded, &decoded_len) != 0) {
+      LOG_WARN("dns: TXT payload is not valid base64 (%u chars)", (unsigned)b64_len);
+      return -1;
+    }
+    if (decoded_len > cap) {
+      free(decoded);
+      return -1;
+    }
+    if (out != NULL) {
+      memcpy(out, decoded, decoded_len);
+    }
+    if (out_len != NULL) {
+      *out_len = decoded_len;
+    }
+    free(decoded);
+    return 0;
+  }
+  /* A answers: the checksum is informational (the Go client ignores it too). */
+  return dns_parse_answers(packet, packet_len, 1, out, cap, out_len);
+}
+
 static int dns_ask(dns_chan_t *d, const char *qname, uint16_t qtype, int want_payload,
                    unsigned char *out, size_t cap, size_t *out_len) {
   unsigned char query[DNS_MAX_QNAME];
@@ -233,40 +307,14 @@ static int dns_ask(dns_chan_t *d, const char *qname, uint16_t qtype, int want_pa
     return -1;
   }
   for (attempt = 0; attempt <= DNS_RETRIES; ++attempt) {
-    long n = -1;
-    int answered = -1;
-    int sent = 0;
-    int i;
-    int round;
+    long n = 0;
+    int answered;
 
-    /* Same query on every resolver at once: whichever answers first wins, the rest
-     * are drained (and discarded as stale by txid) on a later attempt. */
-    for (i = 0; i < d->resolver_count; ++i) {
-      if (sliver_socket_send(d->socks[i], query, query_len) >= 0) {
-        sent++;
-      }
-    }
-    if (sent == 0) {
+    if (dns_send_all(d, query, query_len) == 0) {
       LOG_WARN("dns: send failed on all %d resolvers", d->resolver_count);
       return -1;
     }
-    for (round = 0; round < DNS_DRAIN_ROUNDS && answered < 0; ++round) {
-      for (i = 0; i < d->resolver_count && answered < 0; ++i) {
-        n = sliver_socket_recv(d->socks[i], packet, sizeof(packet));
-        if (n <= 0) {
-          continue; /* this socket has nothing yet */
-        }
-        if (dns_get_u16(packet) != d->txid) {
-          continue; /* stale datagram from an earlier query */
-        }
-        if ((packet[3] & 0x0f) != 0) {
-          LOG_WARN("dns: rcode %u from %s", (unsigned)(packet[3] & 0x0f),
-                   d->resolver_host[i]);
-          continue; /* another resolver may still answer */
-        }
-        answered = i;
-      }
-    }
+    answered = dns_wait_answer(d, packet, sizeof(packet), d->txid, &n);
     if (answered < 0) {
       continue; /* every resolver timed out: retry the whole round */
     }
@@ -274,44 +322,15 @@ static int dns_ask(dns_chan_t *d, const char *qname, uint16_t qtype, int want_pa
       LOG_DEBUG("dns: answered by resolver %s:%u", d->resolver_host[answered],
                 (unsigned)d->resolver_port[answered]);
     }
-
     if (!want_payload) {
       /* The server acknowledged the message; intermediate INIT chunks and uploads
        * carry no payload in the answer. */
       return 0;
     }
-    if (qtype == 16) {
-      unsigned char b64[DNS_MAX_PACKET];
-      size_t b64_len = 0;
-      unsigned char *decoded = NULL;
-      size_t decoded_len = 0;
-      if (dns_parse_answers(packet, (size_t)n, 16, b64, sizeof(b64), &b64_len) != 0) {
-        return -1;
-      }
-      if (sliver_encoder_decode(SLIVER_ENCODER_BASE64, b64, b64_len, &decoded, &decoded_len) !=
-          0) {
-        LOG_WARN("dns: TXT payload is not valid base64 (%u chars)", (unsigned)b64_len);
-        return -1;
-      }
-      if (decoded_len > cap) {
-        free(decoded);
-        return -1;
-      }
-      if (out != NULL) {
-        memcpy(out, decoded, decoded_len);
-      }
-      if (out_len != NULL) {
-        *out_len = decoded_len;
-      }
-      free(decoded);
-      return 0;
-    }
-    /* A answers: the checksum is informational (the Go client ignores it too). */
-    return dns_parse_answers(packet, (size_t)n, 1, out, cap, out_len);
+    return dns_decode_payload(packet, (size_t)n, qtype, out, cap, out_len);
   }
   return -1;
 }
-
 /* Splits `data` into subdomains so every encoded label set fits subdata_space. */
 static int dns_one_message(dns_chan_t *d, uint32_t type, uint32_t id, const unsigned char *data,
                            size_t data_len, uint16_t qtype, int want_payload,
