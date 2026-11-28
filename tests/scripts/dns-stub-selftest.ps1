@@ -69,7 +69,10 @@ try {
     beacon_jitter_ns      = 0
     max_connection_errors = 1000
     features              = @{ mtls = $false; http = $false; dns = $true; wg = $false; pivot = $false }
-    c2                    = @(@{ url = "dns://${Parent}?resolvers=${Address}:${Port}&timeout=2000" })
+    # The first resolver is a closed port on purpose: the channel has to send to all
+    # resolvers in parallel and take the first answer, so a dead entry must not stall
+    # (or fail) the exchange.
+    c2                    = @(@{ url = "dns://${Parent}?resolvers=${Address}:9,${Address}:${Port}&timeout=3000" })
     limits                = @{
       domain_joined = $false; datetime = ""; hostname = ""; username = ""
       file_exists = ""; locale = ""
@@ -103,13 +106,18 @@ try {
 
   $exe = Join-Path $work "bin\implant.exe"
   Write-Host "==> running the implant against the DNS stub"
-  $job = Start-Job -ScriptBlock { param($p) & $p 2>&1 } -ArgumentList $exe
+  $outFile = Join-Path $root "build\dns-implant-stdout.log"
+$errFile = Join-Path $root "build\dns-implant-stderr.log"
+Remove-Item -Force $outFile, $errFile -ErrorAction SilentlyContinue
+$proc = Start-Process -FilePath $exe -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
   Start-Sleep -Seconds 20
-  $out = Receive-Job -Job $job -ErrorAction SilentlyContinue
-  Stop-Job -Job $job -ErrorAction SilentlyContinue
-  Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+  if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Milliseconds 500
+  $out = @()
+  if (Test-Path $outFile) { $out += Get-Content $outFile }
+  if (Test-Path $errFile) { $out += Get-Content $errFile }
   $out | ForEach-Object { Write-Host $_ }
-  $implantLog = ($out | Out-String)
+  $implantLog = ($out -join "`n")
 
   $log = Get-Content $stubLog -Raw -ErrorAction SilentlyContinue
   $fail = 0
@@ -128,6 +136,14 @@ try {
     Write-Host "==> negative case passed: the unsigned init reply was rejected"
   } else {
     if ($log -notmatch "STUB DNS INIT ok") { Write-Host "    MISSING: STUB DNS INIT ok"; $fail = 1 }
+    # Multi-resolver: the first entry is a closed port, so the answer must come from
+    # the second one and the channel must say so.
+    if ($implantLog -notmatch "answered by resolver") {
+      Write-Host "    MISSING: the answer was not attributed to a resolver (parallel path)"
+      $fail = 1
+    } else {
+      Write-Host "    multi-resolver ok: the dead first resolver did not stall the exchange"
+    }
     if ($log -notmatch "STUB DNS ENVELOPE ok|STUB DNS RESULT ok") {
       Write-Host "    MISSING: an authenticated upload (register envelope)"
       $fail = 1

@@ -74,6 +74,11 @@ void sliver_socket_set_send_timeout(sliver_socket_t *s, int ms);
 
 /* --- identity helpers --------------------------------------------------- */
 int sliver_hostname(char *buf, size_t cap);
+
+/* System-configured DNS resolvers (IPv4 dotted quad), for the DNS C2 transport when
+ * the C2 URL does not name any. Windows reads the adapter DNS servers, POSIX parses
+ * /etc/resolv.conf. Returns the number copied (0 when the host has none), -1 on error. */
+int sliver_dns_system_resolvers(char out[][64], size_t max);
 int sliver_username(char *buf, size_t cap);
 unsigned sliver_current_pid(void);
 /* Terminates the implant process (KillSessionReq). Does not return. */

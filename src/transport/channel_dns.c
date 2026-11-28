@@ -46,17 +46,22 @@
 #define DNS_TXT_CHUNK_BYTES 182 /* the Go client's bytesPerTxt */
 #define DNS_DEFAULT_TIMEOUT_MS 3000
 #define DNS_RETRIES 2
+/* Several resolvers are queried in parallel and the first usable answer wins: a
+ * censored or dead resolver must not stall the channel. */
+#define DNS_MAX_RESOLVERS 4
+#define DNS_DRAIN_ROUNDS 3
 #define DNS_PROTO_MAX_RESPONSE (4u * 1024u * 1024u)
 
 typedef struct {
   char parent[256]; /* normalised to ".example.com." like the Go client */
-  char resolver_host[128];
-  uint16_t resolver_port;
+  char resolver_host[DNS_MAX_RESOLVERS][128];
+  uint16_t resolver_port[DNS_MAX_RESOLVERS];
+  int resolver_count;
   int timeout_ms;
   uint32_t session_id; /* low 24 bits of every message id */
   uint32_t msg_count;
   unsigned char key[SLIVER_CHACHAPOLY_KEY_LEN];
-  sliver_socket_t *sock;
+  sliver_socket_t *socks[DNS_MAX_RESOLVERS];
   size_t subdata_space;
   uint16_t txid;
   int established;
@@ -228,23 +233,48 @@ static int dns_ask(dns_chan_t *d, const char *qname, uint16_t qtype, int want_pa
     return -1;
   }
   for (attempt = 0; attempt <= DNS_RETRIES; ++attempt) {
-    long n;
-    if (sliver_socket_send(d->sock, query, query_len) < 0) {
-      LOG_WARN("dns: send failed");
+    long n = -1;
+    int answered = -1;
+    int sent = 0;
+    int i;
+    int round;
+
+    /* Same query on every resolver at once: whichever answers first wins, the rest
+     * are drained (and discarded as stale by txid) on a later attempt. */
+    for (i = 0; i < d->resolver_count; ++i) {
+      if (sliver_socket_send(d->socks[i], query, query_len) >= 0) {
+        sent++;
+      }
+    }
+    if (sent == 0) {
+      LOG_WARN("dns: send failed on all %d resolvers", d->resolver_count);
       return -1;
     }
-    n = sliver_socket_recv(d->sock, packet, sizeof(packet));
-    if (n <= 0) {
-      continue; /* timeout: retry */
+    for (round = 0; round < DNS_DRAIN_ROUNDS && answered < 0; ++round) {
+      for (i = 0; i < d->resolver_count && answered < 0; ++i) {
+        n = sliver_socket_recv(d->socks[i], packet, sizeof(packet));
+        if (n <= 0) {
+          continue; /* this socket has nothing yet */
+        }
+        if (dns_get_u16(packet) != d->txid) {
+          continue; /* stale datagram from an earlier query */
+        }
+        if ((packet[3] & 0x0f) != 0) {
+          LOG_WARN("dns: rcode %u from %s", (unsigned)(packet[3] & 0x0f),
+                   d->resolver_host[i]);
+          continue; /* another resolver may still answer */
+        }
+        answered = i;
+      }
     }
-    if (dns_get_u16(packet) != d->txid) {
-      continue; /* stale datagram */
+    if (answered < 0) {
+      continue; /* every resolver timed out: retry the whole round */
     }
-    if ((packet[3] & 0x0f) != 0) {
-      /* NXDOMAIN / SERVFAIL: the server rejected this message. */
-      LOG_WARN("dns: rcode %u", (unsigned)(packet[3] & 0x0f));
-      return -1;
+    if (d->resolver_count > 1) {
+      LOG_DEBUG("dns: answered by resolver %s:%u", d->resolver_host[answered],
+                (unsigned)d->resolver_port[answered]);
     }
+
     if (!want_payload) {
       /* The server acknowledged the message; intermediate INIT chunks and uploads
        * carry no payload in the answer. */
@@ -696,9 +726,15 @@ static void dns_close_cb(sliver_channel_t *c) {
   if (d == NULL) {
     return;
   }
-  if (d->sock != NULL) {
-    sliver_socket_close(d->sock);
-    d->sock = NULL;
+  {
+    int i;
+    for (i = 0; i < d->resolver_count; ++i) {
+      if (d->socks[i] != NULL) {
+        sliver_socket_close(d->socks[i]);
+        d->socks[i] = NULL;
+      }
+    }
+    d->resolver_count = 0;
   }
   d->established = 0;
   sliver_secure_zero(d->key, sizeof(d->key));
@@ -751,47 +787,59 @@ static int dns_parse_url(const char *url, dns_chan_t *d, char *err, size_t err_l
     }
   }
 
-  d->resolver_port = 53;
-  d->resolver_host[0] = '\0';
+  d->resolver_count = 0;
   d->timeout_ms = DNS_DEFAULT_TIMEOUT_MS;
   if (q != NULL) {
     const char *resolvers = strstr(q, "resolvers=");
     const char *timeout = strstr(q, "timeout=");
     if (resolvers != NULL) {
+      /* "resolvers=a[:port][,b[:port]]..." - several entries make the channel query
+       * them in parallel and take the first answer. */
       const char *v = resolvers + strlen("resolvers=");
       const char *end = v;
-      char entry[128];
-      size_t len;
-      while (*end != '\0' && *end != '&' && *end != ',' && *end != ' ') {
+      while (*end != '\0' && *end != '&' && *end != ' ') {
         end++;
       }
-      len = (size_t)(end - v);
-      if (len == 0 || len >= sizeof(entry)) {
-        (void)snprintf(err, err_len, "dns: bad resolvers parameter");
-        return -1;
-      }
-      memcpy(entry, v, len);
-      entry[len] = '\0';
-      {
-        char *colon = strrchr(entry, ':');
-        char *bracket = strchr(entry, ']');
-        if (colon != NULL && (bracket == NULL || colon > bracket)) {
-          *colon = '\0';
-          d->resolver_port = (uint16_t)strtoul(colon + 1, NULL, 10);
+      while (v < end && d->resolver_count < DNS_MAX_RESOLVERS) {
+        const char *comma = v;
+        char entry[128];
+        size_t len;
+        uint16_t port = 53;
+        while (comma < end && *comma != ',') {
+          comma++;
         }
-      }
-      {
-        size_t hl = strlen(entry);
-        if (entry[0] == '[' && hl > 1 && entry[hl - 1] == ']') {
-          memmove(entry, entry + 1, hl - 2);
-          entry[hl - 2] = '\0';
+        len = (size_t)(comma - v);
+        if (len == 0 || len >= sizeof(entry)) {
+          (void)snprintf(err, err_len, "dns: bad resolvers parameter");
+          return -1;
         }
+        memcpy(entry, v, len);
+        entry[len] = '\0';
+        {
+          char *colon = strrchr(entry, ':');
+          char *bracket = strchr(entry, ']');
+          if (colon != NULL && (bracket == NULL || colon > bracket)) {
+            *colon = '\0';
+            port = (uint16_t)strtoul(colon + 1, NULL, 10);
+          }
+        }
+        {
+          size_t hl = strlen(entry);
+          if (entry[0] == '[' && hl > 1 && entry[hl - 1] == ']') {
+            memmove(entry, entry + 1, hl - 2);
+            entry[hl - 2] = '\0';
+          }
+        }
+        if (entry[0] == '\0' || strlen(entry) >= sizeof(d->resolver_host[0])) {
+          (void)snprintf(err, err_len, "dns: bad resolver address");
+          return -1;
+        }
+        (void)snprintf(d->resolver_host[d->resolver_count],
+                       sizeof(d->resolver_host[0]), "%s", entry);
+        d->resolver_port[d->resolver_count] = port;
+        d->resolver_count++;
+        v = comma < end ? comma + 1 : end;
       }
-      if (entry[0] == '\0' || strlen(entry) >= sizeof(d->resolver_host)) {
-        (void)snprintf(err, err_len, "dns: bad resolver address");
-        return -1;
-      }
-      (void)snprintf(d->resolver_host, sizeof(d->resolver_host), "%s", entry);
     }
     if (timeout != NULL) {
       /* Accept both "timeout=2000" (ms) and the Go duration form "timeout=2s". */
@@ -812,7 +860,18 @@ static int dns_parse_url(const char *url, dns_chan_t *d, char *err, size_t err_l
       }
     }
   }
-  if (d->resolver_host[0] == '\0') {
+  if (d->resolver_count == 0) {
+    int n = sliver_dns_system_resolvers(d->resolver_host, DNS_MAX_RESOLVERS);
+    int i;
+    if (n > 0) {
+      d->resolver_count = n;
+      for (i = 0; i < n; ++i) {
+        d->resolver_port[i] = 53;
+      }
+      LOG_INFO("dns: using %d system resolver(s), first %s:53", n, d->resolver_host[0]);
+    }
+  }
+  if (d->resolver_count == 0) {
     (void)snprintf(err, err_len,
                    "dns: no resolver configured (add ?resolvers=<ip>[:port]); system resolver "
                    "discovery is not implemented yet");
@@ -875,23 +934,52 @@ int sliver_channel_dns_dial(const char *c2_url, const char *age_private_key,
     }
   }
   d->txid = (uint16_t)(sliver_now_ms() & 0xffff);
-  d->sock = sliver_udp_open(d->resolver_host, d->resolver_port);
-  if (d->sock == NULL) {
-    free(c);
-    free(d);
-    if (err != NULL && err_len != 0) {
-      (void)snprintf(err, err_len, "dns: cannot open UDP socket to %s:%u", d->resolver_host,
-                     (unsigned)d->resolver_port);
+  {
+    /* One socket per resolver; a resolver that cannot be reached is skipped so a
+     * single dead entry does not take the channel down. */
+    int i;
+    int opened = 0;
+    for (i = 0; i < d->resolver_count; ++i) {
+      sliver_socket_t *s = sliver_udp_open(d->resolver_host[i], d->resolver_port[i]);
+      if (s == NULL) {
+        LOG_WARN("dns: cannot open a UDP socket to %s:%u", d->resolver_host[i],
+                 (unsigned)d->resolver_port[i]);
+        continue;
+      }
+      /* Each socket gets a slice of the budget so the drain rounds stay bounded. */
+      sliver_socket_set_recv_timeout(s, d->timeout_ms / DNS_DRAIN_ROUNDS > 200
+                                            ? d->timeout_ms / DNS_DRAIN_ROUNDS
+                                            : 200);
+      sliver_socket_set_send_timeout(s, d->timeout_ms * 2);
+      d->socks[opened] = s;
+      if (opened != i) {
+        (void)snprintf(d->resolver_host[opened], sizeof(d->resolver_host[0]), "%s",
+                       d->resolver_host[i]);
+        d->resolver_port[opened] = d->resolver_port[i];
+      }
+      opened++;
     }
-    return -1;
+    d->resolver_count = opened;
+    if (opened == 0) {
+      free(c);
+      free(d);
+      if (err != NULL && err_len != 0) {
+        (void)snprintf(err, err_len, "dns: cannot open a UDP socket to any resolver");
+      }
+      return -1;
+    }
+    LOG_DEBUG("dns: parent %s, %d resolver(s), first %s:%u", d->parent, opened,
+              d->resolver_host[0], (unsigned)d->resolver_port[0]);
   }
-  sliver_socket_set_recv_timeout(d->sock, d->timeout_ms);
-  sliver_socket_set_send_timeout(d->sock, d->timeout_ms * 2);
-  LOG_DEBUG("dns: parent %s resolver %s:%u", d->parent, d->resolver_host,
-            (unsigned)d->resolver_port);
 
   if (dns_establish(d) != 0) {
-    sliver_socket_close(d->sock);
+    int i;
+    for (i = 0; i < d->resolver_count; ++i) {
+      if (d->socks[i] != NULL) {
+        sliver_socket_close(d->socks[i]);
+        d->socks[i] = NULL;
+      }
+    }
     free(c);
     free(d);
     if (err != NULL && err_len != 0) {
