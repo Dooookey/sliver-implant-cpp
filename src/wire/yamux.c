@@ -358,27 +358,144 @@ int sliver_yamux_pump(sliver_yamux_t *y) {
   return rc;
 }
 
+/* Drains `length` bytes of a frame body we are not going to use. */
+static int yamux_drain_body(sliver_yamux_t *y, uint32_t length) {
+  uint8_t chunk[256];
+
+  while (length > 0) {
+    uint32_t n = length > sizeof(chunk) ? (uint32_t)sizeof(chunk) : length;
+    if (io_read_body(y, chunk, n) != 0) {
+      y->failed = 1;
+      return -1;
+    }
+    length -= n;
+  }
+  return 0;
+}
+
+/* YAMUX_TYPE_DATA: append to the stream buffer, keeping the advertised window. */
+static int yamux_handle_data(sliver_yamux_t *y, uint32_t id, uint16_t flags, uint32_t length) {
+  sliver_yamux_stream_t *s = find_stream(y, id);
+  uint8_t chunk[SLIVER_YAMUX_MAX_FRAME];
+  uint32_t remaining = length;
+
+  if (s == NULL) {
+    /* Unknown stream (already released): still replenish its window so the peer's
+     * writes do not stall forever, then ask it to drop the stream. */
+    if (yamux_drain_body(y, remaining) != 0) {
+      return -1;
+    }
+    if (length != 0) {
+      (void)replenish(y, id, length);
+    }
+    (void)send_frame(y, YAMUX_TYPE_DATA, YAMUX_FLAG_RST, id, NULL, 0);
+    return 0;
+  }
+  /* Compact the consumed prefix so a long-lived stream does not grow forever. */
+  if (s->in_off != 0) {
+    size_t live = s->in.len - s->in_off;
+    memmove(s->in.data, s->in.data + s->in_off, live);
+    s->in.len = live;
+    s->in_off = 0;
+  }
+  while (remaining > 0) {
+    uint32_t n = remaining > sizeof(chunk) ? (uint32_t)sizeof(chunk) : remaining;
+    if (io_read_body(y, chunk, n) != 0) {
+      y->failed = 1;
+      return -1;
+    }
+    if (s->in.len + n > SLIVER_YAMUX_INITIAL_WINDOW * 2) {
+      /* Over-window data: drop it and reset the stream instead of growing the heap
+       * without limit. */
+      remaining -= n;
+      if (yamux_drain_body(y, remaining) != 0) {
+        return -1;
+      }
+      (void)send_frame(y, YAMUX_TYPE_DATA, YAMUX_FLAG_RST, id, NULL, 0);
+      release_stream(s);
+      return 0;
+    }
+    if (sliver_buf_append(&s->in, chunk, n) != 0) {
+      y->failed = 1;
+      return -1;
+    }
+    remaining -= n;
+  }
+  if ((flags & YAMUX_FLAG_FIN) != 0) {
+    s->fin_received = 1;
+  }
+  if (length != 0 && !s->fin_received) {
+    (void)replenish(y, id, length);
+  }
+  maybe_release(s);
+  return 0;
+}
+
+/* YAMUX_TYPE_WINDOW_UPDATE: SYN opens/acks a stream, FIN/RST ride along here. */
+static int yamux_handle_window_update(sliver_yamux_t *y, uint32_t id, uint16_t flags,
+                                      uint32_t length) {
+  sliver_yamux_stream_t *s = find_stream(y, id);
+
+  if ((flags & YAMUX_FLAG_SYN) != 0) {
+    if (find_stream(y, id) != NULL) {
+      /* ACK of a stream we opened ourselves. */
+      if (length != 0) {
+        sliver_yamux_stream_t *own = find_stream(y, id);
+        own->send_window =
+            (UINT32_MAX - own->send_window < length) ? UINT32_MAX : own->send_window + length;
+      }
+      return 0;
+    }
+    if (is_local_id(y, id)) {
+      /* ACK for one of our streams whose slot is already gone. Go keeps the stream
+       * alive on its side; answering with a fresh ACK would make it see a duplicate
+       * stream id and send goAway(protoErr). Account for the window and move on. */
+      return 0;
+    }
+    /* Peer initiated stream: acknowledge and remember it for accept. */
+    if (alloc_stream(y, id) != NULL) {
+      (void)send_frame(y, YAMUX_TYPE_WINDOW_UPDATE, YAMUX_FLAG_ACK, id, NULL, 0);
+      pending_push(y, id);
+    }
+    return 0;
+  }
+  if (s != NULL) {
+    /* hashicorp/yamux carries FIN and RST on windowUpdate frames
+     * (stream.sendClose, session.incomingStream). */
+    if ((flags & YAMUX_FLAG_RST) != 0) {
+      release_stream(s);
+      return 0;
+    }
+    if ((flags & YAMUX_FLAG_FIN) != 0) {
+      s->fin_received = 1;
+    }
+    s->send_window =
+        (UINT32_MAX - s->send_window < length) ? UINT32_MAX : s->send_window + length;
+    maybe_release(s);
+  }
+  return 0;
+}
+
 static int yamux_pump_locked(sliver_yamux_t *y) {
   uint8_t header[12];
   uint8_t type;
   uint16_t flags;
   uint32_t id, length;
+  int rc;
 
   if (y == NULL || y->failed) {
     return -1;
   }
-  {
-    int rc = io_fill_header(y);
-    if (rc == 1) {
-      return 1; /* no complete frame yet */
-    }
-    if (rc != 0) {
-      y->failed = 1;
-      return -1;
-    }
-    memcpy(header, y->hdr_buf, sizeof(header));
-    y->hdr_got = 0;
+  rc = io_fill_header(y);
+  if (rc == 1) {
+    return 1; /* no complete frame yet */
   }
+  if (rc != 0) {
+    y->failed = 1;
+    return -1;
+  }
+  memcpy(header, y->hdr_buf, sizeof(header));
+  y->hdr_got = 0;
   if (header[0] != YAMUX_VERSION) {
     y->failed = 1;
     return -1;
@@ -389,136 +506,21 @@ static int yamux_pump_locked(sliver_yamux_t *y) {
   length = get_u32_be(header + 8);
 
   switch (type) {
-    case YAMUX_TYPE_DATA: {
-      sliver_yamux_stream_t *s = find_stream(y, id);
-      uint8_t chunk[SLIVER_YAMUX_MAX_FRAME];
-      uint32_t remaining = length;
-      if (s == NULL) {
-        /* Unknown stream (already released): still replenish its window so the
-         * peer's writes do not stall forever, then ask it to drop the stream. */
-        while (remaining > 0) {
-          uint32_t n = remaining > sizeof(chunk) ? (uint32_t)sizeof(chunk) : remaining;
-          if (io_read_body(y, chunk, n) != 0) {
-            y->failed = 1;
-            return -1;
-          }
-          remaining -= n;
-        }
-        if (length != 0) {
-          (void)replenish(y, id, length);
-        }
-        (void)send_frame(y, YAMUX_TYPE_DATA, YAMUX_FLAG_RST, id, NULL, 0);
-        return 0;
-      }
-      /* Enforce the receive window we advertised, and compact the consumed
-       * prefix so a long-lived stream does not grow without bound. */
-      if (s->in_off != 0) {
-        size_t live = s->in.len - s->in_off;
-        memmove(s->in.data, s->in.data + s->in_off, live);
-        s->in.len = live;
-        s->in_off = 0;
-      }
-      while (remaining > 0) {
-        uint32_t n = remaining > sizeof(chunk) ? (uint32_t)sizeof(chunk) : remaining;
-        if (io_read_body(y, chunk, n) != 0) {
-          y->failed = 1;
-          return -1;
-        }
-        if (s->in.len + n > SLIVER_YAMUX_INITIAL_WINDOW * 2) {
-          /* Over-window data: drop it and reset the stream instead of growing
-           * the heap without limit. */
-          remaining -= n;
-          while (remaining > 0) {
-            uint32_t m = remaining > sizeof(chunk) ? (uint32_t)sizeof(chunk) : remaining;
-            if (io_read_body(y, chunk, m) != 0) {
-              y->failed = 1;
-              return -1;
-            }
-            remaining -= m;
-          }
-          (void)send_frame(y, YAMUX_TYPE_DATA, YAMUX_FLAG_RST, id, NULL, 0);
-          release_stream(s);
-          return 0;
-        }
-        if (sliver_buf_append(&s->in, chunk, n) != 0) {
-          y->failed = 1;
-          return -1;
-        }
-        remaining -= n;
-      }
-      if ((flags & YAMUX_FLAG_FIN) != 0) {
-        s->fin_received = 1;
-      }
-      if (length != 0 && !s->fin_received) {
-        (void)replenish(y, id, length);
-      }
-      maybe_release(s);
-      return 0;
-    }
-    case YAMUX_TYPE_WINDOW_UPDATE: {
-      sliver_yamux_stream_t *s = find_stream(y, id);
-      if ((flags & YAMUX_FLAG_SYN) != 0) {
-        if (find_stream(y, id) != NULL) {
-          /* ACK of a stream we opened ourselves. */
-          if (length != 0) {
-            sliver_yamux_stream_t *own = find_stream(y, id);
-            own->send_window = (UINT32_MAX - own->send_window < length)
-                                   ? UINT32_MAX
-                                   : own->send_window + length;
-          }
-          return 0;
-        }
-        if (is_local_id(y, id)) {
-          /* ACK for one of our streams whose slot is already gone. Go keeps the
-           * stream alive on its side; answering with a fresh ACK would make it
-           * see a duplicate stream id and send goAway(protoErr), killing the
-           * whole session. Just account for the window and move on. */
-          return 0;
-        }
-        /* Peer initiated stream: acknowledge and remember it for accept. */
-        if (alloc_stream(y, id) != NULL) {
-          (void)send_frame(y, YAMUX_TYPE_WINDOW_UPDATE, YAMUX_FLAG_ACK, id, NULL, 0);
-          pending_push(y, id);
-        }
-        return 0;
-      }
-      if (s != NULL) {
-        /* hashicorp/yamux carries FIN and RST on windowUpdate frames
-         * (stream.sendClose, session.incomingStream). */
-        if ((flags & YAMUX_FLAG_RST) != 0) {
-          release_stream(s);
-          return 0;
-        }
-        if ((flags & YAMUX_FLAG_FIN) != 0) {
-          s->fin_received = 1;
-        }
-        s->send_window = (UINT32_MAX - s->send_window < length) ? UINT32_MAX
-                                                                 : s->send_window + length;
-        maybe_release(s);
-      }
-      return 0;
-    }
-    case YAMUX_TYPE_PING: {
+    case YAMUX_TYPE_DATA:
+      return yamux_handle_data(y, id, flags, length);
+    case YAMUX_TYPE_WINDOW_UPDATE:
+      return yamux_handle_window_update(y, id, flags, length);
+    case YAMUX_TYPE_PING:
       if ((flags & YAMUX_FLAG_SYN) != 0) {
         (void)send_frame(y, YAMUX_TYPE_PING, YAMUX_FLAG_ACK, 0, NULL, length);
       }
       return 0;
-    }
     case YAMUX_TYPE_GO_AWAY:
       y->go_away = 1;
       return 0;
     default:
       /* Unknown frame: drain payload and continue. */
-      while (length > 0) {
-        uint8_t chunk[256];
-        uint32_t n = length > sizeof(chunk) ? (uint32_t)sizeof(chunk) : length;
-        if (io_read_body(y, chunk, n) != 0) {
-          y->failed = 1;
-          return -1;
-        }
-        length -= n;
-      }
-      return 0;
+      return yamux_drain_body(y, length);
   }
 }
 

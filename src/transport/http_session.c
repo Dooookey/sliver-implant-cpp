@@ -422,24 +422,14 @@ static int header_number(const char *hdrs, size_t len, const char *name,
 static void session_absorb_cookie(sliver_http_session_t *s, const char *hdr_block,
                                   size_t len);
 
-static int conn_read_response(sliver_http_session_t *s, session_conn_t *c, int *status,
-                              unsigned char **body, size_t *body_len, int *keep_alive) {
+/* Reads until the end of the header block; returns its length, or -1 on EOF. */
+static int conn_read_headers(session_conn_t *c, size_t *hdr_len_out) {
   size_t hdr_len = 0;
   size_t scan;
-  const char *status_line;
-  int found = 0;
 
-  if (body != NULL) {
-    *body = NULL;
-  }
-  if (body_len != NULL) {
-    *body_len = 0;
-  }
-  *keep_alive = 1;
-
-  /* Locate the end of the header block. */
   for (;;) {
     size_t avail = c->have - c->off;
+    int found = 0;
     for (scan = 0; scan + 3 < avail; ++scan) {
       const unsigned char *p = c->buf + c->off + scan;
       if (p[0] == '\r' && p[1] == '\n' && p[2] == '\r' && p[3] == '\n') {
@@ -455,7 +445,144 @@ static int conn_read_response(sliver_http_session_t *s, session_conn_t *c, int *
       return -1; /* EOF or timeout before the headers arrived */
     }
   }
+  *hdr_len_out = hdr_len;
+  return 0;
+}
 
+/* transfer-encoding: chunked. The body length is only known once the terminating
+ * zero chunk arrives, so the buffer grows on demand. */
+static int conn_read_chunked_body(session_conn_t *c, unsigned char **body, size_t *body_len) {
+  unsigned char *buf = NULL;
+  size_t cap = 0;
+  size_t len = 0;
+
+  for (;;) {
+    char line[64];
+    unsigned long long chunk = 0;
+    size_t i;
+    if (conn_read_line(c, line, sizeof(line)) != 0) {
+      free(buf);
+      return -1;
+    }
+    for (i = 0; line[i] != '\0'; ++i) {
+      int v;
+      char ch = line[i];
+      if (ch >= '0' && ch <= '9') {
+        v = ch - '0';
+      } else if (ch >= 'a' && ch <= 'f') {
+        v = ch - 'a' + 10;
+      } else if (ch >= 'A' && ch <= 'F') {
+        v = ch - 'A' + 10;
+      } else {
+        break;
+      }
+      chunk = chunk * 16 + (unsigned long long)v;
+    }
+    if (chunk == 0) {
+      (void)conn_read_line(c, line, sizeof(line)); /* trailing CRLF */
+      break;
+    }
+    if (len + (size_t)chunk > HTTP_SESSION_MAX_RESPONSE) {
+      free(buf);
+      return -1;
+    }
+    if (len + (size_t)chunk > cap) {
+      size_t want = cap == 0 ? 4096 : cap;
+      unsigned char *grown;
+      while (want < len + (size_t)chunk) {
+        want *= 2;
+      }
+      grown = (unsigned char *)realloc(buf, want);
+      if (grown == NULL) {
+        free(buf);
+        return -1;
+      }
+      buf = grown;
+      cap = want;
+    }
+    if (conn_read_exact(c, buf + len, (size_t)chunk) != 0) {
+      free(buf);
+      return -1;
+    }
+    len += (size_t)chunk;
+    (void)conn_read_line(c, line, sizeof(line)); /* CRLF after the chunk */
+  }
+  if (body != NULL) {
+    *body = buf;
+    *body_len = len;
+  } else {
+    free(buf);
+  }
+  return 0;
+}
+
+/* content-length framed body (0 bytes returns immediately). */
+static int conn_read_length_body(session_conn_t *c, unsigned long long clen,
+                                 unsigned char **body, size_t *body_len) {
+  unsigned char *buf;
+
+  if (clen > HTTP_SESSION_MAX_RESPONSE) {
+    return -1;
+  }
+  if (clen == 0) {
+    return 0;
+  }
+  buf = (unsigned char *)malloc((size_t)clen);
+  if (buf == NULL) {
+    return -1;
+  }
+  if (conn_read_exact(c, buf, (size_t)clen) != 0) {
+    free(buf);
+    return -1;
+  }
+  if (body != NULL) {
+    *body = buf;
+    *body_len = (size_t)clen;
+  } else {
+    free(buf);
+  }
+  return 0;
+}
+
+/* No framing headers: the body runs to EOF, so the connection is spent. */
+static int conn_read_eof_body(session_conn_t *c, unsigned char **body, size_t *body_len) {
+  unsigned char *buf = NULL;
+  size_t len = 0;
+
+  if (conn_read_to_eof(c, &buf, &len) != 0) {
+    return -1;
+  }
+  if (body != NULL) {
+    *body = buf;
+    *body_len = len;
+  } else {
+    free(buf);
+  }
+  return 0;
+}
+
+static int conn_read_response(sliver_http_session_t *s, session_conn_t *c, int *status,
+                              unsigned char **body, size_t *body_len, int *keep_alive) {
+  size_t hdr_len = 0;
+  const char *status_line;
+  size_t hdr_block;
+  unsigned long long clen = 0;
+  int has_len;
+  int chunked;
+  int wants_close;
+  int no_body;
+
+  if (body != NULL) {
+    *body = NULL;
+  }
+  if (body_len != NULL) {
+    *body_len = 0;
+  }
+  *keep_alive = 1;
+
+  if (conn_read_headers(c, &hdr_len) != 0) {
+    return -1;
+  }
   status_line = (const char *)(c->buf + c->off);
   if (hdr_len < 12 || memcmp(status_line, "HTTP/1.", 7) != 0) {
     return -1;
@@ -463,140 +590,38 @@ static int conn_read_response(sliver_http_session_t *s, session_conn_t *c, int *
   *status = (status_line[9] - '0') * 100 + (status_line[10] - '0') * 10 +
             (status_line[11] - '0');
 
+  hdr_block = hdr_len;
+  has_len = header_number(status_line, hdr_block, "content-length", &clen) == 0;
+  chunked = header_contains(status_line, hdr_block, "transfer-encoding", "chunked");
+  wants_close = header_contains(status_line, hdr_block, "connection", "close");
+  no_body = (*status == 204 || *status == 304 || (*status >= 100 && *status < 200));
+
+  /* The listener rotates the cookie NAME on every response (getCookieName); the
+   * value identifies the session, so remember whatever arrived last. Copy the
+   * header block first: it is a slice of the read buffer, not a C string. */
   {
-    const char *hdrs = status_line;
-    size_t hdr_block = hdr_len;
-    unsigned long long clen = 0;
-    int has_len = header_number(hdrs, hdr_block, "content-length", &clen) == 0;
-    int chunked = header_contains(hdrs, hdr_block, "transfer-encoding", "chunked");
-    int wants_close = header_contains(hdrs, hdr_block, "connection", "close");
-    int no_body = (*status == 204 || *status == 304 || (*status >= 100 && *status < 200));
-
-    /* The listener rotates the cookie NAME on every response (getCookieName); the
-     * value is what identifies the session, so remember whatever arrived last.
-     * Copy the header block out first: it is a slice of the read buffer, not a
-     * NUL terminated string. */
-    {
-      char hdr_copy[1024];
-      size_t n = hdr_block < sizeof(hdr_copy) - 1 ? hdr_block : sizeof(hdr_copy) - 1;
-      memcpy(hdr_copy, status_line, n);
-      hdr_copy[n] = '\0';
-      session_absorb_cookie(s, hdr_copy, n);
-    }
-
-    if (wants_close) {
-      *keep_alive = 0;
-    }
-    c->off += hdr_len;
-
-    if (no_body) {
-      return 0;
-    }
-    if (chunked) {
-      unsigned char *buf = NULL;
-      size_t cap = 0;
-      size_t len = 0;
-      for (;;) {
-        char line[64];
-        unsigned long long chunk = 0;
-        size_t i;
-        if (conn_read_line(c, line, sizeof(line)) != 0) {
-          free(buf);
-          return -1;
-        }
-        for (i = 0; line[i] != '\0'; ++i) {
-          int v;
-          char ch = line[i];
-          if (ch >= '0' && ch <= '9') {
-            v = ch - '0';
-          } else if (ch >= 'a' && ch <= 'f') {
-            v = ch - 'a' + 10;
-          } else if (ch >= 'A' && ch <= 'F') {
-            v = ch - 'A' + 10;
-          } else {
-            break;
-          }
-          chunk = chunk * 16 + (unsigned long long)v;
-        }
-        if (chunk == 0) {
-          (void)conn_read_line(c, line, sizeof(line)); /* trailing CRLF */
-          break;
-        }
-        if (len + (size_t)chunk > HTTP_SESSION_MAX_RESPONSE) {
-          free(buf);
-          return -1;
-        }
-        if (len + (size_t)chunk > cap) {
-          size_t want = cap == 0 ? 4096 : cap;
-          unsigned char *grown;
-          while (want < len + (size_t)chunk) {
-            want *= 2;
-          }
-          grown = (unsigned char *)realloc(buf, want);
-          if (grown == NULL) {
-            free(buf);
-            return -1;
-          }
-          buf = grown;
-          cap = want;
-        }
-        if (conn_read_exact(c, buf + len, (size_t)chunk) != 0) {
-          free(buf);
-          return -1;
-        }
-        len += (size_t)chunk;
-        (void)conn_read_line(c, line, sizeof(line)); /* CRLF after the chunk */
-      }
-      if (body != NULL) {
-        *body = buf;
-        *body_len = len;
-      } else {
-        free(buf);
-      }
-      return 0;
-    }
-    if (has_len) {
-      unsigned char *buf;
-      if (clen > HTTP_SESSION_MAX_RESPONSE) {
-        return -1;
-      }
-      if (clen == 0) {
-        return 0;
-      }
-      buf = (unsigned char *)malloc((size_t)clen);
-      if (buf == NULL) {
-        return -1;
-      }
-      if (conn_read_exact(c, buf, (size_t)clen) != 0) {
-        free(buf);
-        return -1;
-      }
-      if (body != NULL) {
-        *body = buf;
-        *body_len = (size_t)clen;
-      } else {
-        free(buf);
-      }
-      return 0;
-    }
+    char hdr_copy[1024];
+    size_t n = hdr_block < sizeof(hdr_copy) - 1 ? hdr_block : sizeof(hdr_copy) - 1;
+    memcpy(hdr_copy, status_line, n);
+    hdr_copy[n] = '\0';
+    session_absorb_cookie(s, hdr_copy, n);
   }
+  if (wants_close) {
+    *keep_alive = 0;
+  }
+  c->off += hdr_len;
 
-  /* No framing headers: the body runs to EOF, so the connection is spent. */
+  if (no_body) {
+    return 0;
+  }
+  if (chunked) {
+    return conn_read_chunked_body(c, body, body_len);
+  }
+  if (has_len) {
+    return conn_read_length_body(c, clen, body, body_len);
+  }
   *keep_alive = 0;
-  {
-    unsigned char *buf = NULL;
-    size_t len = 0;
-    if (conn_read_to_eof(c, &buf, &len) != 0) {
-      return -1;
-    }
-    if (body != NULL) {
-      *body = buf;
-      *body_len = len;
-    } else {
-      free(buf);
-    }
-  }
-  return 0;
+  return conn_read_eof_body(c, body, body_len);
 }
 
 /* --- request building ---------------------------------------------------- */

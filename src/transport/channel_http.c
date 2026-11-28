@@ -209,68 +209,68 @@ static int http_header_is_reserved(const char *name) {
 
 /* Builds the request target (path + query) and the extra headers from the
  * profile. Mirrors httpclient.randomPath / NonceQueryArgument. */
-static void http_build_request(http_channel_t *h, char *target, size_t target_cap,
-                               char *headers, size_t headers_cap) {
+/* Path part of the request: profile-driven random segments, or the C2 URL path. */
+static size_t http_build_path(http_channel_t *h, char *target, size_t cap) {
   size_t used = 0;
-  size_t hused = 0;
   unsigned path_segments;
   unsigned file_segments;
   unsigned n;
   int i;
 
-  target[0] = '\0';
-  headers[0] = '\0';
-
   if (!h->prof.present || h->seg_count == 0) {
     /* No profile: use the path from the C2 URL as-is. */
-    (void)snprintf(target, target_cap, "%s", h->path[0] != '\0' ? h->path : "/");
-  } else {
-    path_segments = http_count_segments(h, 0);
-    file_segments = http_count_segments(h, 1);
-    used += (size_t)snprintf(target + used, target_cap - used, "/");
-    n = 0;
-    if (path_segments > 0) {
-      int lo = h->prof.min_path_length;
-      int hi = h->prof.max_path_length;
-      unsigned span;
-      if (lo < 0) {
-        lo = 0;
-      }
-      if (hi < lo) {
-        hi = lo;
-      }
-      span = (unsigned)(hi - lo) + 1u;
-      n = (unsigned)lo + http_rnd_below(h, span);
-      if (n > 8) {
-        n = 8;
-      }
+    (void)snprintf(target, cap, "%s", h->path[0] != '\0' ? h->path : "/");
+    return strlen(target);
+  }
+  path_segments = http_count_segments(h, 0);
+  file_segments = http_count_segments(h, 1);
+  used += (size_t)snprintf(target + used, cap - used, "/");
+  n = 0;
+  if (path_segments > 0) {
+    int lo = h->prof.min_path_length;
+    int hi = h->prof.max_path_length;
+    unsigned span;
+    if (lo < 0) {
+      lo = 0;
     }
-    for (i = 0; i < (int)n && used + 2 < target_cap; ++i) {
-      const char *seg = http_nth_segment(h, 0, http_rnd_below(h, path_segments));
-      if (seg != NULL) {
-        used += (size_t)snprintf(target + used, target_cap - used, "%s/", seg);
-      }
+    if (hi < lo) {
+      hi = lo;
     }
-    if (file_segments > 0) {
-      const char *file = http_nth_segment(h, 1, http_rnd_below(h, file_segments));
-      const char *ext = h->ext_count > 0 ? h->exts[http_rnd_below(h, (unsigned)h->ext_count)]
-                                         : NULL;
-      /* Match httpclient.randomPath exactly: the file segment is only appended
-       * when an extension was picked. Profiles list an empty extension on
-       * purpose (e.g. ["js", "", "php"]) to sometimes emit no file at all;
-       * emitting "file" without a dot would not match the server's route. */
-      if (file != NULL && ext != NULL && ext[0] != '\0') {
-        used += (size_t)snprintf(target + used, target_cap - used, "%s.%s", file, ext);
-      }
-    }
-    if (used > 1 && target[used - 1] == '/') {
-      target[--used] = '\0';
+    span = (unsigned)(hi - lo) + 1u;
+    n = (unsigned)lo + http_rnd_below(h, span);
+    if (n > 8) {
+      n = 8;
     }
   }
+  for (i = 0; i < (int)n && used + 2 < cap; ++i) {
+    const char *seg = http_nth_segment(h, 0, http_rnd_below(h, path_segments));
+    if (seg != NULL) {
+      used += (size_t)snprintf(target + used, cap - used, "%s/", seg);
+    }
+  }
+  if (file_segments > 0) {
+    const char *file = http_nth_segment(h, 1, http_rnd_below(h, file_segments));
+    const char *ext = h->ext_count > 0 ? h->exts[http_rnd_below(h, (unsigned)h->ext_count)] : NULL;
+    /* Match httpclient.randomPath exactly: the file segment is only appended when
+     * an extension was picked. Profiles list an empty extension on purpose (e.g.
+     * ["js", "", "php"]) to sometimes emit no file at all; emitting "file" without
+     * a dot would not match the server's route. */
+    if (file != NULL && ext != NULL && ext[0] != '\0') {
+      used += (size_t)snprintf(target + used, cap - used, "%s.%s", file, ext);
+    }
+  }
+  if (used > 1 && target[used - 1] == '/') {
+    target[--used] = '\0';
+  }
+  return used;
+}
 
-  /* Query: profile parameters that pass their probability. */
+/* Query string: profile parameters that pass their probability, then the nonce. */
+static size_t http_build_query(http_channel_t *h, char *target, size_t cap, size_t used) {
+  int i;
+
   if (h->prof.present && h->param_count > 0) {
-    unsigned first = 1;
+    unsigned first = strchr(target, '?') == NULL ? 1u : 0u;
     size_t k;
     for (k = 0; k < h->param_count; ++k) {
       const sliver_http_header_t *p = &h->params[k];
@@ -281,13 +281,12 @@ static void http_build_request(http_channel_t *h, char *target, size_t target_ca
       if (prob > 0 && prob < 100 && (int)http_rnd_below(h, 100) >= prob) {
         continue;
       }
-      used += (size_t)snprintf(target + used, target_cap - used, "%c%s=%s",
-                               first ? '?' : '&', p->name, p->value != NULL ? p->value : "");
+      used += (size_t)snprintf(target + used, cap - used, "%c%s=%s", first ? '?' : '&', p->name,
+                               p->value != NULL ? p->value : "");
       first = 0;
     }
   }
 
-  /* Nonce / OTP (url_parameters in the profile are separate). */
   if (h->prof.present && h->prof.nonce_query_arg_chars != NULL &&
       h->prof.nonce_query_arg_chars[0] != '\0' && h->prof.nonce_query_arg_len > 0) {
     const char *chars = h->prof.nonce_query_arg_chars;
@@ -295,6 +294,7 @@ static void http_build_request(http_channel_t *h, char *target, size_t target_ca
     char value[64];
     size_t len;
     unsigned jitter;
+
     h->nonce_counter++;
     (void)snprintf(value, sizeof(value), "%llu", h->nonce_counter);
     jitter = http_rnd_below(h, 3);
@@ -318,58 +318,31 @@ static void http_build_request(http_channel_t *h, char *target, size_t target_ca
       }
       key[kl] = '\0';
       need = strlen(key) + strlen(value) + 4;
-      if (used + need < target_cap) {
-        used += (size_t)snprintf(
-            target + used, target_cap - used, "%c%s=%s",
-            strchr(target, '?') != NULL ? '&' : '?', key, value);
+      if (used + need < cap) {
+        used += (size_t)snprintf(target + used, cap - used, "%c%s=%s",
+                                 strchr(target, '?') != NULL ? '&' : '?', key, value);
       }
     } else if (char_count > 0) {
-      /* Default mode: replace one path segment with the nonce value. */
-      char *seg_end = strchr(target, '?');
-      size_t path_len = seg_end != NULL ? (size_t)(seg_end - target) : strlen(target);
-      size_t start = 1;
-      unsigned seg_index = 0;
-      unsigned target_index;
-      unsigned count = 0;
-      size_t scan;
-      for (scan = 1; scan < path_len; ++scan) {
-        if (target[scan] == '/') {
-          count++;
-        }
-      }
-      count++; /* segments = slashes + 1 */
-      target_index = http_rnd_below(h, count);
-      for (scan = 1; scan < path_len; ++scan) {
-        if (target[scan] == '/') {
-          if (seg_index == target_index) {
-            break;
-          }
-          seg_index++;
-          start = scan + 1;
-        }
-      }
-      {
-        size_t end = start;
-        while (end < path_len && target[end] != '/') {
-          end++;
-        }
-        (void)start;
-        (void)end;
-      }
-      /* Rewriting a segment in place would change its length; keep the request
-       * simple by appending the nonce as a query argument instead. The server
-       * accepts either form and this keeps the path length stable. */
-      if (used + strlen(value) + 2 < target_cap) {
-        used += (size_t)snprintf(target + used, target_cap - used, "%c%s=%s",
+      /* Default mode is a path segment in the Go client; rewriting a segment in
+       * place would change its length, so the nonce is appended as a query
+       * argument instead. The server accepts either form and the path length
+       * stays stable. */
+      if (used + strlen(value) + 2 < cap) {
+        used += (size_t)snprintf(target + used, cap - used, "%c%s=%s",
                                  strchr(target, '?') != NULL ? '&' : '?', "_", value);
       }
     }
   }
+  return used;
+}
 
-  /* Headers: User-Agent plus profile entries for POST (or unspecified). */
+/* Profile headers for POST: User-Agent first, then every non-reserved entry. */
+static size_t http_build_headers(http_channel_t *h, char *headers, size_t cap) {
+  size_t hused = 0;
+
   if (h->prof.present && h->prof.user_agent != NULL && h->prof.user_agent[0] != '\0') {
-    hused += (size_t)snprintf(headers + hused, headers_cap - hused,
-                              "User-Agent: %s\r\n", h->prof.user_agent);
+    hused += (size_t)snprintf(headers + hused, cap - hused, "User-Agent: %s\r\n",
+                              h->prof.user_agent);
   }
   if (h->prof.present && h->hdr_count > 0) {
     size_t k;
@@ -381,13 +354,27 @@ static void http_build_request(http_channel_t *h, char *target, size_t target_ca
       if (e->method != NULL && e->method[0] != '\0' && strcmp(e->method, "POST") != 0) {
         continue;
       }
-      if (hused + 1 >= headers_cap) {
+      if (hused + 1 >= cap) {
         break;
       }
-      hused += (size_t)snprintf(headers + hused, headers_cap - hused, "%s: %s\r\n",
-                                e->name, e->value != NULL ? e->value : "");
+      hused += (size_t)snprintf(headers + hused, cap - hused, "%s: %s\r\n", e->name,
+                                e->value != NULL ? e->value : "");
     }
   }
+  return hused;
+}
+
+/* Builds the request target and the profile headers (path -> query -> headers). */
+static void http_build_request(http_channel_t *h, char *target, size_t target_cap,
+                               char *headers, size_t headers_cap) {
+  size_t used;
+
+  target[0] = '\0';
+  headers[0] = '\0';
+  used = http_build_path(h, target, target_cap);
+  used = http_build_query(h, target, target_cap, used);
+  (void)used;
+  (void)http_build_headers(h, headers, headers_cap);
 }
 
 
