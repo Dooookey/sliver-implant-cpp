@@ -101,9 +101,22 @@ static session_tx_t *g_tx = NULL;
  * ever has one user. */
 #define SESSION_OUT_QUEUE 32
 
-static sliver_buf_t g_out_queue[SESSION_OUT_QUEUE];
+typedef struct {
+  sliver_buf_t env;
+  int generation; /* which dial this was queued on (see g_chan_generation) */
+} session_out_t;
+
+static session_out_t g_out_queue[SESSION_OUT_QUEUE];
 static int g_out_count = 0;
 static sliver_mutex_t *g_out_lock = NULL;
+/* Incremented on every successful dial: an envelope queued on generation N only
+ * makes sense on that connection, because the server correlates replies with the
+ * RPC on the session it was issued on. */
+static int g_chan_generation = 0;
+
+int sliver_session_generation(void) {
+  return g_chan_generation;
+}
 
 static int session_out_enqueue(sliver_buf_t *env) {
   int rc = -1;
@@ -115,7 +128,9 @@ static int session_out_enqueue(sliver_buf_t *env) {
     sliver_mutex_lock(g_out_lock);
   }
   if (g_out_count < SESSION_OUT_QUEUE) {
-    g_out_queue[g_out_count++] = *env;
+    g_out_queue[g_out_count].env = *env;
+    g_out_queue[g_out_count].generation = g_chan_generation;
+    g_out_count++;
     sliver_buf_init(env); /* the queue owns the buffer now */
     rc = 0;
   }
@@ -133,6 +148,7 @@ static void session_out_flush(session_tx_t *tx) {
   for (;;) {
     sliver_buf_t env;
     int have;
+    int gen = 0;
 
     sliver_buf_init(&env);
     if (g_out_lock != NULL) {
@@ -140,7 +156,8 @@ static void session_out_flush(session_tx_t *tx) {
     }
     have = g_out_count > 0;
     if (have) {
-      env = g_out_queue[0];
+      env = g_out_queue[0].env;
+      gen = g_out_queue[0].generation;
       if (g_out_count > 1) {
         memmove(&g_out_queue[0], &g_out_queue[1],
                 (size_t)(g_out_count - 1) * sizeof(g_out_queue[0]));
@@ -153,8 +170,18 @@ static void session_out_flush(session_tx_t *tx) {
     if (!have) {
       return;
     }
+    if (gen != g_chan_generation) {
+      /* The connection this reply belongs to is gone; sending it on the new one
+       * would reference an RPC the server has already dropped. */
+      LOG_WARN("session: dropping %u byte reply queued on generation %d (now %d)",
+               (unsigned)env.len, gen, g_chan_generation);
+      sliver_buf_free(&env);
+      continue;
+    }
     if (send_envelope(tx, env.data, env.len) != 0) {
       LOG_WARN("session: queued send failed (%u bytes)", (unsigned)env.len);
+    } else {
+      LOG_DEBUG("session: queued send ok (%u bytes, generation %d)", (unsigned)env.len, gen);
     }
     sliver_buf_free(&env);
   }
@@ -330,6 +357,8 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
   }
   LOG_INFO("session: handshake ok (%s)", ch->describe(ch));
   sliver_rpc_set_reply_limit(ch->max_envelope);
+  g_chan_generation++;
+  LOG_DEBUG("session: channel generation %d", g_chan_generation);
 
   if (tx_lock == NULL) {
     tx_lock = sliver_mutex_create();
