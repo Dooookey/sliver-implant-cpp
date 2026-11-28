@@ -394,9 +394,12 @@ static int tls_connect_impl(sliver_tls_t **out, const char *host, uint16_t port,
   if (insecure) {
     /* HTTP(S) C2: match Sliver's Go implant, which sets InsecureSkipVerify for
      * the HTTP layer ("we don't care about the HTTP(S) layer certs"). The
-     * envelope signature is the real authentication. Accept TLS 1.2+ so plain
-     * net/http servers work too. */
-    (void)mbedtls_ssl_conf_min_tls_version(&conn->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+     * envelope signature is the real authentication.
+     *
+     * TLS 1.3 only: the shipped mbedTLS configuration compiles TLS 1.2 out
+     * (see cmake/sliver_mbedtls_config.h), and asking for a minimum version
+     * whose implementation is absent makes mbedtls_ssl_setup fail outright. */
+    (void)mbedtls_ssl_conf_min_tls_version(&conn->conf, MBEDTLS_SSL_VERSION_TLS1_3);
     mbedtls_ssl_conf_authmode(&conn->conf, MBEDTLS_SSL_VERIFY_NONE);
   } else {
     /* TLS 1.3 only, like the Sliver server. */

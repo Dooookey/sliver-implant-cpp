@@ -60,4 +60,34 @@
 #define MBEDTLS_CHACHAPOLY_C
 #endif
 
+
+/* --- size tuning, part A: TLS 1.2 removal -------------------------------- */
+/* The implant only talks to the Sliver server, which speaks TLS 1.3. Dropping
+ * TLS 1.2 removes the ECDHE/RSA key-exchange surface, the CBC cipher modes and
+ * the record-layer compatibility code. */
+#undef MBEDTLS_SSL_PROTO_TLS1_2
+#undef MBEDTLS_SSL_ENCRYPT_THEN_MAC
+#undef MBEDTLS_SSL_EXTENDED_MASTER_SECRET
+#undef MBEDTLS_SSL_RENEGOTIATION
+#undef MBEDTLS_SSL_CONTEXT_SERIALIZATION
+
+/* --- size tuning, part B1: unused cipher modes and block ciphers --------- */
+#undef MBEDTLS_CCM_C
+#undef MBEDTLS_CAMELLIA_C
+#undef MBEDTLS_ARIA_C
+#undef MBEDTLS_BLOWFISH_C
+#undef MBEDTLS_DES_C
+#undef MBEDTLS_XTEA_C
+#undef MBEDTLS_NIST_KW_C
+#undef MBEDTLS_CIPHER_MODE_CBC
+#undef MBEDTLS_CIPHER_MODE_CFB
+#undef MBEDTLS_CIPHER_MODE_OFB
+#undef MBEDTLS_CIPHER_MODE_XTS
+#undef MBEDTLS_CIPHER_PADDING_PKCS7
+#undef MBEDTLS_CIPHER_PADDING_ONE_AND_ZEROS
+#undef MBEDTLS_CIPHER_PADDING_ZEROS_AND_LEN
+#undef MBEDTLS_CIPHER_PADDING_ZEROS
+#undef MBEDTLS_HAVEGE_C
+#undef MBEDTLS_ENTROPY_NV_SEED
+
 #endif /* SLIVER_MBEDTLS_CONFIG_H */
