@@ -29,6 +29,7 @@
  */
 #include "sliver/http_session.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,6 +89,30 @@ static sliver_encoder_kind_t session_pick_encoder(void) {
   }
   return SLIVER_ENCODER_NOP;
 #endif
+}
+
+/* --- stage-tagged diagnostics -------------------------------------------- */
+/* "http: session establish failed" on its own says nothing: the failure can be
+ * TCP, the TLS handshake, the HTTP status, the encoder or the age layer. Every
+ * failing step below records a one-line reason here and the callers print it. */
+static char g_http_err[256];
+
+static void http_err(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(g_http_err, sizeof(g_http_err), fmt, ap);
+  va_end(ap);
+  if (g_http_err[0] == '\0') {
+    (void)snprintf(g_http_err, sizeof(g_http_err), "unknown");
+  }
+}
+
+const char *sliver_http_session_last_error(void) {
+  return g_http_err[0] != '\0' ? g_http_err : "ok";
+}
+
+void sliver_http_session_clear_error(void) {
+  g_http_err[0] = '\0';
 }
 
 /* --- one keep-alive connection ------------------------------------------- */
@@ -151,14 +176,16 @@ static int conn_open(sliver_http_session_t *s, int poll, void **slot) {
     char errbuf[256];
     errbuf[0] = '\0';
     if (sliver_tls_connect_plain(&c->tls, s->host, s->port, errbuf, sizeof(errbuf)) != 0) {
-      LOG_WARN("http-c2: tls connect failed: %s", errbuf);
+      http_err("tls: handshake to %s:%u failed (%s)", s->host, (unsigned)s->port, errbuf);
+      LOG_WARN("http-c2: %s", sliver_http_session_last_error());
       free(c);
       return -1;
     }
   } else {
     c->sock = sliver_tcp_connect(s->host, s->port);
     if (c->sock == NULL) {
-      LOG_WARN("http-c2: cannot connect to %s:%u", s->host, (unsigned)s->port);
+      http_err("tcp: connect to %s:%u failed", s->host, (unsigned)s->port);
+      LOG_WARN("http-c2: %s", sliver_http_session_last_error());
       free(c);
       return -1;
     }
@@ -192,8 +219,9 @@ static int conn_write_all(session_conn_t *c, const void *buf, size_t len) {
       /* "sent nothing" and "sent half a request" look identical to the peer: it
        * just sits there waiting for the rest, and the implant reports the empty
        * response as a failed age exchange. Log the numbers instead. */
-      LOG_WARN("http-c2: write failed after %u/%u bytes (tls=%d, n=%ld)", (unsigned)sent,
+      http_err("request: write failed after %u/%u bytes (tls=%d, rc=%ld)", (unsigned)sent,
                (unsigned)len, c->tls != NULL, n);
+      LOG_WARN("http-c2: %s", sliver_http_session_last_error());
       return -1;
     }
     sent += (size_t)n;
@@ -868,7 +896,9 @@ int sliver_http_session_establish(sliver_http_session_t *s) {
   if (s == NULL) {
     return -1;
   }
+  sliver_http_session_clear_error();
   if (sliver_random_bytes(key, sizeof(key)) != 0) {
+    http_err("rng: cannot generate the session key");
     return -1;
   }
   /* HTTPSessionInit{ Key = 1 } */
@@ -881,25 +911,38 @@ int sliver_http_session_establish(sliver_http_session_t *s) {
     const char *sp = sliver_config_secret(SLIVER_SECRET_AGE_SERVER_PUBLIC_KEY);
     const char *pp = sliver_config_secret(SLIVER_SECRET_PEER_PUBLIC_KEY);
     const char *sk = sliver_config_secret(SLIVER_SECRET_PEER_PRIVATE_KEY);
-    LOG_WARN("http-c2: age key exchange failed (server_pub=%u, peer_pub=%u, peer_priv=%u bytes)",
+    /* Nothing on the wire yet: this is the local wrap of our session key to the
+     * listener's age recipient, so a failure means the injected material is wrong
+     * (placeholder values, e.g. "age1server", are the classic case). */
+    http_err("age: local wrap failed (server_pub=%u B, peer_pub=%u B, peer_priv=%u B)",
              sp != NULL ? (unsigned)strlen(sp) : 0u, pp != NULL ? (unsigned)strlen(pp) : 0u,
              sk != NULL ? (unsigned)strlen(sk) : 0u);
+    LOG_WARN("http-c2: %s", sliver_http_session_last_error());
     goto done;
   }
   if (sliver_encoder_encode(s->enc, wrapped, wrapped_len, &encoded, &encoded_len) != 0) {
+    http_err("encoder: cannot encode the init body with %s",
+             sliver_encoder_kind_name(s->enc));
+    LOG_WARN("http-c2: %s", sliver_http_session_last_error());
     goto done;
   }
 
   if (sliver_http_session_exchange(s, "POST", s->base_path, encoded, encoded_len, &status,
                                    &resp, &resp_len) != 0) {
+    if (g_http_err[0] == '\0') {
+      http_err("response: no reply to POST %s", s->base_path);
+    }
+    LOG_WARN("http-c2: %s", sliver_http_session_last_error());
     goto done;
   }
   if (status != 200) {
-    LOG_WARN("http-c2: session init rejected (status %d)", status);
+    http_err("http %d from POST %s (init rejected)", status, s->base_path);
+    LOG_WARN("http-c2: %s", sliver_http_session_last_error());
     goto done;
   }
   if (!s->have_cookie) {
-    LOG_WARN("http-c2: session init returned no cookie");
+    http_err("response: init returned no session cookie (set-cookie missing)");
+    LOG_WARN("http-c2: %s", sliver_http_session_last_error());
     goto done;
   }
   memcpy(s->key, key, sizeof(key));
@@ -1054,7 +1097,9 @@ int sliver_http_session_recv(sliver_http_session_t *s, sliver_buf_t *env_out) {
     size_t min_signed = SLIVER_MINISIGN_RAW_SIG_LEN + SLIVER_CHACHAPOLY_NONCE_LEN +
                         SLIVER_CHACHAPOLY_TAG_LEN;
     if (sliver_encoder_decode(s->enc, resp, resp_len, &decoded, &decoded_len) != 0) {
-      LOG_WARN("http-c2: poll body failed to decode");
+      http_err("encoder: poll body failed to decode with %s (%u bytes)",
+               sliver_encoder_kind_name(s->enc), (unsigned)resp_len);
+      LOG_WARN("http-c2: %s", sliver_http_session_last_error());
       free(resp);
       return 1; /* unusable body: drop it, the link is still alive */
     }
@@ -1070,20 +1115,23 @@ int sliver_http_session_recv(sliver_http_session_t *s, sliver_buf_t *env_out) {
      * and does NOT strip a signature, so send() must keep posting the bare
      * nonce||AEAD. */
     if (decoded_len < min_signed) {
-      LOG_WARN("http-c2: poll body too short for a signed envelope (%u bytes)",
+      http_err("signature: poll body too short for a signed envelope (%u bytes)",
                (unsigned)decoded_len);
+      LOG_WARN("http-c2: %s", sliver_http_session_last_error());
       free(decoded);
       return 1; /* dropped, link alive */
     }
     pubkey = sliver_config_secret(SLIVER_SECRET_MINISIGN_SERVER_PUBLIC_KEY);
     if (pubkey == NULL || pubkey[0] == '\0') {
-      LOG_WARN("http-c2: no server minisign public key injected, refusing the body");
+      http_err("signature: no minisign server public key injected");
+      LOG_WARN("http-c2: %s", sliver_http_session_last_error());
       free(decoded);
       return 1;
     }
     if (sliver_minisign_raw_verify(pubkey, decoded, decoded + SLIVER_MINISIGN_RAW_SIG_LEN,
                                    decoded_len - SLIVER_MINISIGN_RAW_SIG_LEN) != 0) {
-      LOG_WARN("http-c2: poll body signature invalid (%u bytes)", (unsigned)decoded_len);
+      http_err("signature: poll body signature invalid (%u bytes)", (unsigned)decoded_len);
+      LOG_WARN("http-c2: %s", sliver_http_session_last_error());
       free(decoded);
       return 1; /* dropped, link alive */
     }
@@ -1091,7 +1139,9 @@ int sliver_http_session_recv(sliver_http_session_t *s, sliver_buf_t *env_out) {
                                decoded_len - SLIVER_MINISIGN_RAW_SIG_LEN, &env_out->data,
                                &env_out->len);
     if (rc != 0) {
-      LOG_WARN("http-c2: poll body failed to decrypt (%u bytes)", (unsigned)decoded_len);
+      http_err("cipher: poll body failed to decrypt (%u bytes, signature ok)",
+               (unsigned)decoded_len);
+      LOG_WARN("http-c2: %s", sliver_http_session_last_error());
     }
     free(decoded);
     return rc == 0 ? 0 : 1;

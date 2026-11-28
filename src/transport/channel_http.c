@@ -783,7 +783,8 @@ int sliver_channel_http_dial(const char *c2_url, const char *age_private_key,
   if (sliver_http_session_establish(&h->sess) != 0) {
     sliver_channel_free(c);
     if (err != NULL && err_len != 0) {
-      (void)snprintf(err, err_len, "%s", "http: session establish failed");
+      (void)snprintf(err, err_len, "http: session establish failed (%s)",
+                   sliver_http_session_last_error());
     }
     return -1;
   }

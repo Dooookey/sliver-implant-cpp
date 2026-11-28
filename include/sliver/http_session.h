@@ -63,6 +63,11 @@ int sliver_http_session_exchange(sliver_http_session_t *s, const char *method,
 
 /* HTTPSessionInit + age key exchange + POST; 0 on success. */
 int sliver_http_session_establish(sliver_http_session_t *s);
+/* Stage-tagged reason for the last failure: "tcp: ...", "tls: ...", "request: ...",
+ * "response: ...", "http <status> ...", "encoder: ...", "age: ...". Callers append
+ * it to their own message so a bare "establish failed" stops hiding the layer. */
+const char *sliver_http_session_last_error(void);
+void sliver_http_session_clear_error(void);
 
 /* Queues one envelope (POST, expects 202/204). The request may be held for up to
  * SLIVER_HTTP_SESSION_FLUSH_WINDOW_MS so that a burst of frames goes out in one
