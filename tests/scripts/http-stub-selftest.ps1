@@ -1,4 +1,4 @@
-﻿# http-stub-selftest.ps1 - offline regression for the HTTP C2 protocol.
+# http-stub-selftest.ps1 - offline regression for the HTTP C2 protocol.
 #
 # Starts tests/gzipfix's listener stub (real age exchange + CipherContext +
 # cookie semantics), builds an implant whose HTTP config points at it, runs it and
@@ -28,7 +28,10 @@ param(
   # reader has to park on the backpressure condition. Asserts contiguous
   # sequences and that the reader reached EOF (MsgTunnelClose) instead of dying
   # on a full queue.
-  [switch]$BeaconShell
+  [switch]$BeaconShell,
+  # Session heartbeat override in seconds (0 = built-in 120 s). With 5 s inside the
+  # 15 s run below at least two real pings must go out.
+  [int]$HeartbeatSeconds = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -131,6 +134,7 @@ try {
     # keeps a 25 s window worth several check-ins.
     beacon_interval_ns    = $(if ($Beacon -or $BeaconShell) { 2000000000 } else { 0 })
     beacon_jitter_ns      = 0
+    heartbeat_interval_ns = $(if ($HeartbeatSeconds -gt 0) { [int64]$HeartbeatSeconds * 1000000000 } else { 0 })
     max_connection_errors = 1000
     features              = @{ mtls = $false; http = $true; dns = $false; wg = $false; pivot = $false }
     c2                    = @(@{ url = "http://${Address}:${Port}/" })
@@ -177,6 +181,17 @@ try {
   $out | ForEach-Object { Write-Host $_ }
   # -match on an array filters it, so collapse the log first.
   $implantLog = ($out | Out-String)
+
+  if ($HeartbeatSeconds -gt 0) {
+    # The stub keeps the session alive for the whole run, so a configured cadence
+    # shows up as real pings (unlike the mtls peer, which closes early).
+    $pings = ([regex]::Matches($implantLog, "heartbeat ping sent")).Count
+    Write-Host "    heartbeat pings observed: $pings (interval ${HeartbeatSeconds}s)"
+    if ($pings -lt 2) {
+      Write-Host "    TOO FEW PINGS: the configured heartbeat interval was not applied"
+      throw "http stub selftest failed (heartbeat)"
+    }
+  }
 
   $log = Get-Content $stubLog -Raw -ErrorAction SilentlyContinue
   $fail = 0

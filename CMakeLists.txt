@@ -40,6 +40,39 @@ else()
 endif()
 message(STATUS "sliver http session encoder: ${_sliver_http_encoder} (${SLIVER_HTTP_SESSION_ENCODER_DEF})")
 
+# --- build mode (session vs beacon) ---------------------------------------
+# The mode is baked into the injected configuration (SLIVER_IS_BEACON), and the
+# C side already selects the scheduler at compile time. Pruning the unused
+# scheduler here is what actually removes its code from the artifact: a static
+# library keeps every object the linker is handed. Read the same flag from the
+# config JSON so both halves agree.
+file(READ "${SLIVER_CONFIG_JSON}" _sliver_cfg_json)
+string(JSON _sliver_cfg_beacon ERROR_VARIABLE _sliver_beacon_err GET "${_sliver_cfg_json}" beacon)
+if(_sliver_beacon_err OR _sliver_cfg_beacon STREQUAL "")
+  set(_sliver_cfg_beacon "false")
+endif()
+if(_sliver_cfg_beacon)
+  set(SLIVER_BUILD_MODE_BEACON 1)
+  message(STATUS "sliver build mode: beacon (session scheduler pruned)")
+else()
+  set(SLIVER_BUILD_MODE_BEACON 0)
+  message(STATUS "sliver build mode: session")
+endif()
+
+# --- transports actually built into the artifact --------------------------
+# Pruning the scheduler barely moves the needle (the linker already drops
+# unreferenced code with /OPT:REF), but pruning a whole transport does: the HTTP
+# session layer alone is ~1100 lines. The feature flags come from the same
+# injected configuration the runtime consults.
+foreach(_feat mtls http dns wg pivot)
+  string(JSON _feat_${_feat} ERROR_VARIABLE _feat_err GET "${_sliver_cfg_json}" features ${_feat})
+  if(_feat_err OR _feat_${_feat} STREQUAL "")
+    set(_feat_${_feat} "false")
+  endif()
+endforeach()
+message(STATUS "sliver transports: mtls=${_feat_mtls} http=${_feat_http} dns=${_feat_dns}")
+
+
 option(IMPLANT_CRYPTO "Build the crypto layer (mbedTLS + monocypher)" ON)
 
 # ---------------------------------------------------------------------------
@@ -185,6 +218,22 @@ if(IMPLANT_CRYPTO)
     src/rpc/dispatch.c
     src/modes/shell.c
     src/modes/portfwd.c)
+  # A beacon artifact never runs the session scheduler, so drop it (and vice
+  # versa is blocked today: the ctest beacon_queue selftest needs beacon.c in
+  # every build). See docs/refactor/25-handoff.md §6 F2.
+  if(SLIVER_BUILD_MODE_BEACON)
+    list(REMOVE_ITEM SLIVER_CORE_SOURCES src/modes/session.c)
+  endif()
+  # Unused transports: their channel and session layers are dead weight in an
+  # artifact that can never dial them (the injected config has no such C2).
+  if(NOT _feat_http)
+    list(REMOVE_ITEM SLIVER_CORE_SOURCES
+      src/transport/channel_http.c src/transport/http_session.c)
+  endif()
+  if(NOT _feat_dns)
+    list(REMOVE_ITEM SLIVER_CORE_SOURCES
+      src/proto/dns_proto.c src/transport/channel_dns.c)
+  endif()
 endif()
 
 add_library(sliver_core STATIC ${SLIVER_CORE_SOURCES} "${SLIVER_GEN_DIR}/implant_secrets.c"
@@ -220,6 +269,9 @@ if(IMPLANT_FORMAT STREQUAL "exe")
       "session/beacon sources are gated on it). Use -DIMPLANT_CRYPTO=ON (default).")
   endif()
   add_executable(implant src/entry/main.c)
+  # main.c needs the generated build config (SLIVER_IS_BEACON) to compile the
+  # session-only development entry points out of beacon artifacts.
+  target_include_directories(implant PRIVATE "${SLIVER_GEN_DIR}")
   if(IMPLANT_CRYPTO)
     target_compile_definitions(implant PRIVATE IMPLANT_CRYPTO_ENABLED=1 _CRT_SECURE_NO_WARNINGS)
   endif()
@@ -232,6 +284,7 @@ if(IMPLANT_FORMAT STREQUAL "exe")
   endif()
 elseif(IMPLANT_FORMAT STREQUAL "shared")
   add_library(implant SHARED src/entry/dllmain.c)
+  target_include_directories(implant PRIVATE "${SLIVER_GEN_DIR}")
   target_link_libraries(implant PRIVATE sliver_core)
   target_compile_definitions(implant PRIVATE IMPLANT_BUILD_DLL=1 _CRT_SECURE_NO_WARNINGS)
   if(IMPLANT_CRYPTO)

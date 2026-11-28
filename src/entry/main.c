@@ -16,6 +16,7 @@
 #endif
 
 #include "sliver/config.h"
+#include "implant_build_config.h" /* SLIVER_IS_BEACON: compile-time build mode */
 #include "sliver/frame.h"
 #include "sliver/log.h"
 #include "sliver/platform.h"
@@ -366,6 +367,7 @@ out_sock:
  * Development entry point for the real session: TLS 1.3 -> MUX/1 -> yamux ->
  * signed Register, then serves server initiated streams until the connection
  * dies. In the shipped implant every parameter comes from config.json instead. */
+#if !SLIVER_IS_BEACON /* beacon builds do not link the session scheduler */
 static int run_mtls_session(int argc, char **argv) {
   sliver_session_config_t cfg;
   sliver_register_t reg;
@@ -427,6 +429,7 @@ static int run_mtls_session(int argc, char **argv) {
   LOG_INFO("connecting to %s:%u", cfg.host, (unsigned)cfg.port);
   return sliver_session_run(&cfg) == 0 ? 0 : 1;
 }
+#endif /* !SLIVER_IS_BEACON */
 
 /* Default (no arguments) entry point: everything comes from the build-time
  * injected configuration (config.json -> implant_secrets.c), exactly like the
@@ -988,11 +991,13 @@ int sliver_cli_main(int argc, char **argv) {
 #endif
 #endif
 #if defined(IMPLANT_CRYPTO_ENABLED)
+#if !SLIVER_IS_BEACON
   if (argc > 1 && strcmp(argv[1], "--mtls") == 0) {
     int rc = run_mtls_session(argc, argv);
     sliver_plat_cleanup();
     return rc;
   }
+#endif /* !SLIVER_IS_BEACON */
   if (argc <= 1 || (argc > 1 && argv[1][0] != '-')) {
     /* Self-contained implant: no arguments, everything from the injected
      * config (this is what generate-cpp produces). */

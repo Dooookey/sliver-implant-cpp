@@ -1,4 +1,4 @@
-﻿/* sliver/config.h - build-time configuration accessors.
+/* sliver/config.h - build-time configuration accessors.
  *
  * The generated header (implant_build_config.h) and translation unit
  * (implant_secrets.c) are produced by cmake/SliverConfigGen.cmake from the
@@ -50,6 +50,9 @@ long long sliver_config_beacon_interval_ns(void);
 long long sliver_config_beacon_jitter_ns(void);
 int sliver_config_max_connection_errors(void);
 long long sliver_config_poll_timeout_ns(void);
+/* Session heartbeat interval in ns (0 = use the built-in default). Clamped by the
+ * session loop to [5s, 1h]. */
+long long sliver_config_heartbeat_interval_ns(void);
 int sliver_config_is_beacon(void);
 
 int sliver_config_feature_mtls(void);

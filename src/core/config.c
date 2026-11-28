@@ -29,6 +29,7 @@ long long sliver_config_beacon_interval_ns(void) { return SLIVER_BEACON_INTERVAL
 long long sliver_config_beacon_jitter_ns(void) { return SLIVER_BEACON_JITTER_NS; }
 int sliver_config_max_connection_errors(void) { return SLIVER_MAX_CONNECTION_ERRORS; }
 long long sliver_config_poll_timeout_ns(void) { return SLIVER_POLL_TIMEOUT_NS; }
+long long sliver_config_heartbeat_interval_ns(void) { return SLIVER_HEARTBEAT_INTERVAL_NS; }
 int sliver_config_is_beacon(void) { return SLIVER_IS_BEACON; }
 
 int sliver_config_feature_mtls(void) { return SLIVER_FEATURE_MTLS; }

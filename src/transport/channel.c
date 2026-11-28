@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "implant_build_config.h" /* SLIVER_FEATURE_*: which transports are built in */
 #include "sliver/log.h"
 
 int sliver_channel_dial(const char *c2_url, const char *host, uint16_t port,
@@ -30,16 +31,20 @@ int sliver_channel_dial(const char *c2_url, const char *host, uint16_t port,
                                     age_private_key, server_minisign_pubkey, out, err,
                                     err_len);
   }
+#if SLIVER_FEATURE_HTTP
   if (strncmp(c2_url, "http://", 7) == 0 || strncmp(c2_url, "https://", 8) == 0) {
     return sliver_channel_http_dial(c2_url, age_private_key, server_minisign_pubkey, out,
                                    err, err_len);
   }
+#endif
   /* Reserved transports: the seam exists so the scheduler never changes, but the
    * wire implementation does not. They fail loudly (see the plan document). */
+#if SLIVER_FEATURE_DNS
   if (strncmp(c2_url, "dns://", 6) == 0) {
     return sliver_channel_dns_dial(c2_url, age_private_key, server_minisign_pubkey, out,
                                    err, err_len);
   }
+#endif
   if (strncmp(c2_url, "wg://", 5) == 0) {
     return sliver_channel_wg_dial(c2_url, host, port, age_private_key,
                                   server_minisign_pubkey, out, err, err_len);

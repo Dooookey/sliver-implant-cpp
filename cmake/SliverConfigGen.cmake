@@ -79,6 +79,7 @@ if(SLIVER_STRATEGY STREQUAL "")
 endif()
 _cfg_get(SLIVER_BEACON    beacon     "false")
 _cfg_get(SLIVER_POLL      poll_timeout "0")
+_cfg_get(SLIVER_HEARTBEAT heartbeat_interval_ns "0")
 
 # string(JSON GET) returns CMake's boolean spelling (ON/OFF) for a JSON boolean,
 # not "true"/"false", so compare by CMake truthiness.
@@ -301,6 +302,7 @@ file(WRITE "${OUT_DIR}/implant_build_config.h"
 #define SLIVER_BEACON_JITTER_NS      ${SLIVER_BJITTER}LL
 #define SLIVER_MAX_CONNECTION_ERRORS ${SLIVER_MAXERR}
 #define SLIVER_POLL_TIMEOUT_NS       ${SLIVER_POLL}LL
+#define SLIVER_HEARTBEAT_INTERVAL_NS ${SLIVER_HEARTBEAT}LL
 #define SLIVER_IS_BEACON             ${_beacon}
 
 #define SLIVER_FEATURE_MTLS  ${_feat_mtls}

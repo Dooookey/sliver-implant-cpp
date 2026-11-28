@@ -1,4 +1,4 @@
-﻿# inject-config-selftest.ps1 - prove that generate-cpp style config injection
+# inject-config-selftest.ps1 - prove that generate-cpp style config injection
 # produces a self-contained implant: config.json -> implant_secrets.c -> the
 # binary connects with NO command line arguments.
 #
@@ -16,7 +16,10 @@ param(
   # HTTP request/response bodies.
   [switch]$Http,
   # HTTPS C2 (TLS without client certs / without verification, like the Go implant).
-  [switch]$Https
+  [switch]$Https,
+  # Session heartbeat override in seconds (0 = the implant's built-in 120 s). The
+  # harness asserts that at least two pings go out when this is set.
+  [int]$HeartbeatSeconds = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -67,6 +70,7 @@ try {
     # beacon builds.
     beacon_interval_ns     = $(if ($Beacon) { 5000000000 } else { 0 })
     beacon_jitter_ns       = 0
+    heartbeat_interval_ns  = $(if ($HeartbeatSeconds -gt 0) { [int64]$HeartbeatSeconds * 1000000000 } else { 0 })
     max_connection_errors  = 1000
     features               = @{ mtls = (-not ($Http -or $Https)); http = [bool]($Http -or $Https); dns = $false; wg = $false; pivot = $false }
     c2                     = @(@{ url = $(if ($Https) { "https://${Address}:${Port}/c2" } elseif ($Http) { "http://${Address}:${Port}/c2" } else { "mtls://${Address}:${Port}" }) })
@@ -136,15 +140,30 @@ try {
   } -ArgumentList $exe
   $runSeconds = if ($Beacon -or $Http -or $Https) { 40 } else { 150 }
   if (Wait-Job -Job $job -Timeout $runSeconds) {
-    Receive-Job -Job $job | ForEach-Object { Write-Host $_ }
+    $implantOut = Receive-Job -Job $job
   } else {
     Write-Host "    (implant still running after ${runSeconds}s - stopping it)"
     Stop-Job -Job $job
-    Receive-Job -Job $job | ForEach-Object { Write-Host $_ }
+    $implantOut = Receive-Job -Job $job
   }
+  $implantOut | ForEach-Object { Write-Host $_ }
+  $implantLog = ($implantOut | Out-String)
   Remove-Job -Job $job -Force
   $rc = 0
   $ErrorActionPreference = "Stop"
+
+  if ($HeartbeatSeconds -gt 0) {
+    # F3 plumbing check: the injected value must reach the ping loop. The ping
+    # itself is observed by the http stub harness, which keeps the session alive
+    # long enough (this mtls peer closes after its script, inside one period).
+    $want = [int]$HeartbeatSeconds * 1000
+    if ($implantLog -notmatch "heartbeat every $want ms") {
+      Write-Host "    MISSING: the configured heartbeat interval did not reach the loop"
+      $rc = 1
+    } else {
+      Write-Host "    heartbeat interval applied: ${HeartbeatSeconds}s"
+    }
+  }
 
   if ($Gui) {
     Write-Host "==> GUI subsystem variant (no console, logs to %TEMP%\sliver-implant.log)"

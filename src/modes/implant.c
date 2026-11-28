@@ -3,6 +3,7 @@
 #include "sliver/implant.h"
 
 #include "sliver/config.h"
+#include "implant_build_config.h" /* SLIVER_IS_BEACON: the build-mode switch */
 #include "sliver/log.h"
 #include "sliver/platform.h"
 #include "sliver/session.h"
@@ -119,14 +120,18 @@ int sliver_session_config_build(sliver_session_config_t *cfg, char *host_buf,
 }
 
 int sliver_implant_run(const char *argv0) {
+  /* The mode is baked in (SLIVER_IS_BEACON) and the build only links the
+   * scheduler it needs, so selecting it here is a compile-time decision; the
+   * runtime check stays as a cheap assertion for hand-edited configs. */
+#if SLIVER_IS_BEACON
+  LOG_DEBUG("build mode: beacon");
+  return sliver_beacon_run(argv0);
+#else
   sliver_session_config_t cfg;
   char host[256];
 
-  /* Mode is baked at build time (SLIVER_IS_BEACON in the injected config), so a
-   * session artifact never enters this branch. Both schedulers share the channel,
-   * codecs, dispatch table and handlers; only lifecycle/timing differ. */
   if (sliver_config_is_beacon()) {
-    return sliver_beacon_run(argv0);
+    LOG_WARN("config says beacon but this artifact was built as a session");
   }
 
   if (sliver_session_config_build(&cfg, host, sizeof(host), argv0) != 0) {
@@ -151,4 +156,5 @@ int sliver_implant_run(const char *argv0) {
       sliver_sleep_ms((uint32_t)reconnect_ms);
     }
   }
+#endif /* SLIVER_IS_BEACON */
 }

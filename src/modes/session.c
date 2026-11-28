@@ -1,4 +1,4 @@
-﻿/* src/modes/session.c - interactive session scheduler.
+/* src/modes/session.c - interactive session scheduler.
  *
  * Owns the session lifecycle only: register, accept-driven request/response and
  * teardown. The wire pipeline (TLS, MUX/1, yamux, signed frames) lives behind
@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "sliver/channel.h"
+#include "sliver/config.h"
 #include "sliver/log.h"
 #include "sliver/platform.h"
 #include "sliver/proto.h"
@@ -19,6 +20,25 @@
 
 #define SLIVER_HEARTBEAT_INTERVAL_MS 120000u
 #define SLIVER_HEARTBEAT_TICK_MS 200u
+/* Bounds for a configured heartbeat: below 5 s the ping traffic becomes noise on
+ * a long-poll channel, above an hour the server drops the session long before the
+ * next ping. */
+#define SLIVER_HEARTBEAT_MIN_MS 5000u
+#define SLIVER_HEARTBEAT_MAX_MS 3600000u
+
+/* Ping cadence: the injected configuration may override it (heartbeat_interval_ns),
+ * otherwise the compile-time default applies. */
+static uint32_t heartbeat_interval_ms(void) {
+  long long ns = sliver_config_heartbeat_interval_ns();
+  long long ms = ns > 0 ? ns / 1000000LL : (long long)SLIVER_HEARTBEAT_INTERVAL_MS;
+  if (ms < (long long)SLIVER_HEARTBEAT_MIN_MS) {
+    return SLIVER_HEARTBEAT_MIN_MS;
+  }
+  if (ms > (long long)SLIVER_HEARTBEAT_MAX_MS) {
+    return SLIVER_HEARTBEAT_MAX_MS;
+  }
+  return (uint32_t)ms;
+}
 
 typedef struct {
   sliver_channel_t *ch;
@@ -98,6 +118,8 @@ static int shell_send_adapter(uint32_t type, const void *data, size_t len) {
 static void heartbeat_thread(void *arg) {
   session_tx_t *tx = (session_tx_t *)arg;
   uint32_t waited = 0;
+  const uint32_t interval_ms = heartbeat_interval_ms();
+  LOG_INFO("session: heartbeat every %u ms", (unsigned)interval_ms);
 
   while (!tx->stop) {
     sliver_sleep_ms(SLIVER_HEARTBEAT_TICK_MS);
@@ -105,7 +127,7 @@ static void heartbeat_thread(void *arg) {
       break;
     }
     waited += SLIVER_HEARTBEAT_TICK_MS;
-    if (waited < SLIVER_HEARTBEAT_INTERVAL_MS) {
+    if (waited < interval_ms) {
       continue;
     }
     waited = 0;
