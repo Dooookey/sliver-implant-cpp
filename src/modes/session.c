@@ -92,100 +92,6 @@ static int encode_unknown_reply(sliver_buf_t *out, int64_t id) {
 /* Lets the shell and portfwd modules push frames through the same sender. */
 static session_tx_t *g_tx = NULL;
 
-/* --- outbound queue for worker threads ---------------------------------- */
-/* POLL transports (DNS, HTTP) are not thread-safe: the async exec worker and the
- * shell reader used to call the channel directly while the session loop was inside a
- * poll, which corrupted the DNS message counter and made the server drop the reply
- * (the implant logged "response send -> 0" while the operator saw nothing at all).
- * Worker sends are queued here and drained by the session loop, so the channel only
- * ever has one user. */
-#define SESSION_OUT_QUEUE 32
-
-typedef struct {
-  sliver_buf_t env;
-  int generation; /* which dial this was queued on (see g_chan_generation) */
-} session_out_t;
-
-static session_out_t g_out_queue[SESSION_OUT_QUEUE];
-static int g_out_count = 0;
-static sliver_mutex_t *g_out_lock = NULL;
-/* Incremented on every successful dial: an envelope queued on generation N only
- * makes sense on that connection, because the server correlates replies with the
- * RPC on the session it was issued on. */
-static int g_chan_generation = 0;
-
-int sliver_session_generation(void) {
-  return g_chan_generation;
-}
-
-static int session_out_enqueue(sliver_buf_t *env) {
-  int rc = -1;
-
-  if (g_out_lock == NULL) {
-    g_out_lock = sliver_mutex_create();
-  }
-  if (g_out_lock != NULL) {
-    sliver_mutex_lock(g_out_lock);
-  }
-  if (g_out_count < SESSION_OUT_QUEUE) {
-    g_out_queue[g_out_count].env = *env;
-    g_out_queue[g_out_count].generation = g_chan_generation;
-    g_out_count++;
-    sliver_buf_init(env); /* the queue owns the buffer now */
-    rc = 0;
-  }
-  if (g_out_lock != NULL) {
-    sliver_mutex_unlock(g_out_lock);
-  }
-  if (rc != 0) {
-    LOG_WARN("session: outbound queue full, dropping a %u byte message", (unsigned)env->len);
-  }
-  return rc;
-}
-
-/* Drains the queue on the loop thread (the only thread allowed to touch `tx`). */
-static void session_out_flush(session_tx_t *tx) {
-  for (;;) {
-    sliver_buf_t env;
-    int have;
-    int gen = 0;
-
-    sliver_buf_init(&env);
-    if (g_out_lock != NULL) {
-      sliver_mutex_lock(g_out_lock);
-    }
-    have = g_out_count > 0;
-    if (have) {
-      env = g_out_queue[0].env;
-      gen = g_out_queue[0].generation;
-      if (g_out_count > 1) {
-        memmove(&g_out_queue[0], &g_out_queue[1],
-                (size_t)(g_out_count - 1) * sizeof(g_out_queue[0]));
-      }
-      g_out_count--;
-    }
-    if (g_out_lock != NULL) {
-      sliver_mutex_unlock(g_out_lock);
-    }
-    if (!have) {
-      return;
-    }
-    if (gen != g_chan_generation) {
-      /* The connection this reply belongs to is gone; sending it on the new one
-       * would reference an RPC the server has already dropped. */
-      LOG_WARN("session: dropping %u byte reply queued on generation %d (now %d)",
-               (unsigned)env.len, gen, g_chan_generation);
-      sliver_buf_free(&env);
-      continue;
-    }
-    if (send_envelope(tx, env.data, env.len) != 0) {
-      LOG_WARN("session: queued send failed (%u bytes)", (unsigned)env.len);
-    } else {
-      LOG_DEBUG("session: queued send ok (%u bytes, generation %d)", (unsigned)env.len, gen);
-    }
-    sliver_buf_free(&env);
-  }
-}
 static int rpc_send_adapter(int64_t envelope_id, uint32_t type, const void *data, size_t len) {
   sliver_buf_t env;
   int rc;
@@ -198,7 +104,7 @@ static int rpc_send_adapter(int64_t envelope_id, uint32_t type, const void *data
     sliver_buf_free(&env);
     return -1;
   }
-  rc = session_out_enqueue(&env);
+  rc = send_envelope(g_tx, env.data, env.len);
   sliver_buf_free(&env);
   return rc;
 }
@@ -215,7 +121,7 @@ static int shell_send_adapter(uint32_t type, const void *data, size_t len) {
     sliver_buf_free(&env);
     return -1;
   }
-  rc = session_out_enqueue(&env);
+  rc = send_envelope(g_tx, env.data, env.len);
   sliver_buf_free(&env);
   return rc;
 }
@@ -244,15 +150,14 @@ static void heartbeat_thread(void *arg) {
       sliver_buf_init(&env);
       if (sliver_ping_encode(&ping, 31337) == 0 &&
           sliver_envelope_encode(&env, 0, SLIVER_MSG_PING, ping.data, ping.len) == 0) {
-        /* Queued, not sent: this runs on its own thread and POLL channels are not
-         * thread-safe (a concurrent send lost the message outright). */
-        if (session_out_enqueue(&env) != 0) {
-          LOG_WARN("session: heartbeat could not be queued");
+        if (send_envelope(tx, env.data, env.len) != 0) {
+          LOG_WARN("session: heartbeat send failed");
+        } else {
+          LOG_DEBUG("session: heartbeat ping sent");
         }
-        sliver_buf_free(&env);
-        LOG_DEBUG("session: heartbeat ping sent");
       }
       sliver_buf_free(&ping);
+      sliver_buf_free(&env);
     }
   }
 }
@@ -357,8 +262,6 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
   }
   LOG_INFO("session: handshake ok (%s)", ch->describe(ch));
   sliver_rpc_set_reply_limit(ch->max_envelope);
-  g_chan_generation++;
-  LOG_DEBUG("session: channel generation %d", g_chan_generation);
 
   if (tx_lock == NULL) {
     tx_lock = sliver_mutex_create();
@@ -400,9 +303,6 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
     sliver_envelope_t envelope;
     int r;
 
-    /* Flush anything the worker threads queued (exec results, shell output, pings):
-     * the channel only ever has this thread as a user. */
-    session_out_flush(&tx);
     r = ch->recv(ch, &env_buf);
     if (r == 1) {
       /* Not a clean end: the caller must reconnect (the Go implant retries). */

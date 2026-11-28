@@ -405,8 +405,8 @@ static void execute_worker(void *arg) {
     sliver_buf_init(&msg);
     /* A transport with a per-message budget (DNS) cannot ship a megabyte of
      * directory listing; answer with an explicit error instead of a timeout. Both
-     * branches must end up in the send below - an earlier version encoded the error
-     * but only sent inside the success branch, so the operator saw nothing at all. */
+     * branches must reach the send below: an earlier version encoded the error but
+     * only sent inside the success branch, so the operator saw nothing at all. */
     if (sliver_rpc_reply_limit() != 0 && out_buf.len > sliver_rpc_reply_limit()) {
       char limit_err[192];
       (void)snprintf(limit_err, sizeof(limit_err),
@@ -423,7 +423,8 @@ static void execute_worker(void *arg) {
     }
     if (msg.len != 0 && g_rpc_send != NULL) {
       int src = g_rpc_send(job->envelope_id, SLIVER_MSG_EXECUTE_REQ, msg.data, msg.len);
-      LOG_DEBUG("exec: response send -> %d (%u bytes)", src, (unsigned)msg.len);
+      LOG_DEBUG("exec: response id=%lld -> %d (%u bytes)", (long long)job->envelope_id, src,
+                (unsigned)msg.len);
     }
   }
   sliver_buf_free(&msg);
