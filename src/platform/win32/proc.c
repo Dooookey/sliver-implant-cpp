@@ -285,7 +285,21 @@ int sliver_process_dump(int32_t pid, unsigned char **out, size_t *out_len) {
                  (unsigned long)GetTickCount());
   file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
   if (file == INVALID_HANDLE_VALUE) {
-    LOG_WARN("procdump: CreateFile(%s) failed", path);
+    /* %TEMP% is not always writable for the token in play (locked-down hosts deny
+     * it outright). Fall back to the current directory before giving up. */
+    char cwd[MAX_PATH];
+    if (GetCurrentDirectoryA(MAX_PATH, cwd) != 0) {
+      (void)snprintf(path, MAX_PATH, "%s\\sliver-%d-%lu.mdmp", cwd, (int)pid,
+                     (unsigned long)GetTickCount());
+      file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_TEMPORARY, NULL);
+      if (file != INVALID_HANDLE_VALUE) {
+        LOG_WARN("procdump: %%TEMP%% denied, dumping into %s instead", cwd);
+      }
+    }
+  }
+  if (file == INVALID_HANDLE_VALUE) {
+    LOG_WARN("procdump: cannot create the dump file (win32 %lu)", (unsigned long)GetLastError());
     (void)CloseHandle(proc);
     return -1;
   }

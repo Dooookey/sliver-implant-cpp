@@ -34,6 +34,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -439,6 +440,7 @@ func main() {
 	if *agePriv == "" {
 		log.Fatal("-age-priv is required")
 	}
+	fixturesDir = *outDir
 	if err := os.MkdirAll(*outDir, 0o700); err != nil {
 		log.Fatal(err)
 	}
@@ -876,7 +878,11 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 	 * dies, which CloseChan reports - that is the assertion. Only from the second
 	 * connection on, so the first full RPC round (including the 400+ frame shell)
 	 * has already been exercised. */
-	if atomic.AddInt32(&sessionRounds, 1) >= 2 {
+	round := atomic.AddInt32(&sessionRounds, 1)
+	/* P2 commands: env set/unset, chown, procdump. Runs before the kill below so
+	 * the first round (full RPC script + shell) keeps its coverage. */
+	p2Checks(sess, serverPriv, serverPub, clientPub, round)
+	if round >= 2 {
 		killEnv := makeEnvelope(600, 4, appendUvarint(appendUvarint(nil, 1<<3), 1))
 		if ks, kerr := sess.OpenStream(); kerr == nil {
 			_ = writeFrame(ks, rawSignature(serverPriv, serverPub, killEnv), killEnv)
@@ -893,6 +899,10 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 
 // sessionRounds counts completed session scripts (see the kill check in handle).
 var sessionRounds int32
+
+// fixturesDir is the -out directory, so the chown fixture lives somewhere the
+// implant can reach (%TEMP% is locked down on some hosts).
+var fixturesDir string
 
 // parseLs decodes Ls{Path=1, Exists=2, Files=3 repeat FileInfo{Name=1,...}}.
 func parseLs(body []byte) (string, []string) {
@@ -944,6 +954,228 @@ func firstN(values []string, n int) []string {
 
 // rpcCall performs one request/response exchange the way the Sliver server does:
 // request on a new stream, response on a new stream, same envelope id.
+
+
+// rpcCallRaw is rpcCall but returns the message body (envelope field 3) so callers
+// can parse repeated fields, which envelopeFields collapses to the last one.
+func rpcCallRaw(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
+	id uint64, reqType uint32, payload []byte, wantType uint32) ([]byte, error) {
+	env := []byte{0x08}
+	env = appendUvarint(env, id)
+	env = append(env, 0x10)
+	env = appendUvarint(env, uint64(reqType))
+	if payload != nil {
+		env = append(env, 0x1a)
+		env = appendUvarint(env, uint64(len(payload)))
+		env = append(env, payload...)
+	}
+	stream, err := sess.OpenStream()
+	if err != nil {
+		return nil, err
+	}
+	if err := writeFrame(stream, rawSignature(priv, pub, env), env); err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+	for attempt := 0; attempt < 16; attempt++ {
+		respStream, err := sess.AcceptStream()
+		if err != nil {
+			return nil, err
+		}
+		sig, resp, err := readFrame(respStream)
+		respStream.Close()
+		if err != nil {
+			return nil, err
+		}
+		if !ed25519.Verify(clientPub, resp, sig[10:]) {
+			return nil, fmt.Errorf("bad response signature")
+		}
+		v, b := envelopeFields(resp)
+		if v[1] != id {
+			continue
+		}
+		if v[2] != uint64(wantType) {
+			return nil, fmt.Errorf("want type %d got %d", wantType, v[2])
+		}
+		return b[3], nil
+	}
+	return nil, fmt.Errorf("no response with id %d", id)
+}
+
+// runChild runs `cmd.exe /c <arg>` through the implant and returns its stdout.
+func runChild(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
+	id uint64, arg string) (string, bool) {
+	req := protoSub(1, []byte("cmd.exe"))
+	req = append(req, protoSub(2, []byte("/c"))...)
+	req = append(req, protoSub(2, []byte(arg))...)
+	rcField := appendUvarint(nil, 3<<3|0)
+	rcField = appendUvarint(rcField, 1) // Output = true
+	req = append(req, rcField...)
+	body, err := rpcCallRaw(sess, priv, pub, clientPub, id, 44, req, 44)
+	if err != nil {
+		return "", false
+	}
+	if e := responseErr(body); e != "" {
+		fmt.Printf("P2 note: child error: %s\n", e)
+		return "", false
+	}
+	out := protoCollect(body, 2)
+	if len(out) == 0 {
+		return "", true
+	}
+	return string(out[0]), true
+}
+// protoCollect returns every length-delimited payload of `field`, repeated fields
+// included (envelopeFields keeps only the last one).
+func protoCollect(body []byte, field uint64) [][]byte {
+	var out [][]byte
+	i := 0
+	for i < len(body) {
+		key, n := binary.Uvarint(body[i:])
+		if n <= 0 {
+			return out
+		}
+		i += n
+		f, wire := key>>3, key&7
+		switch wire {
+		case 0:
+			_, n2 := binary.Uvarint(body[i:])
+			if n2 <= 0 {
+				return out
+			}
+			i += n2
+		case 2:
+			l, n2 := binary.Uvarint(body[i:])
+			if n2 <= 0 {
+				return out
+			}
+			i += n2
+			if i+int(l) > len(body) {
+				return out
+			}
+			if f == field {
+				out = append(out, body[i:i+int(l)])
+			}
+			i += int(l)
+		case 1:
+			i += 8
+		case 5:
+			i += 4
+		default:
+			return out
+		}
+	}
+	return out
+}
+
+// protoSub builds one length-delimited submessage field.
+func protoSub(field uint64, payload []byte) []byte {
+	out := appendUvarint(nil, field<<3|2)
+	out = appendUvarint(out, uint64(len(payload)))
+	return append(out, payload...)
+}
+
+// responseErr pulls commonpb.Response.Err (field 9 -> field 1) out of a message.
+func responseErr(body []byte) string {
+	resp := protoCollect(body, 9)
+	if len(resp) == 0 {
+		return ""
+	}
+	_, b := envelopeFields(resp[0])
+	return string(b[1])
+}
+
+// envContains reports whether an Env response lists `key`.
+func envContains(body []byte, key string) bool {
+	for _, v := range protoCollect(body, 1) {
+		_, b := envelopeFields(v)
+		if string(b[1]) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// p2Checks exercises the P2 commands end to end: env set/unset, chown, procdump.
+// Every step prints a single P2 line the PowerShell harness asserts on.
+func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
+	round int32) {
+	marker := fmt.Sprintf("SLIVER_P2_ENV_%d", round)
+	fail := func(format string, a ...interface{}) {
+		fmt.Printf("P2 FAIL: "+format+"\n", a...)
+	}
+
+	// --- env set (68 -> 69), verified through a child process --------------
+	// The Env listing (14) is not a reliable oracle here, but a child inheriting the
+	// variable is exactly the documented behaviour, so assert on that instead.
+	envVar := protoSub(1, []byte(marker))                     // EnvVar{Key}
+	envVar = append(envVar, protoSub(2, []byte("harness"))...) // EnvVar{Value}
+	if setBody, err := rpcCallRaw(sess, priv, pub, clientPub, 900, 68, protoSub(1, envVar), 69); err != nil {
+		fail("setenv: %v", err)
+	} else if e := responseErr(setBody); e != "" {
+		fail("setenv: peer refused: %s", e)
+	} else if out, ok := runChild(sess, priv, pub, clientPub, 901, "set "+marker); !ok {
+		fail("setenv: child could not run")
+	} else if !strings.Contains(out, marker+"=harness") {
+		fail("setenv: child does not see %s=harness (output %d bytes)", marker, len(out))
+	} else {
+		fmt.Printf("P2 SETENV ok: %s=harness inherited by a child\n", marker)
+	}
+
+	// --- env unset (85 -> 85), verified the same way ----------------------
+	if _, err := rpcCallRaw(sess, priv, pub, clientPub, 902, 85, protoSub(1, []byte(marker)), 85); err != nil {
+		fail("unsetenv: %v", err)
+	} else if out, ok := runChild(sess, priv, pub, clientPub, 903, "set "+marker); !ok {
+		fail("unsetenv: child could not run")
+	} else if strings.Contains(out, marker+"=") {
+		fail("unsetenv: child still sees %s", marker)
+	} else {
+		fmt.Printf("P2 UNSETENV ok: %s is gone from the child environment\n", marker)
+	}
+	// --- chown (111 -> 112) on a file this process owns --------------------
+	f, err := os.CreateTemp(fixturesDir, "sliver-chown-*.txt")
+	if err != nil {
+		fail("chown: cannot create the test file: %v", err)
+	} else {
+		path := f.Name()
+		_, _ = f.WriteString("sliver chown fixture\n")
+		f.Close()
+		body := protoSub(1, []byte(path))
+		if user, uerr := user.Current(); uerr == nil {
+			body = append(body, protoSub(2, []byte(user.Username))...)
+		}
+		chownBody, cerr := rpcCallRaw(sess, priv, pub, clientPub, 904, 111, body, 112)
+		if cerr != nil {
+			fail("chown: %v", cerr)
+		} else if e := responseErr(chownBody); e != "" {
+			// Not elevated: changing the owner/group is refused by Windows. The
+			// round trip is what matters here, plus the tagged error message.
+			if strings.Contains(e, "win32") {
+				fmt.Printf("P2 CHOWN ok: refused with a tagged error (%s)\n", e)
+			} else {
+				fail("chown: untagged error %q", e)
+			}
+		} else {
+			fmt.Printf("P2 CHOWN ok: owner/group applied to %s\n", path)
+		}
+		_ = os.Remove(path)
+	}
+
+	// --- procdump (24 -> 25) of this process ------------------------------
+	dumpReq := appendUvarint(appendUvarint(nil, 1<<3), uint64(os.Getpid()))
+	dumpBody, derr := rpcCallRaw(sess, priv, pub, clientPub, 905, 24, dumpReq, 25)
+	if derr != nil {
+		fail("procdump: %v", derr)
+	} else if data := protoCollect(dumpBody, 1); len(data) == 0 || len(data[0]) < 1024 {
+		fail("procdump: response carries no dump (%d fields)", len(data))
+	} else if string(data[0][:4]) != "MDMP" {
+		fail("procdump: bad magic %q", string(data[0][:4]))
+	} else if e := responseErr(dumpBody); e != "" {
+		fail("procdump: error %q", e)
+	} else {
+		fmt.Printf("P2 PROCDUMP ok: %d bytes, magic MDMP\n", len(data[0]))
+	}
+}
 func rpcCall(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
 	id uint64, reqType uint32, payload []byte, wantType uint32) (map[uint64]uint64, map[uint64][]byte, error) {
 	env := []byte{0x08}

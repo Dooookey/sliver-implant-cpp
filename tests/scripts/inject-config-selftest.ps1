@@ -144,21 +144,27 @@ try {
   $ErrorActionPreference = "Continue"
   # The implant stays connected until the peer closes the session, so run it as a
   # job and stop it if the peer never does.
-  $job = Start-Job -ScriptBlock {
-    param($path)
-    & $path 2>&1
-  } -ArgumentList $exe
+  # Start-Process, not Start-Job: a PowerShell job runs the implant inside a child
+  # shell whose environment is stripped (observed: env listed 0 variables and %TEMP%
+  # was not writable), which silently broke the env / procdump checks.
+  $outFile = Join-Path $root "build\implant-stdout.log"
+  $errFile = Join-Path $root "build\implant-stderr.log"
+  Remove-Item -Force $outFile, $errFile -ErrorAction SilentlyContinue
   $runSeconds = if ($Beacon -or $Http -or $Https) { 40 } else { 150 }
-  if (Wait-Job -Job $job -Timeout $runSeconds) {
-    $implantOut = Receive-Job -Job $job
-  } else {
+  $proc = Start-Process -FilePath $exe -PassThru -NoNewWindow `
+    -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+  $deadline = (Get-Date).AddSeconds($runSeconds)
+  while ((Get-Date) -lt $deadline -and -not $proc.HasExited) { Start-Sleep -Milliseconds 500 }
+  if (-not $proc.HasExited) {
     Write-Host "    (implant still running after ${runSeconds}s - stopping it)"
-    Stop-Job -Job $job
-    $implantOut = Receive-Job -Job $job
+    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
   }
+  $implantOut = @()
+  if (Test-Path $outFile) { $implantOut += Get-Content $outFile }
+  if (Test-Path $errFile) { $implantOut += Get-Content $errFile }
   $implantOut | ForEach-Object { Write-Host $_ }
-  $implantLog = ($implantOut | Out-String)
-  Remove-Job -Job $job -Force
+  $implantLog = ($implantOut -join "`n")
   $rc = 0
   $ErrorActionPreference = "Stop"
 
@@ -212,20 +218,38 @@ $serverLog = Join-Path $root "build\inject-server.log"
 Get-Content $serverLog -ErrorAction SilentlyContinue | Write-Host
 Get-Content (Join-Path $root "build\inject-server.err") -ErrorAction SilentlyContinue | Write-Host
 
+# P2 assertions: the mtls peer drives env set/unset (verifying with EnvReq), chown and
+# procdump, and reports one "P2 ... ok" line per command. Session mode only.
+$log = Get-Content $serverLog -Raw -ErrorAction SilentlyContinue
+if (-not $Beacon) {
+  foreach ($marker in @("P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok")) {
+    if ($log -match [regex]::Escape($marker)) {
+      Write-Host "    $marker"
+    } else {
+      Write-Host "    MISSING: $marker"
+      $rc = 1
+    }
+  }
+  if ($log -match "P2 FAIL") {
+    Write-Host "    P2 FAILURES in the peer output:"
+    ($log -split "`r?`n") | Select-String "P2 FAIL" | ForEach-Object { Write-Host "      $($_.Line)" }
+    $rc = 1
+  }
+  # KillSessionReq makes the implant exit; the peer reports the dropped link.
+  if ($log -notmatch "KILL ok: the implant exited") {
+    Write-Host "    MISSING: KILL ok (the implant ignored KillSessionReq)"
+    $rc = 1
+  } else {
+    Write-Host "    kill-session verified: the implant exited on KillSessionReq"
+  }
+}
+
 if ($Beacon) {
   # Beacon regression net: registration must reach the peer, and a task handed to
   # the implant must come back as a result on a later check-in.
   $log = Get-Content $serverLog -Raw -ErrorAction SilentlyContinue
 
-  if (-not $Beacon) {
-    # P2: KillSessionReq makes the implant exit; the peer reports the dropped link.
-    if ($log -notmatch "KILL ok: the implant exited") {
-      Write-Host "    MISSING: KILL ok (the implant ignored KillSessionReq)"
-      $rc = 1
-    } else {
-      Write-Host "    kill-session verified: the implant exited on KillSessionReq"
-    }
-  }
+
   $prefix = if ($Http -or $Https) { "HTTP " } else { "" }
   if ($log -notmatch "${prefix}BEACON REGISTER ok") {
     $rc = 1
