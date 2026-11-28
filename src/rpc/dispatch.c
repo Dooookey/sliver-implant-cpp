@@ -372,7 +372,10 @@ static void execute_worker(void *arg) {
     } else if (sliver_proc_exec(job->path, argv, job->argc, job->output, &out_buf, &err_buf,
                                 &pid, &status, job->ppid, job->env, job->env_count) != 0) {
       /* Only a failure to *start* the child is an error: a non-zero exit code is
-       * reported through Status like the Go implant does. */
+       * reported through Status like the Go implant does. The Win32 code is the
+       * only way to tell "bad path" from "ppid refused" apart. */
+      LOG_WARN("exec: start failed (win32 %lu, ppid %u)", sliver_child_last_error(),
+               (unsigned)job->ppid);
       status = 1;
       start_err = "execute: cannot start process";
     }
@@ -1039,12 +1042,8 @@ static int handle_execute_windows(const sliver_envelope_t *req, sliver_buf_t *ou
   }
   sliver_buf_init(&so);
   sliver_buf_init(&se);
-  /* Always capture: the non-capturing spawn path has no std handles to inherit
-   * and CreateProcess fails outright (status=1). `execute -o` blocks until the
-   * child exits, capped at 60 s inside sliver_proc_exec. */
-  (void)capture;
-  capture = 1;
-  LOG_DEBUG("execute-windows: %s (args %u, ppid %u)", path, (unsigned)argc, (unsigned)ppid);
+  LOG_DEBUG("execute-windows: %s (args %u, ppid %u, capture %d)", path, (unsigned)argc,
+            (unsigned)ppid, capture);
   rc = sliver_proc_exec(path, argv, argc, capture, &so, &se, &pid, &status, ppid, NULL, 0);
   if (rc != 0) {
     sliver_buf_free(&so);
@@ -1514,7 +1513,12 @@ void sliver_rpc_dispatch(const sliver_envelope_t *req, sliver_rpc_result_t *resu
       continue;
     }
     {
-      int hrc = g_handlers[i].fn(req, &result->message);
+      int hrc;
+      /* Which handler a message id actually hits: `execute` and
+       * `execute -o` arrive as ExecuteReq(44) and ExecuteWindowsReq(70)
+       * respectively, and guessing wrong wasted a debugging round. */
+      LOG_DEBUG("rpc: type %u -> handler table row %u", req->type, (unsigned)i);
+      hrc = g_handlers[i].fn(req, &result->message);
       result->handled = 1;
       if (hrc == -2) {
         /* Handler replied (or deliberately stayed silent) itself. */

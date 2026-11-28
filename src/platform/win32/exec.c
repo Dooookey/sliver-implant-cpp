@@ -111,8 +111,22 @@ static void resolve_exe(const char *path, char *out, size_t cap) {
   char found[MAX_PATH];
   DWORD n;
 
+  size_t i;
+  if (path == NULL) {
+    out[0] = '\0';
+    return;
+  }
+  /* CreateProcess takes lpApplicationName verbatim: a forward-slash path fails
+   * with ERROR_FILE_NOT_FOUND. The console also eats backslashes in unquoted
+   * arguments, so operators naturally type "C:/Windows/.../x.exe" - normalise it
+   * instead of rejecting the request. */
   (void)snprintf(out, cap, "%s", path);
-  if (path == NULL || strchr(path, '\\') != NULL || strchr(path, '/') != NULL) {
+  for (i = 0; out[i] != '\0' && i < cap; ++i) {
+    if (out[i] == '/') {
+      out[i] = '\\';
+    }
+  }
+  if (strchr(path, '\\') != NULL || strchr(path, '/') != NULL) {
     return;
   }
   n = SearchPathA(NULL, path, ".exe", MAX_PATH, found, NULL);

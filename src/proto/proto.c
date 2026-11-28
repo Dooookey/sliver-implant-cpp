@@ -1,4 +1,4 @@
-﻿/* src/proto/proto.c - minimal protobuf writer/reader and Sliver messages. */
+/* src/proto/proto.c - minimal protobuf writer/reader and Sliver messages. */
 #include "sliver/proto.h"
 
 #include <stdlib.h>
