@@ -38,9 +38,12 @@ static void expect_int(const char *what, long got, long want) {
 }
 
 /* --- sliver_resolve_exe -------------------------------------------------- */
+/* Windows normalises separators and searches PATH; POSIX copies the string
+ * verbatim (execvp does the lookup), so the expectations differ per platform. */
 static void test_resolve_exe(void) {
   char out[512];
 
+#if defined(_WIN32)
   sliver_resolve_exe("C:/Windows/System32/PING.EXE", out, sizeof(out));
   expect_str("resolve forward slashes", out, "C:\\Windows\\System32\\PING.EXE");
 
@@ -54,6 +57,13 @@ static void test_resolve_exe(void) {
   } else {
     printf("ok   resolve bare name = '%s'\n", out);
   }
+#else
+  sliver_resolve_exe("/usr/bin/env", out, sizeof(out));
+  expect_str("resolve keeps absolute path", out, "/usr/bin/env");
+
+  sliver_resolve_exe("cmd", out, sizeof(out));
+  expect_str("resolve bare name is passed through", out, "cmd");
+#endif
 
   sliver_resolve_exe(NULL, out, sizeof(out));
   expect_str("resolve NULL", out, "");

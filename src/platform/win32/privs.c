@@ -100,170 +100,165 @@ static const char *integrity_name(DWORD rid) {
   return "Untrusted";
 }
 
+/* Base name of this executable, for the `getprivs` header. */
+static void privs_process_name(char *out, size_t cap) {
+  char path[MAX_PATH];
+  DWORD n;
+  const char *base = path;
+  DWORD i;
+
+  if (out == NULL || cap == 0) {
+    return;
+  }
+  n = GetModuleFileNameA(NULL, path, sizeof(path));
+  for (i = 0; i < n; ++i) {
+    if (path[i] == '\\') {
+      base = path + i + 1;
+    }
+  }
+  (void)snprintf(out, cap, "%s", base);
+}
+
+/* One privilege table row: name (falling back to a known-LUID table), description
+ * and the three SE_PRIVILEGE_* attribute flags. */
+static void privs_fill_row(sliver_priv_t *row, LUID luid, DWORD attributes) {
+  char name[128] = {0};
+  DWORD len = sizeof(name);
+
+  if (!LookupPrivilegeNameA(NULL, &luid, name, &len)) {
+    /* Impersonated tokens can carry LUIs this process cannot resolve; keep the row
+     * so the client still renders the table. */
+    const char *known = luid_name((unsigned long)luid.LowPart);
+    if (known != NULL) {
+      (void)snprintf(name, sizeof(name), "%s", known);
+    } else {
+      (void)snprintf(name, sizeof(name), "LUID-0x%08lx%08lx", (unsigned long)luid.HighPart,
+                     (unsigned long)luid.LowPart);
+    }
+  }
+  (void)snprintf(row->name, sizeof(row->name), "%s", name);
+  (void)snprintf(row->description, sizeof(row->description), "%s", priv_description(name));
+  row->enabled = (attributes & SE_PRIVILEGE_ENABLED) != 0;
+  row->enabled_by_default = (attributes & SE_PRIVILEGE_ENABLED_BY_DEFAULT) != 0;
+  row->removed = (attributes & SE_PRIVILEGE_REMOVED) != 0;
+}
+
+/* Copies up to `max` privileges out of `privs`; returns the number written. */
+static int privs_write_rows(const TOKEN_PRIVILEGES *privs, sliver_priv_t *out, int max) {
+  int count = 0;
+  DWORD i;
+  for (i = 0; i < privs->PrivilegeCount && count < max; ++i) {
+    privs_fill_row(&out[count], privs->Privileges[i].Luid, privs->Privileges[i].Attributes);
+    count++;
+  }
+  return count;
+}
+
+/* Reads TokenPrivileges into a fresh buffer sized by the API. NULL on failure. */
+static TOKEN_PRIVILEGES *privs_query(HANDLE token) {
+  DWORD size = 0;
+  TOKEN_PRIVILEGES *privs;
+
+  (void)GetTokenInformation(token, TokenPrivileges, NULL, 0, &size);
+  privs = (TOKEN_PRIVILEGES *)calloc(1, (size_t)(size != 0 ? size : sizeof(TOKEN_PRIVILEGES)) + 64);
+  if (privs == NULL) {
+    return NULL;
+  }
+  if (!GetTokenInformation(token, TokenPrivileges, privs, size != 0 ? size : 4096, &size)) {
+    free(privs);
+    return NULL;
+  }
+  return privs;
+}
+
+/* TokenIntegrityLevel -> human name ("High", "System", ...). */
+static void privs_integrity(HANDLE token, char *integrity, size_t integrity_cap) {
+  DWORD isize = 0;
+  TOKEN_MANDATORY_LABEL *label;
+
+  if (integrity == NULL || integrity_cap == 0) {
+    return;
+  }
+  (void)GetTokenInformation(token, TokenIntegrityLevel, NULL, 0, &isize);
+  if (isize == 0) {
+    return;
+  }
+  label = (TOKEN_MANDATORY_LABEL *)malloc(isize);
+  if (label == NULL) {
+    return;
+  }
+  if (GetTokenInformation(token, TokenIntegrityLevel, label, isize, &isize) &&
+      label->Label.Sid != NULL && IsValidSid(label->Label.Sid)) {
+    DWORD subauth_count = (DWORD)*GetSidSubAuthorityCount(label->Label.Sid);
+    if (subauth_count > 0) {
+      DWORD rid = *GetSidSubAuthority(label->Label.Sid, subauth_count - 1);
+      (void)snprintf(integrity, integrity_cap, "%s", integrity_name(rid));
+    }
+  }
+  free(label);
+}
+
 int sliver_getprivs(sliver_priv_t *out, int max, char *integrity, size_t integrity_cap,
                     char *process_name, size_t process_name_cap) {
   HANDLE token = NULL;
-  DWORD size = 0;
-  TOKEN_PRIVILEGES *privs = NULL;
-  int count = 0;
+  TOKEN_PRIVILEGES *privs;
+  int count;
 
   if (out == NULL || max <= 0) {
     return -1;
   }
-  if (process_name != NULL && process_name_cap != 0) {
-    char path[MAX_PATH];
-    DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
-    const char *base = path;
-    for (DWORD i = 0; i < n; ++i) {
-      if (path[i] == '\\') {
-        base = path + i + 1;
-      }
-    }
-    (void)snprintf(process_name, process_name_cap, "%s", base);
-  }
-  LOG_DEBUG("privs: open token");
+  privs_process_name(process_name, process_name_cap);
+
   /* While impersonating, the effective identity is the THREAD token; the process
    * token is not even openable by the impersonated user (that made getprivs fail
    * right after make-token). */
-  if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) {
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-      LOG_DEBUG("privs: no thread/process token (%lu)", (unsigned long)GetLastError());
-      return -1;
-    }
-  }
-  LOG_DEBUG("privs: token ok");
-  LOG_DEBUG("privs: query size");
-  (void)GetTokenInformation(token, TokenPrivileges, NULL, 0, &size);
-  LOG_DEBUG("privs: size=%lu", (unsigned long)size);
-  privs = (TOKEN_PRIVILEGES *)calloc(1, (size_t)(size != 0 ? size : sizeof(TOKEN_PRIVILEGES)) + 64);
-  if (privs == NULL) {
-    (void)CloseHandle(token);
+  if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) &&
+      !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+    LOG_DEBUG("privs: no thread/process token (%lu)", (unsigned long)GetLastError());
     return -1;
   }
-  if (!GetTokenInformation(token, TokenPrivileges, privs, size, &size) ||
-      privs->PrivilegeCount > 128) {
+
+  privs = privs_query(token);
+  if (privs == NULL) {
     /* An identification-level impersonation token refuses TokenPrivileges: retry
      * with the process token so getprivs still answers after make-token. */
-    free(privs);
     (void)CloseHandle(token);
     token = NULL;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
       return -1;
     }
-    size = 4096;
-    privs = (TOKEN_PRIVILEGES *)calloc(1, 4096);
-    if (privs == NULL || !GetTokenInformation(token, TokenPrivileges, privs, size, &size)) {
-      free(privs);
+    privs = privs_query(token);
+    if (privs == NULL) {
       (void)CloseHandle(token);
       return -1;
     }
   }
-  LOG_DEBUG("privs: count=%lu", (unsigned long)privs->PrivilegeCount);
-  for (DWORD i = 0; i < privs->PrivilegeCount && count < max; ++i) {
-    char name[128] = {0};
-    char display[256] = {0};
-    DWORD len = sizeof(name);
-    DWORD dlen = sizeof(display);
-    LUID luid = privs->Privileges[i].Luid;
-
-    if (!LookupPrivilegeNameA(NULL, &luid, name, &len)) {
-      /* Impersonated tokens can carry LUIs this process cannot resolve; keep the
-       * row so the client still renders the table. */
-      const char *known = luid_name((unsigned long)luid.LowPart);
-      if (known != NULL) {
-        (void)snprintf(name, sizeof(name), "%s", known);
-      } else {
-        (void)snprintf(name, sizeof(name), "LUID-0x%08lx%08lx", (unsigned long)luid.HighPart,
-                       (unsigned long)luid.LowPart);
-      }
-    }
-    (void)snprintf(display, sizeof(display), "%s", priv_description(name));
-    (void)snprintf(out[count].name, sizeof(out[count].name), "%s", name);
-    (void)snprintf(out[count].description, sizeof(out[count].description), "%s", display);
-    out[count].enabled = (privs->Privileges[i].Attributes & SE_PRIVILEGE_ENABLED) != 0;
-    out[count].enabled_by_default =
-        (privs->Privileges[i].Attributes & SE_PRIVILEGE_ENABLED_BY_DEFAULT) != 0;
-    out[count].removed = (privs->Privileges[i].Attributes & SE_PRIVILEGE_REMOVED) != 0;
-    count++;
+  if (privs->PrivilegeCount > 128) {
+    free(privs);
+    (void)CloseHandle(token);
+    return -1;
   }
+  count = privs_write_rows(privs, out, max);
   free(privs);
+
   if (count == 0) {
     /* An impersonation token can be an identification-level token whose privilege
-     * list is empty (and which carries no integrity SID). Fall back to the
-     * process token so the client still shows a meaningful table. */
+     * list is empty (and which carries no integrity SID). Fall back to the process
+     * token so the client still shows a meaningful table. */
     LOG_DEBUG("privs: thread token exposed no privileges, falling back to process token");
     (void)CloseHandle(token);
-    count = -1;
+    token = NULL;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
       return -1;
     }
-    {
-      DWORD size2 = 0;
-      TOKEN_PRIVILEGES *again;
-      (void)GetTokenInformation(token, TokenPrivileges, NULL, 0, &size2);
-      again = (TOKEN_PRIVILEGES *)calloc(1, (size_t)(size2 != 0 ? size2 : sizeof(TOKEN_PRIVILEGES)) + 64);
-      if (again == NULL) {
-        (void)CloseHandle(token);
-        return -1;
-      }
-      if (GetTokenInformation(token, TokenPrivileges, again, size2, &size2)) {
-        count = 0;
-        for (DWORD j = 0; j < again->PrivilegeCount && count < max; ++j) {
-          char nm[128] = {0};
-          char ds[256] = {0};
-          DWORD nl = sizeof(nm);
-          LUID luid = again->Privileges[j].Luid;
-          if (!LookupPrivilegeNameA(NULL, &luid, nm, &nl)) {
-            continue;
-          }
-          (void)snprintf(out[count].name, sizeof(out[count].name), "%s", nm);
-          (void)snprintf(out[count].description, sizeof(out[count].description), "%s",
-                         priv_description(nm));
-          (void)ds;
-          out[count].enabled = (again->Privileges[j].Attributes & SE_PRIVILEGE_ENABLED) != 0;
-          out[count].enabled_by_default =
-              (again->Privileges[j].Attributes & SE_PRIVILEGE_ENABLED_BY_DEFAULT) != 0;
-          out[count].removed = (again->Privileges[j].Attributes & SE_PRIVILEGE_REMOVED) != 0;
-          count++;
-        }
-      }
-      free(again);
+    privs = privs_query(token);
+    if (privs != NULL) {
+      count = privs_write_rows(privs, out, max);
+      free(privs);
     }
   }
 
-  if (integrity != NULL && integrity_cap != 0) {
-    DWORD isize = 0;
-    (void)GetTokenInformation(token, TokenIntegrityLevel, NULL, 0, &isize);
-    if (isize != 0) {
-      TOKEN_MANDATORY_LABEL *label = (TOKEN_MANDATORY_LABEL *)malloc(isize);
-      if (label != NULL &&
-          GetTokenInformation(token, TokenIntegrityLevel, label, isize, &isize)) {
-        if (label->Label.Sid != NULL && IsValidSid(label->Label.Sid)) {
-          DWORD subauth_count = (DWORD)*GetSidSubAuthorityCount(label->Label.Sid);
-          if (subauth_count > 0) {
-            DWORD rid = *GetSidSubAuthority(label->Label.Sid, subauth_count - 1);
-            (void)snprintf(integrity, integrity_cap, "%s", integrity_name(rid));
-          }
-        }
-      }
-      free(label);
-    }
-  }
+  privs_integrity(token, integrity, integrity_cap);
   (void)CloseHandle(token);
   return count;
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

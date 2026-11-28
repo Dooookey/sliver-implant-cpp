@@ -1504,7 +1504,7 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 
 /* --- SetEnv / UnsetEnv / ServiceInfoReq (P2) ---------------------------- */
 /* Nested message helper: copies one length-delimited submessage into a reader. */
-static int dns_unused_placeholder(void);
+
 
 static int reader_submessage(sliver_reader_t *r, sliver_reader_t *inner) {
   const uint8_t *sub = NULL;

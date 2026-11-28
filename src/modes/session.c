@@ -150,6 +150,53 @@ static void heartbeat_thread(void *arg) {
   }
 }
 
+/* Encodes and sends one reply for `envelope`; returns 0 on success. */
+static int session_send_result(session_tx_t *tx, const sliver_envelope_t *envelope,
+                               const sliver_rpc_result_t *result) {
+  sliver_buf_t reply;
+  int rc;
+  sliver_buf_init(&reply);
+  if (sliver_envelope_encode(&reply, envelope->id, result->resp_type, result->message.data,
+                             result->message.len) != 0 ||
+      send_envelope(tx, reply.data, reply.len) != 0) {
+    LOG_WARN("session: response send failed for type %u", envelope->type);
+    rc = -1;
+  } else {
+    LOG_DEBUG("session: handled type %u -> %u (%u bytes)", envelope->type, result->resp_type,
+              (unsigned)result->message.len);
+    rc = 0;
+  }
+  sliver_buf_free(&reply);
+  return rc;
+}
+
+/* Dispatches one envelope and answers it: handled -> typed reply, explicitly
+ * silent -> nothing, unknown -> UnknownMessageType. */
+static void session_serve_envelope(session_tx_t *tx, const sliver_envelope_t *envelope) {
+  sliver_rpc_result_t result = {0};
+  sliver_rpc_dispatch(envelope, &result);
+  if (result.no_response) {
+    sliver_rpc_result_free(&result);
+    return;
+  }
+  if (result.handled) {
+    (void)session_send_result(tx, envelope, &result);
+    sliver_rpc_result_free(&result);
+    return;
+  }
+  {
+    sliver_buf_t reply;
+    LOG_INFO("session: unsupported message type %u, sending UnknownMessageType", envelope->type);
+    if (encode_unknown_reply(&reply, envelope->id) == 0) {
+      if (send_envelope(tx, reply.data, reply.len) != 0) {
+        LOG_ERROR("session: unknown-type reply send failed");
+      } else {
+        LOG_DEBUG("session: unknown-type reply sent (%u bytes)", (unsigned)reply.len);
+      }
+      sliver_buf_free(&reply);
+    }
+  }
+}
 int sliver_session_run(const sliver_session_config_t *cfg) {
   sliver_channel_t *ch = NULL;
   sliver_buf_t reg_buf, env_buf;
@@ -225,7 +272,6 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
   /* Serve server initiated streams until the connection dies. */
   for (;;) {
     sliver_envelope_t envelope;
-    sliver_rpc_result_t result = {0};
     int r;
 
     r = ch->recv(ch, &env_buf);
@@ -247,40 +293,9 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
       continue;
     }
 
-    {
-      /* Ping used to be special-cased here (log only, no reply), which made the
-       * server's liveness probe time out; it now goes through the dispatcher so the
-       * nonce is echoed back like the Go implant does. */
-      sliver_rpc_dispatch(&envelope, &result);
-      if (result.no_response) {
-        sliver_rpc_result_free(&result);
-      } else if (result.handled) {
-        sliver_buf_t reply;
-        sliver_buf_init(&reply);
-        if (sliver_envelope_encode(&reply, envelope.id, result.resp_type,
-                                   result.message.data, result.message.len) == 0 &&
-            send_envelope(&tx, reply.data, reply.len) == 0) {
-          LOG_DEBUG("session: handled type %u -> %u (%u bytes)", envelope.type,
-                    result.resp_type, (unsigned)result.message.len);
-        } else {
-          LOG_WARN("session: response send failed for type %u", envelope.type);
-        }
-        sliver_buf_free(&reply);
-        sliver_rpc_result_free(&result);
-      } else {
-        sliver_buf_t reply;
-        LOG_INFO("session: unsupported message type %u, sending UnknownMessageType",
-                 envelope.type);
-        if (encode_unknown_reply(&reply, envelope.id) == 0) {
-          if (send_envelope(&tx, reply.data, reply.len) != 0) {
-            LOG_ERROR("session: unknown-type reply send failed");
-          } else {
-            LOG_DEBUG("session: unknown-type reply sent (%u bytes)", (unsigned)reply.len);
-          }
-          sliver_buf_free(&reply);
-        }
-      }
-    }
+    /* Ping used to be special-cased here (log only, no reply), which made the
+     * server's liveness probe time out; it goes through the dispatcher now. */
+    session_serve_envelope(&tx, &envelope);
     sliver_buf_free(&env_buf);
     sliver_buf_init(&env_buf);
   }

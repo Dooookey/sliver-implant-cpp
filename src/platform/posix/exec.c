@@ -1,6 +1,7 @@
 /* src/platform/posix/exec.c - capture a child process (POSIX). */
 #define _POSIX_C_SOURCE 200809L
 
+#include "sliver/platform.h"
 #include "sliver/proc.h"
 
 #include <errno.h>
