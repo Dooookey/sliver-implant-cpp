@@ -384,7 +384,9 @@ try {
   if ($ShellCheck) {
     $off = (console-text).Length
     Send-Console "shell cmd.exe"
-    Start-Sleep -Seconds 8
+    if (-not $ShellNoDelay) {
+      Start-Sleep -Seconds 8
+    }
     Send-Console "echo smoke-shell-marker"
     if (-not (Wait-For "smoke-shell-marker" 90 $off)) {
       Fail "the shell never echoed back the marker"

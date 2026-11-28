@@ -131,6 +131,8 @@ void sliver_shell_shutdown(void) {
 /* Data frame. The cumulative acknowledgement rides along in Ack (Go never sends
  * a standalone ACK frame: such a frame would consume a sequence number and make
  * the peer drop the next real frame as a duplicate). */
+static int shell_inbound_logged = 0;
+
 static int send_tunnel_data(shell_tunnel_t *t, const void *data, size_t len, int closed) {
   sliver_buf_t msg;
   uint64_t seq;
@@ -401,6 +403,9 @@ int sliver_rpc_handle_shell(const sliver_envelope_t *req, sliver_buf_t *out) {
     id = sr.tunnel_id;
   }
   t = tunnel_alloc(id, child);
+  /* INFO on purpose: an operator debugging "shell is silent" needs to see, without
+   * --debug, whether the tunnel was opened and whether keystrokes reached stdin. */
+  LOG_INFO("shell: tunnel %llu opened (path=%s pid=%u)", (unsigned long long)id, shell_path, pid);
   if (t == NULL) {
     sliver_child_terminate(child);
     sliver_child_free(child);
@@ -435,6 +440,13 @@ int sliver_rpc_handle_tunnel_data(const sliver_envelope_t *req, sliver_buf_t *ou
   LOG_DEBUG("tunnel: inbound id=%llu len=%u seq=%llu ack=%llu closed=%d",
             (unsigned long long)td.tunnel_id, (unsigned)td.data_len,
             (unsigned long long)td.sequence, (unsigned long long)td.ack, td.closed);
+  /* First keystrokes only: proves the console->implant direction works even when the
+   * rest of the log is quiet, without spamming one line per byte. */
+  if (shell_inbound_logged < 3) {
+    shell_inbound_logged++;
+    LOG_INFO("shell: %u byte(s) inbound on tunnel %llu (seq %llu)", (unsigned)td.data_len,
+             (unsigned long long)td.tunnel_id, (unsigned long long)td.sequence);
+  }
   if (sliver_portfwd_tunnel_data(&td)) {
     return -2;
   }
