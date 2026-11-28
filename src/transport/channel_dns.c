@@ -232,7 +232,7 @@ static int dns_send_all(dns_chan_t *d, const unsigned char *query, size_t query_
 /* Waits for an answer to `txid` on any resolver; returns its index or -1.
  * rcode errors from one resolver do not end the wait: another may still answer. */
 static int dns_wait_answer(dns_chan_t *d, unsigned char *packet, size_t packet_cap,
-                           uint16_t txid, long *len_out) {
+                           uint16_t txid, const char *qname, uint16_t qtype, long *len_out) {
   int round;
   int i;
   for (round = 0; round < DNS_DRAIN_ROUNDS; ++round) {
@@ -245,7 +245,27 @@ static int dns_wait_answer(dns_chan_t *d, unsigned char *packet, size_t packet_c
         continue; /* stale datagram from an earlier query */
       }
       if ((packet[3] & 0x0f) != 0) {
-        LOG_WARN("dns: rcode %u from %s", (unsigned)(packet[3] & 0x0f), d->resolver_host[i]);
+        unsigned rcode = (unsigned)(packet[3] & 0x0f);
+        if (rcode == 3) {
+          /* NXDOMAIN is almost always a zone mismatch, not a network problem: the
+           * listener answered, it just does not own the parent domain. Name the
+           * query and the fix so the operator does not have to guess. */
+          char zone[256];
+          size_t zlen = strlen(d->parent);
+          /* d->parent is stored DNS-style (".acc.test."): strip the outer dots so the
+           * hint can be pasted into the console verbatim. */
+          (void)snprintf(zone, sizeof(zone), "%s", d->parent);
+          if (zlen > 2 && zone[zlen - 1] == '.') {
+            zone[zlen - 1] = '\0';
+          }
+          LOG_WARN("dns: NXDOMAIN (type %u) from %s:%u for parent %s - the listener is not "
+                   "authoritative for it; start it with: dns --domains %s",
+                   (unsigned)qtype, d->resolver_host[i], (unsigned)d->resolver_port[i], zone + 1,
+                   zone + 1);
+        } else {
+          LOG_WARN("dns: rcode %u for %s (type %u) from %s:%u", rcode, qname, (unsigned)qtype,
+                   d->resolver_host[i], (unsigned)d->resolver_port[i]);
+        }
         continue;
       }
       *len_out = n;
@@ -314,7 +334,7 @@ static int dns_ask(dns_chan_t *d, const char *qname, uint16_t qtype, int want_pa
       LOG_WARN("dns: send failed on all %d resolvers", d->resolver_count);
       return -1;
     }
-    answered = dns_wait_answer(d, packet, sizeof(packet), d->txid, &n);
+    answered = dns_wait_answer(d, packet, sizeof(packet), d->txid, qname, qtype, &n);
     if (answered < 0) {
       continue; /* every resolver timed out: retry the whole round */
     }
