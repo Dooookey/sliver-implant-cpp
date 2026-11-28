@@ -1,5 +1,6 @@
 /* src/platform/win32/exec.c - capture a child process (Win32). */
 #include "sliver/proc.h"
+#include "sliver/log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -206,6 +207,8 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
   PROCESS_INFORMATION pi;
   LPPROC_THREAD_ATTRIBUTE_LIST attr = NULL;
   HANDLE h_parent = NULL;
+  HANDLE nul_in = NULL; /* spoofed children get NUL std handles (see below) */
+  HANDLE nul_out = NULL;
   HANDLE out_r = NULL, out_w = NULL, err_r = NULL, err_w = NULL;
   char cmdline[8192];
   char *env_block = NULL;
@@ -252,12 +255,23 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
   }
 
   /* Pin the child to a specific parent process (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS)
-   * when the operator asked for one. Best-effort: an invalid/vanished parent only
-   * skips the attribute, it never fails the exec. */
+   * when the operator asked for one.
+   *
+   * Two things used to make this silently useless:
+   *  - an OpenProcess failure fell back to "spawn with the real parent" without a
+   *    word, so the operator saw a normal child and assumed the flag worked;
+   *  - the child inherited the caller's std handles, and a re-parented child that
+   *    cannot use them dies with 0xC0000142 (STATUS_DLL_INIT_FAILED).
+   * Both are handled below: a parent-handle failure is reported, and a spoofed
+   * child gets NUL std handles (except the capture pipes, which it owns). */
   if (ppid != 0) {
     SIZE_T size = 0;
-    h_parent = OpenProcess(PROCESS_CREATE_PROCESS | PROCESS_QUERY_INFORMATION, FALSE, (DWORD)ppid);
-    if (h_parent != NULL) {
+    h_parent = OpenProcess(PROCESS_CREATE_PROCESS | PROCESS_QUERY_INFORMATION, FALSE,
+                           (DWORD)ppid);
+    if (h_parent == NULL) {
+      LOG_WARN("exec: cannot open parent pid %u for spoofing (win32 %lu), spawning normally",
+               (unsigned)ppid, (unsigned long)GetLastError());
+    } else {
       (void)InitializeProcThreadAttributeList(NULL, 1, 0, &size);
       attr = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, size);
       if (attr != NULL &&
@@ -266,6 +280,20 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
                                     &h_parent, sizeof(h_parent), NULL, NULL)) {
         create_flags |= EXTENDED_STARTUPINFO_PRESENT;
         si.lpAttributeList = attr;
+        nul_in = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                             OPEN_EXISTING, 0, NULL);
+        if (nul_in != INVALID_HANDLE_VALUE) {
+          si.StartupInfo.hStdInput = nul_in;
+        }
+        if (!capture) {
+          nul_out = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                OPEN_EXISTING, 0, NULL);
+          if (nul_out != INVALID_HANDLE_VALUE) {
+            si.StartupInfo.hStdOutput = nul_out;
+            si.StartupInfo.hStdError = nul_out;
+          }
+        }
+        LOG_DEBUG("exec: spoofing parent pid %u (attribute set)", (unsigned)ppid);
       } else if (attr != NULL) {
         HeapFree(GetProcessHeap(), 0, attr);
         attr = NULL;
@@ -284,9 +312,23 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
     char resolved[MAX_PATH * 2];
     resolve_exe(path, resolved, sizeof(resolved));
     env_block = build_env_block(env, env_count);
-    if (!CreateProcessA(resolved, cmdline, NULL, NULL, TRUE, create_flags, env_block, NULL,
-                        &si.StartupInfo, &pi)) {
-    g_last_error = GetLastError();
+    BOOL created = CreateProcessA(resolved, cmdline, NULL, NULL, TRUE, create_flags, env_block,
+                                  NULL, &si.StartupInfo, &pi);
+    if (!created && (create_flags & EXTENDED_STARTUPINFO_PRESENT) != 0) {
+      /* A re-parented child that sits inside a job dies with 0xC0000142 unless it
+       * breaks away; not every job allows that, so retry once with the flag and
+       * fall through to the normal error path when it is refused. */
+      created = CreateProcessA(resolved, cmdline, NULL, NULL, TRUE,
+                               create_flags | CREATE_BREAKAWAY_FROM_JOB, env_block, NULL,
+                               &si.StartupInfo, &pi);
+      if (created) {
+        LOG_DEBUG("exec: spawned with CREATE_BREAKAWAY_FROM_JOB");
+      }
+    }
+    if (!created) {
+      g_last_error = GetLastError();
+      LOG_WARN("exec: CreateProcess(%s) failed (win32 %lu, ppid %u)", resolved,
+               (unsigned long)g_last_error, (unsigned)ppid);
       free(env_block);
       env_block = NULL;
       if (attr != NULL) {
@@ -300,6 +342,12 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
         (void)CloseHandle(out_w);
         (void)CloseHandle(err_r);
         (void)CloseHandle(err_w);
+      }
+      if (nul_in != NULL && nul_in != INVALID_HANDLE_VALUE) {
+        (void)CloseHandle(nul_in);
+      }
+      if (nul_out != NULL && nul_out != INVALID_HANDLE_VALUE) {
+        (void)CloseHandle(nul_out);
       }
       return -1;
     }
@@ -352,6 +400,12 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
   }
   (void)CloseHandle(pi.hThread);
   (void)CloseHandle(pi.hProcess);
+  if (nul_in != NULL && nul_in != INVALID_HANDLE_VALUE) {
+    (void)CloseHandle(nul_in);
+  }
+  if (nul_out != NULL && nul_out != INVALID_HANDLE_VALUE) {
+    (void)CloseHandle(nul_out);
+  }
   return 0;
 }
 
