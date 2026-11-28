@@ -404,7 +404,9 @@ static void execute_worker(void *arg) {
     }
     sliver_buf_init(&msg);
     /* A transport with a per-message budget (DNS) cannot ship a megabyte of
-     * directory listing; answer with an explicit error instead of a timeout. */
+     * directory listing; answer with an explicit error instead of a timeout. Both
+     * branches must end up in the send below - an earlier version encoded the error
+     * but only sent inside the success branch, so the operator saw nothing at all. */
     if (sliver_rpc_reply_limit() != 0 && out_buf.len > sliver_rpc_reply_limit()) {
       char limit_err[192];
       (void)snprintf(limit_err, sizeof(limit_err),
@@ -415,12 +417,13 @@ static void execute_worker(void *arg) {
       sliver_buf_free(&out_buf);
       sliver_buf_init(&out_buf);
       (void)sliver_execute_encode(&msg, status, NULL, 0, NULL, 0, pid, limit_err);
-    } else if (sliver_execute_encode(&msg, status, out_buf.data, out_buf.len, err_buf.data,
-                                     err_buf.len, pid, start_err) == 0) {
-      if (g_rpc_send != NULL) {
-        int src = g_rpc_send(job->envelope_id, SLIVER_MSG_EXECUTE_REQ, msg.data, msg.len);
-        LOG_DEBUG("exec: response send -> %d (%u bytes)", src, (unsigned)msg.len);
-      }
+    } else {
+      (void)sliver_execute_encode(&msg, status, out_buf.data, out_buf.len, err_buf.data,
+                                  err_buf.len, pid, start_err);
+    }
+    if (msg.len != 0 && g_rpc_send != NULL) {
+      int src = g_rpc_send(job->envelope_id, SLIVER_MSG_EXECUTE_REQ, msg.data, msg.len);
+      LOG_DEBUG("exec: response send -> %d (%u bytes)", src, (unsigned)msg.len);
     }
   }
   sliver_buf_free(&msg);
