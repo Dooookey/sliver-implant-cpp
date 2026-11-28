@@ -109,7 +109,7 @@ try {
   $outFile = Join-Path $root "build\dns-implant-stdout.log"
 $errFile = Join-Path $root "build\dns-implant-stderr.log"
 Remove-Item -Force $outFile, $errFile -ErrorAction SilentlyContinue
-$proc = Start-Process -FilePath $exe -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+$proc = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
   Start-Sleep -Seconds 20
   if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
   Start-Sleep -Milliseconds 500

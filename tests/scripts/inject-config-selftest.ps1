@@ -151,7 +151,7 @@ try {
   $errFile = Join-Path $root "build\implant-stderr.log"
   Remove-Item -Force $outFile, $errFile -ErrorAction SilentlyContinue
   $runSeconds = if ($Beacon -or $Http -or $Https) { 40 } else { 150 }
-  $proc = Start-Process -FilePath $exe -PassThru -NoNewWindow `
+  $proc = Start-Process -FilePath $exe -PassThru `
     -RedirectStandardOutput $outFile -RedirectStandardError $errFile
   $deadline = (Get-Date).AddSeconds($runSeconds)
   while ((Get-Date) -lt $deadline -and -not $proc.HasExited) { Start-Sleep -Milliseconds 500 }
