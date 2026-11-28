@@ -25,6 +25,10 @@ typedef struct {
  * matches, `handled` is 0 and the caller should answer with
  * UnknownMessageType. `result.message` must be released with
  * sliver_rpc_result_free(). */
+/* Records a one-line reason for the current handler failure; dispatch turns it into
+ * a typed Response.Err so the peer does not just see UnknownMessageType. */
+void sliver_rpc_set_error(const char *fmt, ...);
+
 void sliver_rpc_dispatch(const sliver_envelope_t *req, sliver_rpc_result_t *result);
 
 void sliver_rpc_result_free(sliver_rpc_result_t *result);

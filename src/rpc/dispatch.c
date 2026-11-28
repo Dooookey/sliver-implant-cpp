@@ -3,6 +3,7 @@
 #include "sliver/runtime.h"
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,9 @@
 #include "sliver/services.h"
 #include "sliver/token.h"
 #include "sliver/proc.h"
+
+/* Forward declaration: the handler table lives above the implementations. */
+static int handle_ping_impl(const sliver_envelope_t *req, sliver_buf_t *out);
 
 #define SLIVER_LS_MAX_ENTRIES 4096
 
@@ -63,6 +67,7 @@ int sliver_rpc_handle_ls(const sliver_envelope_t *req, sliver_buf_t *out) {
   int rc;
 
   if (sliver_ls_req_decode(req->data, req->data_len, path, sizeof(path)) != 0) {
+    sliver_rpc_set_error("ls: malformed request");
     return -1;
   }
   if (path[0] == '\0') {
@@ -248,6 +253,7 @@ int sliver_rpc_handle_download(const sliver_envelope_t *req, sliver_buf_t *out) 
 
   sliver_buf_init(&chunk);
   if (sliver_download_req_decode(req->data, req->data_len, &dl) != 0) {
+    sliver_rpc_set_error("download: malformed request");
     return -1;
   }
   if (dl.start < 0) {
@@ -303,6 +309,7 @@ int sliver_rpc_handle_upload(const sliver_envelope_t *req, sliver_buf_t *out) {
   int ok;
 
   if (sliver_upload_req_decode(req->data, req->data_len, &up) != 0) {
+    sliver_rpc_set_error("upload: malformed request");
     return -1;
   }
   err[0] = '\0';
@@ -1453,6 +1460,7 @@ static const rpc_entry_t g_handlers[] = {
     {SLIVER_MSG_UNSET_ENV_REQ, SLIVER_MSG_UNSET_ENV, handle_unsetenv},
     {SLIVER_MSG_STOP_SERVICE_REQ, SLIVER_MSG_STOP_SERVICE, handle_service_stop},
     {SLIVER_MSG_REMOVE_SERVICE_REQ, SLIVER_MSG_REMOVE_SERVICE, handle_service_remove},
+    {SLIVER_MSG_PING, SLIVER_MSG_PING, handle_ping_impl},
     {SLIVER_MSG_KILL_SESSION_REQ, 0, handle_kill_session},
     {SLIVER_MSG_EXECUTE_WINDOWS_REQ, SLIVER_MSG_EXECUTE_WINDOWS, handle_execute_windows},
     {SLIVER_MSG_CHOWN_REQ, SLIVER_MSG_CHOWN, handle_chown},
@@ -1495,6 +1503,41 @@ void sliver_rpc_result_free(sliver_rpc_result_t *result) {
   result->resp_type = 0;
 }
 
+/* --- readable handler failures ------------------------------------------ */
+/* A handler that returns -1 used to surface as UnknownMessageType on the peer, so
+ * the operator saw "message type unknown" instead of the real reason. Handlers can
+ * record a one-line reason here; dispatch then answers with the expected response
+ * type carrying Response.Err. */
+static char g_rpc_err[192];
+
+void sliver_rpc_set_error(const char *fmt, ...) {
+  va_list ap;
+  if (fmt == NULL) {
+    g_rpc_err[0] = '\0';
+    return;
+  }
+  va_start(ap, fmt);
+  vsnprintf(g_rpc_err, sizeof(g_rpc_err), fmt, ap);
+  va_end(ap);
+}
+
+static const char *rpc_error_text(uint32_t type) {
+  static char buf[224];
+  if (g_rpc_err[0] != '\0') {
+    return g_rpc_err;
+  }
+  (void)snprintf(buf, sizeof(buf), "rpc: message type %u failed", (unsigned)type);
+  return buf;
+}
+
+/* --- Ping (P0) ---------------------------------------------------------- */
+static int handle_ping_impl(const sliver_envelope_t *req, sliver_buf_t *out) {
+  int32_t nonce = 0;
+  /* Ping is special: the answer is the request message with the same nonce. */
+  (void)sliver_ping_decode_nonce(req->data, req->data_len, &nonce);
+  return sliver_ping_encode(out, nonce);
+}
+
 void sliver_rpc_dispatch(const sliver_envelope_t *req, sliver_rpc_result_t *result) {
   size_t i;
 
@@ -1508,6 +1551,7 @@ void sliver_rpc_dispatch(const sliver_envelope_t *req, sliver_rpc_result_t *resu
   if (req == NULL) {
     return;
   }
+  g_rpc_err[0] = '\0'; /* never let a previous failure leak into this one */
   for (i = 0; i < sizeof(g_handlers) / sizeof(g_handlers[0]); ++i) {
     if (g_handlers[i].req_type != req->type) {
       continue;
@@ -1528,10 +1572,23 @@ void sliver_rpc_dispatch(const sliver_envelope_t *req, sliver_rpc_result_t *resu
         sliver_buf_init(&result->message);
       } else if (hrc == 0) {
         result->resp_type = g_handlers[i].resp_type;
+      } else if (g_handlers[i].resp_type != 0) {
+        /* Handler failed, but the response type is known: answer with it carrying
+         * Response.Err so the operator sees the real reason (a bare
+         * UnknownMessageType hides every failure behind "unknown type"). */
+        LOG_ERROR("rpc: handler for type %u failed: %s", req->type, rpc_error_text(req->type));
+        sliver_buf_free(&result->message);
+        sliver_buf_init(&result->message);
+        if (sliver_empty_response_encode(&result->message, rpc_error_text(req->type)) != 0) {
+          result->handled = 0;
+          result->resp_type = 0;
+        } else {
+          result->handled = 1;
+          result->resp_type = g_handlers[i].resp_type;
+        }
       } else {
-        /* Handler failed: let the peer see UnknownMessageType instead of an
-         * empty (and meaningless) response of the expected type. */
-        LOG_ERROR("rpc: handler for type %u failed", req->type);
+        /* No response type (async / fire-and-forget): nothing sensible to send. */
+        LOG_ERROR("rpc: handler for type %u failed (no response type)", req->type);
         result->handled = 0;
         result->resp_type = 0;
         sliver_buf_free(&result->message);

@@ -881,6 +881,7 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 	round := atomic.AddInt32(&sessionRounds, 1)
 	/* P2 commands: env set/unset, chown, procdump. Runs before the kill below so
 	 * the first round (full RPC script + shell) keeps its coverage. */
+	p0Checks(sess, serverPriv, serverPub, clientPub, round)
 	p2Checks(sess, serverPriv, serverPub, clientPub, round)
 	if round >= 2 {
 		killEnv := makeEnvelope(600, 4, appendUvarint(appendUvarint(nil, 1<<3), 1))
@@ -1024,6 +1025,35 @@ func runChild(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		return "", true
 	}
 	return string(out[0]), true
+}
+
+// p0Checks asserts the two P0 fixes: Ping echoes its nonce, and a handler that
+// rejects a request answers with a typed Response.Err instead of UnknownMessageType.
+func p0Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
+	round int32) {
+	nonce := uint64(1000 + round)
+	body := appendUvarint(appendUvarint(nil, 1<<3), nonce) // Ping{Nonce}
+	if resp, err := rpcCallRaw(sess, priv, pub, clientPub, 950, 3, body, 3); err != nil {
+		fmt.Printf("P0 FAIL: ping: %v\n", err)
+	} else if v, _ := envelopeFields(resp); v[1] != nonce {
+		fmt.Printf("P0 FAIL: ping echoed nonce %d, want %d\n", v[1], nonce)
+	} else {
+		fmt.Printf("P0 PING ok: nonce %d echoed\n", nonce)
+	}
+
+	// LsReq{Path=1 string} with a varint in field 1: the decoder must reject it and
+	// the peer must see Ls{Response.Err="ls: malformed request"} - not type unknown.
+	// Truncated length-delimited field: field 1 (string) claims 5 bytes but only 2
+	// follow, which every decoder must reject.
+	bad := appendUvarint(appendUvarint(nil, 1<<3|2), 5)
+	bad = append(bad, 'a', 'b')
+	if resp, err := rpcCallRaw(sess, priv, pub, clientPub, 951, 5, bad, 6); err != nil {
+		fmt.Printf("P0 FAIL: malformed ls: %v\n", err)
+	} else if e := responseErr(resp); !strings.Contains(e, "malformed request") {
+		fmt.Printf("P0 FAIL: malformed ls returned err=%q\n", e)
+	} else {
+		fmt.Printf("P0 RPCERR ok: typed error %q\n", e)
+	}
 }
 // protoCollect returns every length-delimited payload of `field`, repeated fields
 // included (envelopeFields keeps only the last one).

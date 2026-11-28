@@ -349,7 +349,12 @@ int sliver_rpc_handle_portfwd(const sliver_envelope_t *req, sliver_buf_t *out) {
   f->sock = sock;
   if (f->pending_len != 0) {
     LOG_DEBUG("portfwd: flushing %u buffered bytes", (unsigned)f->pending_len);
-    (void)sliver_socket_send(f->sock, f->pending, f->pending_len);
+    /* Best-effort: the tunnel frames that arrived before the socket was up are
+     * flushed once. A failure here is not fatal (the peer may already be gone), but
+     * it is worth a log line instead of a silent drop. */
+    if (sliver_socket_send(f->sock, f->pending, f->pending_len) < 0) {
+      LOG_DEBUG("portfwd: could not flush %u buffered bytes", (unsigned)f->pending_len);
+    }
     f->pending_len = 0;
   }
   f->stop = 0;
@@ -408,7 +413,14 @@ int sliver_portfwd_tunnel_data(const sliver_tunnel_data_t *td) {
   if (td->sequence == f->read_sequence) {
     if (td->data_len != 0) {
       LOG_DEBUG("portfwd: tunnel->socket %u bytes", (unsigned)td->data_len);
-      (void)sliver_socket_send(f->sock, td->data, td->data_len);
+      /* A failed write means the far side closed: drop the forward instead of
+       * silently swallowing the data and keeping a dead socket around. */
+      if (sliver_socket_send(f->sock, td->data, td->data_len) < 0) {
+        LOG_DEBUG("portfwd: socket write failed, releasing the forward");
+        forward_release_locked(f);
+        portfwd_unlock();
+        return 1;
+      }
     }
     if (td->closed) {
       forward_release_locked(f);

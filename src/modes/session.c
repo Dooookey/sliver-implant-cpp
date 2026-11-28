@@ -247,11 +247,10 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
       continue;
     }
 
-    if (envelope.type == SLIVER_MSG_PING) {
-      int32_t nonce = 0;
-      (void)sliver_ping_decode_nonce(envelope.data, envelope.data_len, &nonce);
-      LOG_DEBUG("session: ping from server (nonce %d)", nonce);
-    } else {
+    {
+      /* Ping used to be special-cased here (log only, no reply), which made the
+       * server's liveness probe time out; it now goes through the dispatcher so the
+       * nonce is echoed back like the Go implant does. */
       sliver_rpc_dispatch(&envelope, &result);
       if (result.no_response) {
         sliver_rpc_result_free(&result);
