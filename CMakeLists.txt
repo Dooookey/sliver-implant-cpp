@@ -210,6 +210,7 @@ if(IMPLANT_CRYPTO)
     src/transport/channel_http.c
     src/transport/channel.c
     src/transport/channel_dns.c
+    src/transport/dns_resolvers.c
     src/transport/channel_wg.c
     src/transport/http_session.c
     src/wire/frame.c

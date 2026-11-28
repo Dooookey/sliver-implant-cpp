@@ -794,52 +794,20 @@ static int dns_parse_url(const char *url, dns_chan_t *d, char *err, size_t err_l
     const char *timeout = strstr(q, "timeout=");
     if (resolvers != NULL) {
       /* "resolvers=a[:port][,b[:port]]..." - several entries make the channel query
-       * them in parallel and take the first answer. */
+       * them in parallel and take the first answer (parser is unit tested). */
       const char *v = resolvers + strlen("resolvers=");
       const char *end = v;
+      int n;
       while (*end != '\0' && *end != '&' && *end != ' ') {
         end++;
       }
-      while (v < end && d->resolver_count < DNS_MAX_RESOLVERS) {
-        const char *comma = v;
-        char entry[128];
-        size_t len;
-        uint16_t port = 53;
-        while (comma < end && *comma != ',') {
-          comma++;
-        }
-        len = (size_t)(comma - v);
-        if (len == 0 || len >= sizeof(entry)) {
-          (void)snprintf(err, err_len, "dns: bad resolvers parameter");
-          return -1;
-        }
-        memcpy(entry, v, len);
-        entry[len] = '\0';
-        {
-          char *colon = strrchr(entry, ':');
-          char *bracket = strchr(entry, ']');
-          if (colon != NULL && (bracket == NULL || colon > bracket)) {
-            *colon = '\0';
-            port = (uint16_t)strtoul(colon + 1, NULL, 10);
-          }
-        }
-        {
-          size_t hl = strlen(entry);
-          if (entry[0] == '[' && hl > 1 && entry[hl - 1] == ']') {
-            memmove(entry, entry + 1, hl - 2);
-            entry[hl - 2] = '\0';
-          }
-        }
-        if (entry[0] == '\0' || strlen(entry) >= sizeof(d->resolver_host[0])) {
-          (void)snprintf(err, err_len, "dns: bad resolver address");
-          return -1;
-        }
-        (void)snprintf(d->resolver_host[d->resolver_count],
-                       sizeof(d->resolver_host[0]), "%s", entry);
-        d->resolver_port[d->resolver_count] = port;
-        d->resolver_count++;
-        v = comma < end ? comma + 1 : end;
+      n = sliver_dns_parse_resolvers(v, (size_t)(end - v), d->resolver_host, d->resolver_port,
+                                     DNS_MAX_RESOLVERS);
+      if (n < 0) {
+        (void)snprintf(err, err_len, "dns: bad resolvers parameter");
+        return -1;
       }
+      d->resolver_count = n;
     }
     if (timeout != NULL) {
       /* Accept both "timeout=2000" (ms) and the Go duration form "timeout=2s". */

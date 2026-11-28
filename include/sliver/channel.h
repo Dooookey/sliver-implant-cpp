@@ -18,6 +18,12 @@
 
 #include "sliver/proto.h"
 
+/* Parses the text "a[:port][,b[:port]]..." of the dns:// URL into host/port arrays.
+ * Returns the number of entries written (capped at `max`), or -1 on a malformed
+ * entry. Exposed so the parser can be unit tested without a socket. */
+int sliver_dns_parse_resolvers(const char *value, size_t value_len, char hosts[][128],
+                               uint16_t *ports, size_t max);
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -100,6 +106,12 @@ int sliver_channel_wg_dial(const char *c2_url, const char *host, uint16_t port,
 
 /* Closes and frees a channel returned by sliver_channel_dial. */
 void sliver_channel_free(sliver_channel_t *c);
+
+/* Parses the text "a[:port][,b[:port]]..." of the dns:// URL into host/port arrays.
+ * Returns the number of entries written (capped at `max`), or -1 on a malformed
+ * entry. Exposed so the parser can be unit tested without a socket. */
+int sliver_dns_parse_resolvers(const char *value, size_t value_len, char hosts[][128],
+                               uint16_t *ports, size_t max);
 
 #ifdef __cplusplus
 }

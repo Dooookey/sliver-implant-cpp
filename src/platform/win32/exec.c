@@ -108,7 +108,7 @@ static void drain_available(HANDLE h, sliver_buf_t *out) {
 
 /* CreateProcess does not search PATH reliably for a bare name: resolve it first
  * so `execute -o cmd /c ...` works like it does in the Go implant. */
-static void resolve_exe(const char *path, char *out, size_t cap) {
+void sliver_resolve_exe(const char *path, char *out, size_t cap) {
   char found[MAX_PATH];
   DWORD n;
 
@@ -148,7 +148,7 @@ static void append_quoted(char *dst, size_t cap, size_t *offset, const char *arg
 /* Builds a Windows environment block (K=V\0...\0\0) that inherits the parent
  * environment and applies the requested overrides, mirroring the Go implant's
  * `append(os.Environ(), req.Env...)`. Returns NULL when env_count == 0 (inherit). */
-static char *build_env_block(const sliver_exec_env_t *env, size_t env_count) {
+char *sliver_build_env_block(const sliver_exec_env_t *env, size_t env_count) {
   char *block;
   size_t cap;
   size_t used = 0;
@@ -310,8 +310,8 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
   }
   {
     char resolved[MAX_PATH * 2];
-    resolve_exe(path, resolved, sizeof(resolved));
-    env_block = build_env_block(env, env_count);
+    sliver_resolve_exe(path, resolved, sizeof(resolved));
+    env_block = sliver_build_env_block(env, env_count);
     BOOL created = CreateProcessA(resolved, cmdline, NULL, NULL, TRUE, create_flags, env_block,
                                   NULL, &si.StartupInfo, &pi);
     if (!created && (create_flags & EXTENDED_STARTUPINFO_PRESENT) != 0) {
@@ -458,7 +458,7 @@ int sliver_child_spawn(const char *path, const char *const *args, size_t argc,
   }
   {
     char resolved[MAX_PATH * 2];
-    resolve_exe(path, resolved, sizeof(resolved));
+    sliver_resolve_exe(path, resolved, sizeof(resolved));
     if (!CreateProcessA(resolved, cmdline, NULL, NULL, TRUE, CREATE_NEW_PROCESS_GROUP, NULL, NULL,
                         &si, &pi)) {
     g_last_error = GetLastError();

@@ -79,6 +79,13 @@ int sliver_hostname(char *buf, size_t cap);
  * the C2 URL does not name any. Windows reads the adapter DNS servers, POSIX parses
  * /etc/resolv.conf. Returns the number copied (0 when the host has none), -1 on error. */
 int sliver_dns_system_resolvers(char out[][64], size_t max);
+
+/* Resolves a command name to the string handed to CreateProcess: forward slashes
+ * become backslashes and a bare name is looked up on PATH. Exposed for unit tests
+ * (the exec path itself is end-to-end tested). */
+void sliver_resolve_exe(const char *path, char *out, size_t cap);
+
+
 int sliver_username(char *buf, size_t cap);
 unsigned sliver_current_pid(void);
 /* Terminates the implant process (KillSessionReq). Does not return. */

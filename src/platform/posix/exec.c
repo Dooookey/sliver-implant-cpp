@@ -244,3 +244,13 @@ void sliver_child_free(sliver_child_t *c) {
 }
 
 
+
+void sliver_resolve_exe(const char *path, char *out, size_t cap) {
+  if (out == NULL || cap == 0) {
+    return;
+  }
+  out[0] = '\0';
+  if (path != NULL) {
+    (void)snprintf(out, cap, "%s", path);
+  }
+}

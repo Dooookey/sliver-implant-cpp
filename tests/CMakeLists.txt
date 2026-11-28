@@ -49,6 +49,12 @@ if(IMPLANT_CRYPTO)
   sliver_apply_warnings(test_encoders)
   add_test(NAME encoders COMMAND test_encoders)
 
+  # (platform units)
+  # Platform layer pure helpers: path normalisation, environment block, resolver list.
+  add_executable(test_platform unit/test_platform.c)
+  target_link_libraries(test_platform PRIVATE sliver_core)
+  sliver_apply_warnings(test_platform)
+  add_test(NAME platform_units COMMAND test_platform)
   # The beacon result queue's backpressure contract lives in the artifact itself
   # (it needs the real queue, the real platform condition variable and the real
   # thread wrapper), so run the implant binary in selftest mode.

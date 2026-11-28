@@ -1,0 +1,175 @@
+/* tests/unit/test_platform.c - unit tests for the platform layer's pure helpers.
+ *
+ * Everything below is testable without networking or spawning a process:
+ *  - sliver_resolve_exe        : forward-slash normalisation + PATH lookup
+ *  - sliver_build_env_block    : Windows "K=V\0...\0" block with overrides
+ *  - sliver_dns_parse_resolvers: dns:// resolver list syntax
+ *
+ * These used to be reachable only through the integration harnesses, which is why
+ * the platform layer had no unit coverage at all.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "sliver/channel.h"
+#include "sliver/platform.h"
+#include "sliver/proc.h"
+
+static int failures = 0;
+
+static void expect_str(const char *what, const char *got, const char *want) {
+  if (want == NULL ? got != NULL : (got == NULL || strcmp(got, want) != 0)) {
+    printf("FAIL %s: got '%s', want '%s'\n", what, got != NULL ? got : "(null)",
+           want != NULL ? want : "(null)");
+    failures++;
+  } else {
+    printf("ok   %s = '%s'\n", what, got);
+  }
+}
+
+static void expect_int(const char *what, long got, long want) {
+  if (got != want) {
+    printf("FAIL %s: got %ld, want %ld\n", what, got, want);
+    failures++;
+  } else {
+    printf("ok   %s = %ld\n", what, got);
+  }
+}
+
+/* --- sliver_resolve_exe -------------------------------------------------- */
+static void test_resolve_exe(void) {
+  char out[512];
+
+  sliver_resolve_exe("C:/Windows/System32/PING.EXE", out, sizeof(out));
+  expect_str("resolve forward slashes", out, "C:\\Windows\\System32\\PING.EXE");
+
+  sliver_resolve_exe("C:\\Windows\\notepad.exe", out, sizeof(out));
+  expect_str("resolve keeps backslashes", out, "C:\\Windows\\notepad.exe");
+
+  sliver_resolve_exe("cmd", out, sizeof(out));
+  if (out[0] == '\0' || strchr(out, '\\') == NULL) {
+    printf("FAIL resolve bare name: '%s' is not an absolute path\n", out);
+    failures++;
+  } else {
+    printf("ok   resolve bare name = '%s'\n", out);
+  }
+
+  sliver_resolve_exe(NULL, out, sizeof(out));
+  expect_str("resolve NULL", out, "");
+}
+
+/* --- sliver_build_env_block (Windows only) ------------------------------- */
+#if defined(_WIN32)
+static void test_env_block(void) {
+  sliver_exec_env_t env[2];
+  char *block;
+
+  memset(env, 0, sizeof(env));
+
+  /* No overrides: inherit means "pass NULL to CreateProcess". */
+  block = sliver_build_env_block(env, 0);
+  if (block != NULL) {
+    printf("FAIL env block: env_count=0 must return NULL\n");
+    failures++;
+  } else {
+    printf("ok   env block: 0 overrides -> NULL (inherit)\n");
+  }
+
+  (void)snprintf(env[0].key, sizeof(env[0].key), "%s", "SLIVER_UNIT_A");
+  (void)snprintf(env[0].value, sizeof(env[0].value), "%s", "one");
+  (void)snprintf(env[1].key, sizeof(env[1].key), "%s", "SLIVER_UNIT_B");
+  (void)snprintf(env[1].value, sizeof(env[1].value), "%s", "two");
+  block = sliver_build_env_block(env, 2);
+  if (block == NULL) {
+    printf("FAIL env block: got NULL for two overrides\n");
+    failures++;
+  } else {
+    /* The block is a sequence of NUL terminated K=V strings, ending with an extra
+     * NUL; walk it and look for both overrides. */
+    int seen_a = 0;
+    int seen_b = 0;
+    int count = 0;
+    const char *p = block;
+    while (*p != '\0') {
+      if (strcmp(p, "SLIVER_UNIT_A=one") == 0) {
+        seen_a = 1;
+      }
+      if (strcmp(p, "SLIVER_UNIT_B=two") == 0) {
+        seen_b = 1;
+      }
+      p += strlen(p) + 1;
+      count++;
+    }
+    expect_int("env block: A present", seen_a, 1);
+    expect_int("env block: B present", seen_b, 1);
+    if (count < 2) {
+      printf("FAIL env block: only %d entries\n", count);
+      failures++;
+    }
+    free(block);
+  }
+}
+#endif
+
+/* --- sliver_dns_parse_resolvers ------------------------------------------ */
+static void test_dns_resolvers(void) {
+  char hosts[4][128];
+  uint16_t ports[4];
+  int n;
+
+  n = sliver_dns_parse_resolvers("1.2.3.4", 7, hosts, ports, 4);
+  expect_int("resolvers single", n, 1);
+  if (n == 1) {
+    expect_str("resolvers single host", hosts[0], "1.2.3.4");
+    expect_int("resolvers default port", ports[0], 53);
+  }
+
+  n = sliver_dns_parse_resolvers("1.2.3.4:5353", 12, hosts, ports, 4);
+  expect_int("resolvers explicit port", n, 1);
+  if (n == 1) {
+    expect_int("resolvers port value", ports[0], 5353);
+  }
+
+  n = sliver_dns_parse_resolvers("10.0.0.1:53,10.0.0.2:5353", 27, hosts, ports, 4);
+  expect_int("resolvers list", n, 2);
+  if (n == 2) {
+    expect_str("resolvers list host 0", hosts[0], "10.0.0.1");
+    expect_str("resolvers list host 1", hosts[1], "10.0.0.2");
+    expect_int("resolvers list port 1", ports[1], 5353);
+  }
+
+  /* More entries than slots: the parser stops at max instead of overflowing. */
+  n = sliver_dns_parse_resolvers("a,b,c,d,e", 9, hosts, ports, 4);
+  expect_int("resolvers capped at max", n, 4);
+
+  /* IPv6 literals keep the brackets off the host and the port after the bracket. */
+  n = sliver_dns_parse_resolvers("[2001:db8::1]:53", 16, hosts, ports, 4);
+  expect_int("resolvers ipv6", n, 1);
+  if (n == 1) {
+    expect_str("resolvers ipv6 host", hosts[0], "2001:db8::1");
+    expect_int("resolvers ipv6 port", ports[0], 53);
+  }
+
+  /* Malformed: an empty entry must be rejected, not silently skipped. */
+  n = sliver_dns_parse_resolvers("a,,b", 4, hosts, ports, 4);
+  expect_int("resolvers empty entry rejected", n, -1);
+
+  n = sliver_dns_parse_resolvers("", 0, hosts, ports, 4);
+  expect_int("resolvers empty text", n, 0);
+}
+
+int main(void) {
+  printf("== platform units ==\n");
+  test_resolve_exe();
+#if defined(_WIN32)
+  test_env_block();
+#endif
+  test_dns_resolvers();
+  if (failures != 0) {
+    printf("\n%d failure(s)\n", failures);
+    return 1;
+  }
+  printf("\nall platform unit checks passed\n");
+  return 0;
+}
