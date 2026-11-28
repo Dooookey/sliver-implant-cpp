@@ -152,6 +152,7 @@ try {
   $rc = 0
   $ErrorActionPreference = "Stop"
 
+
   if ($HeartbeatSeconds -gt 0) {
     # F3 plumbing check: the injected value must reach the ping loop. The ping
     # itself is observed by the http stub harness, which keeps the session alive
@@ -195,6 +196,16 @@ if ($Beacon) {
   # Beacon regression net: registration must reach the peer, and a task handed to
   # the implant must come back as a result on a later check-in.
   $log = Get-Content $serverLog -Raw -ErrorAction SilentlyContinue
+
+  if (-not $Beacon) {
+    # P2: KillSessionReq makes the implant exit; the peer reports the dropped link.
+    if ($log -notmatch "KILL ok: the implant exited") {
+      Write-Host "    MISSING: KILL ok (the implant ignored KillSessionReq)"
+      $rc = 1
+    } else {
+      Write-Host "    kill-session verified: the implant exited on KillSessionReq"
+    }
+  }
   $prefix = if ($Http -or $Https) { "HTTP " } else { "" }
   if ($log -notmatch "${prefix}BEACON REGISTER ok") {
     $rc = 1

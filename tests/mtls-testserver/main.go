@@ -1,4 +1,4 @@
-﻿// Command mtls-testserver is an end-to-end peer for the C implant's session
+// Command mtls-testserver is an end-to-end peer for the C implant's session
 // loop: TLS 1.3 mTLS + MUX/1 + yamux + signed Envelope frames.
 //
 // It does what a Sliver server does at the protocol level, minus the RPC:
@@ -871,7 +871,28 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		}
 	}
 
+	/* KillSessionReq: the implant answers nothing and exits within a second (the
+	 * Go reference sleeps 1 s then os.Exit(0)). Once it is gone the yamux session
+	 * dies, which CloseChan reports - that is the assertion. Only from the second
+	 * connection on, so the first full RPC round (including the 400+ frame shell)
+	 * has already been exercised. */
+	if atomic.AddInt32(&sessionRounds, 1) >= 2 {
+		killEnv := makeEnvelope(600, 4, appendUvarint(appendUvarint(nil, 1<<3), 1))
+		if ks, kerr := sess.OpenStream(); kerr == nil {
+			_ = writeFrame(ks, rawSignature(serverPriv, serverPub, killEnv), killEnv)
+			_ = ks.Close()
+		}
+		select {
+		case <-sess.CloseChan():
+			fmt.Printf("KILL ok: the implant exited after KillSessionReq\n")
+		case <-time.After(15 * time.Second):
+			fmt.Printf("KILL failed: the implant is still connected 15s after KillSessionReq\n")
+		}
+	}
 }
+
+// sessionRounds counts completed session scripts (see the kill check in handle).
+var sessionRounds int32
 
 // parseLs decodes Ls{Path=1, Exists=2, Files=3 repeat FileInfo{Name=1,...}}.
 func parseLs(body []byte) (string, []string) {

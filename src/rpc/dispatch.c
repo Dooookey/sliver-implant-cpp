@@ -1015,6 +1015,18 @@ static int handle_service_remove(const sliver_envelope_t *req, sliver_buf_t *out
   return sliver_empty_response_encode(out, NULL);
 }
 
+/* --- memfiles: explicit refusal ----------------------------------------- */
+/* memfiles are a Linux memfd feature in the reference implant (memfd_create +
+ * /proc/<pid>/fd); the Windows reference has no handler at all. Rather than
+ * inventing Windows semantics, every memfiles request is answered with a clear
+ * error so the operator sees a real message instead of "unknown message type". */
+static int handle_memfiles_unsupported(const sliver_envelope_t *req, sliver_buf_t *out) {
+  (void)req;
+  return sliver_empty_response_encode(out,
+                                      "memfiles are not supported on this build "
+                                      "(the reference implements them with memfd on Linux)");
+}
+
 /* --- P2: kill-session --------------------------------------------------- */
 /* The reference implant does not answer this message; it waits a second (so the
  * server's Kill RPC returns cleanly and any in-flight frame drains) and exits. */
@@ -1379,6 +1391,9 @@ static const rpc_entry_t g_handlers[] = {
     {SLIVER_MSG_STOP_SERVICE_REQ, SLIVER_MSG_STOP_SERVICE, handle_service_stop},
     {SLIVER_MSG_REMOVE_SERVICE_REQ, SLIVER_MSG_REMOVE_SERVICE, handle_service_remove},
     {SLIVER_MSG_KILL_SESSION_REQ, 0, handle_kill_session},
+    {SLIVER_MSG_MEMFILES_LIST_REQ, SLIVER_MSG_LS, handle_memfiles_unsupported},
+    {SLIVER_MSG_MEMFILES_ADD_REQ, SLIVER_MSG_MEMFILES_ADD, handle_memfiles_unsupported},
+    {SLIVER_MSG_MEMFILES_RM_REQ, SLIVER_MSG_MEMFILES_RM, handle_memfiles_unsupported},
     {SLIVER_MSG_PROCESS_DUMP_REQ, SLIVER_MSG_PROCESS_DUMP, handle_procdump},
     {SLIVER_MSG_RECONFIGURE_REQ, SLIVER_MSG_RECONFIGURE, handle_reconfigure},
     {SLIVER_MSG_START_SERVICE_BY_NAME_REQ, SLIVER_MSG_START_SERVICE_BY_NAME_REQ,
