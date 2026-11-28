@@ -389,6 +389,14 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 #define SLIVER_MSG_REGISTRY_LIST_VALUES_REQ 89u
 #define SLIVER_MSG_REGISTRY_DELETE_KEY_REQ 97u
 #define SLIVER_MSG_GREP_REQ 129u
+#define SLIVER_MSG_STOP_SERVICE_REQ 62u
+#define SLIVER_MSG_STOP_SERVICE 62u
+#define SLIVER_MSG_REMOVE_SERVICE_REQ 63u
+#define SLIVER_MSG_REMOVE_SERVICE 63u
+#define SLIVER_MSG_SET_ENV_REQ 68u
+#define SLIVER_MSG_SET_ENV 69u
+#define SLIVER_MSG_UNSET_ENV_REQ 85u
+#define SLIVER_MSG_UNSET_ENV 85u
 #define SLIVER_MSG_SERVICES_REQ 130u
 #define SLIVER_MSG_SERVICE_DETAIL_REQ 131u
 #define SLIVER_MSG_START_SERVICE_BY_NAME_REQ 132u
@@ -416,3 +424,13 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 
 
 
+
+/* --- SetEnv / UnsetEnv (P2) --------------------------------------------- */
+/* SetEnvReq{Variable=1(EnvVar{Key=1,Value=2}), Request=9}. */
+int sliver_setenv_req_decode(const void *data, size_t len, char *key, size_t key_cap,
+                             char *value, size_t value_cap);
+/* UnsetEnvReq{Name=1, Request=9}. */
+int sliver_unsetenv_req_decode(const void *data, size_t len, char *name, size_t cap);
+/* StopServiceReq / RemoveServiceReq{ServiceInfo=1(ServiceInfoReq{ServiceName=1,Hostname=2})}. */
+int sliver_service_info_req_decode(const void *data, size_t len, char *name, size_t name_cap,
+                                   char *hostname, size_t host_cap);

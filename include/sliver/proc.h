@@ -36,6 +36,9 @@ void sliver_proc_free(sliver_proc_t *procs);
 int sliver_proc_terminate(int32_t pid, int force);
 
 int sliver_env_list(sliver_env_t **out, size_t *count);
+/* P2: mutate this process environment (SetEnvReq / UnsetEnvReq). 0 on success. */
+int sliver_env_set(const char *key, const char *value);
+int sliver_env_unset(const char *key);
 void sliver_env_free(sliver_env_t *vars);
 
 /* Converts valid UTF-8 into the system ANSI code page (936 on Chinese Windows)

@@ -168,3 +168,57 @@ int sliver_service_start(const char *name) {
 
 int sliver_revert_to_self(void) { return RevertToSelf() ? 0 : -1; }
 
+
+/* --- P2: stop / remove a service ---------------------------------------- */
+static SC_HANDLE svc_open_manager(void) {
+  return OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
+}
+
+int sliver_service_stop(const char *name) {
+  SC_HANDLE scm;
+  SC_HANDLE svc;
+  SERVICE_STATUS status;
+  int rc = -1;
+  if (name == NULL || name[0] == '\0') {
+    return -1;
+  }
+  scm = svc_open_manager();
+  if (scm == NULL) {
+    return -1;
+  }
+  svc = OpenServiceA(scm, name, SERVICE_STOP | SERVICE_QUERY_STATUS);
+  if (svc != NULL) {
+    if (ControlService(svc, SERVICE_CONTROL_STOP, &status)) {
+      rc = 0;
+    } else if (GetLastError() == ERROR_SERVICE_NOT_ACTIVE) {
+      rc = 0; /* already stopped: the operator asked for this state */
+    }
+    (void)CloseServiceHandle(svc);
+  }
+  (void)CloseServiceHandle(scm);
+  return rc;
+}
+
+int sliver_service_remove(const char *name) {
+  SC_HANDLE scm;
+  SC_HANDLE svc;
+  int rc = -1;
+  if (name == NULL || name[0] == '\0') {
+    return -1;
+  }
+  scm = svc_open_manager();
+  if (scm == NULL) {
+    return -1;
+  }
+  svc = OpenServiceA(scm, name, DELETE | SERVICE_STOP | SERVICE_QUERY_STATUS);
+  if (svc != NULL) {
+    SERVICE_STATUS status;
+    (void)ControlService(svc, SERVICE_CONTROL_STOP, &status);
+    if (DeleteService(svc)) {
+      rc = 0;
+    }
+    (void)CloseServiceHandle(svc);
+  }
+  (void)CloseServiceHandle(scm);
+  return rc;
+}

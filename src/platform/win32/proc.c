@@ -239,3 +239,18 @@ int sliver_proc_children(sliver_child_proc_t *out, int max) {
   (void)CloseHandle(snap);
   return count;
 }
+
+/* --- P2: environment mutation ------------------------------------------- */
+int sliver_env_set(const char *key, const char *value) {
+  if (key == NULL || value == NULL || key[0] == '\0') {
+    return -1;
+  }
+  return SetEnvironmentVariableA(key, value) ? 0 : -1;
+}
+
+int sliver_env_unset(const char *key) {
+  if (key == NULL || key[0] == '\0') {
+    return -1;
+  }
+  return SetEnvironmentVariableA(key, NULL) ? 0 : -1;
+}

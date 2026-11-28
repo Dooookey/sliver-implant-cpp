@@ -941,6 +941,79 @@ static int handle_services(const sliver_envelope_t *req, sliver_buf_t *out) {
   return sliver_services_encode(out, svcs, n, NULL);
 }
 
+/* --- P2: setenv / unsetenv / services stop|remove ----------------------- */
+static int handle_setenv(const sliver_envelope_t *req, sliver_buf_t *out) {
+  char key[512];
+  char value[4096];
+  if (sliver_setenv_req_decode(req->data, req->data_len, key, sizeof(key), value,
+                               sizeof(value)) != 0) {
+    return sliver_empty_response_encode(out, "setenv: missing variable");
+  }
+  if (sliver_env_set(key, value) != 0) {
+    return sliver_empty_response_encode(out, "setenv: cannot set the variable");
+  }
+  LOG_DEBUG("setenv: %s set (%u bytes)", key, (unsigned)strlen(value));
+  return sliver_empty_response_encode(out, NULL);
+}
+
+static int handle_unsetenv(const sliver_envelope_t *req, sliver_buf_t *out) {
+  char name[512];
+  if (sliver_unsetenv_req_decode(req->data, req->data_len, name, sizeof(name)) != 0) {
+    return sliver_empty_response_encode(out, "unsetenv: missing variable name");
+  }
+  if (sliver_env_unset(name) != 0) {
+    return sliver_empty_response_encode(out, "unsetenv: cannot unset the variable");
+  }
+  LOG_DEBUG("unsetenv: %s", name);
+  return sliver_empty_response_encode(out, NULL);
+}
+
+static int name_eq_nocase(const char *a, const char *b) {
+  while (*a != '\0' && *b != '\0') {
+    char ca = *a;
+    char cb = *b;
+    if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+    if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+    if (ca != cb) return 0;
+    a++;
+    b++;
+  }
+  return *a == '\0' && *b == '\0';
+}
+
+
+static int handle_service_stop(const sliver_envelope_t *req, sliver_buf_t *out) {
+  char name[256];
+  char hostname[256];
+  if (sliver_service_info_req_decode(req->data, req->data_len, name, sizeof(name), hostname,
+                                     sizeof(hostname)) != 0) {
+    return sliver_empty_response_encode(out, "service-stop: missing service name");
+  }
+  /* The SCM handle is opened for the local machine: a remote hostname is accepted
+   * but answered locally (remote SCM is not implemented). */
+  LOG_DEBUG("service-stop: %s (hostname %s)", name, hostname);
+  if (sliver_service_stop(name) != 0) {
+    return sliver_empty_response_encode(out, "service-stop: cannot stop the service");
+  }
+  LOG_DEBUG("service-stop: %s", name);
+  return sliver_empty_response_encode(out, NULL);
+}
+
+static int handle_service_remove(const sliver_envelope_t *req, sliver_buf_t *out) {
+  char name[256];
+  char hostname[256];
+  if (sliver_service_info_req_decode(req->data, req->data_len, name, sizeof(name), hostname,
+                                     sizeof(hostname)) != 0) {
+    return sliver_empty_response_encode(out, "service-remove: missing service name");
+  }
+  LOG_DEBUG("service-remove: %s (hostname %s)", name, hostname);
+  if (sliver_service_remove(name) != 0) {
+    return sliver_empty_response_encode(out, "service-remove: cannot remove the service");
+  }
+  LOG_DEBUG("service-remove: %s", name);
+  return sliver_empty_response_encode(out, NULL);
+}
+
 static int handle_service_detail(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_service_t svc;
   char name[256];
@@ -1227,6 +1300,10 @@ static const rpc_entry_t g_handlers[] = {
      handle_reg_read_hive},
     {SLIVER_MSG_SERVICES_REQ, SLIVER_MSG_SERVICES_REQ, handle_services},
     {SLIVER_MSG_SERVICE_DETAIL_REQ, SLIVER_MSG_SERVICE_DETAIL_REQ, handle_service_detail},
+    {SLIVER_MSG_SET_ENV_REQ, SLIVER_MSG_SET_ENV, handle_setenv},
+    {SLIVER_MSG_UNSET_ENV_REQ, SLIVER_MSG_UNSET_ENV, handle_unsetenv},
+    {SLIVER_MSG_STOP_SERVICE_REQ, SLIVER_MSG_STOP_SERVICE, handle_service_stop},
+    {SLIVER_MSG_REMOVE_SERVICE_REQ, SLIVER_MSG_REMOVE_SERVICE, handle_service_remove},
     {SLIVER_MSG_START_SERVICE_BY_NAME_REQ, SLIVER_MSG_START_SERVICE_BY_NAME_REQ,
      handle_service_start},
     {SLIVER_MSG_REV_TO_SELF_REQ, SLIVER_MSG_REV_TO_SELF, handle_rev2self},

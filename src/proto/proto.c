@@ -1,4 +1,4 @@
-/* src/proto/proto.c - minimal protobuf writer/reader and Sliver messages. */
+﻿/* src/proto/proto.c - minimal protobuf writer/reader and Sliver messages. */
 #include "sliver/proto.h"
 
 #include <stdlib.h>
@@ -1500,4 +1500,115 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
   }
   *task_count = count;
   return rc == 1 ? 0 : -1;
+}
+
+/* --- SetEnv / UnsetEnv / ServiceInfoReq (P2) ---------------------------- */
+/* Nested message helper: copies one length-delimited submessage into a reader. */
+static int dns_unused_placeholder(void);
+
+static int reader_submessage(sliver_reader_t *r, sliver_reader_t *inner) {
+  const uint8_t *sub = NULL;
+  size_t sub_len = 0;
+  if (sliver_reader_bytes(r, &sub, &sub_len) != 0) {
+    return -1;
+  }
+  sliver_reader_init(inner, sub, sub_len);
+  return 0;
+}
+
+int sliver_setenv_req_decode(const void *data, size_t len, char *key, size_t key_cap,
+                             char *value, size_t value_cap) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  if (data == NULL || key == NULL || value == NULL || key_cap == 0 || value_cap == 0) {
+    return -1;
+  }
+  key[0] = '\0';
+  value[0] = '\0';
+  sliver_reader_init(&r, data, len);
+  while (sliver_reader_next(&r, &field, &wire) == 0) {
+    if (field == 1 && wire == 2) {
+      sliver_reader_t inner;
+      uint32_t f2, w2;
+      if (reader_submessage(&r, &inner) != 0) {
+        return -1;
+      }
+      while (sliver_reader_next(&inner, &f2, &w2) == 0) {
+        if (f2 == 1 && w2 == 2) {
+          if (sliver_reader_string(&inner, key, key_cap) != 0) {
+            return -1;
+          }
+        } else if (f2 == 2 && w2 == 2) {
+          if (sliver_reader_string(&inner, value, value_cap) != 0) {
+            return -1;
+          }
+        } else if (sliver_reader_skip(&inner, w2) != 0) {
+          return -1;
+        }
+      }
+      return key[0] != '\0' ? 0 : -1;
+    }
+    if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+int sliver_unsetenv_req_decode(const void *data, size_t len, char *name, size_t cap) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  if (data == NULL || name == NULL || cap == 0) {
+    return -1;
+  }
+  name[0] = '\0';
+  sliver_reader_init(&r, data, len);
+  while (sliver_reader_next(&r, &field, &wire) == 0) {
+    if (field == 1 && wire == 2) {
+      return sliver_reader_string(&r, name, cap) == 0 && name[0] != '\0' ? 0 : -1;
+    }
+    if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+int sliver_service_info_req_decode(const void *data, size_t len, char *name, size_t name_cap,
+                                   char *hostname, size_t host_cap) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  if (data == NULL || name == NULL || hostname == NULL || name_cap == 0 || host_cap == 0) {
+    return -1;
+  }
+  name[0] = '\0';
+  hostname[0] = '\0';
+  sliver_reader_init(&r, data, len);
+  while (sliver_reader_next(&r, &field, &wire) == 0) {
+    if (field == 1 && wire == 2) {
+      sliver_reader_t inner;
+      uint32_t f2, w2;
+      if (reader_submessage(&r, &inner) != 0) {
+        return -1;
+      }
+      while (sliver_reader_next(&inner, &f2, &w2) == 0) {
+        if (f2 == 1 && w2 == 2) {
+          if (sliver_reader_string(&inner, name, name_cap) != 0) {
+            return -1;
+          }
+        } else if (f2 == 2 && w2 == 2) {
+          if (sliver_reader_string(&inner, hostname, host_cap) != 0) {
+            return -1;
+          }
+        } else if (sliver_reader_skip(&inner, w2) != 0) {
+          return -1;
+        }
+      }
+      return name[0] != '\0' ? 0 : -1;
+    }
+    if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return -1;
 }

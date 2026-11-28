@@ -229,3 +229,18 @@ int sliver_utf8_from_acp(const char *in, char *out, size_t out_cap) {
   out[len] = '\0';
   return 0;
 }
+
+/* P2: environment mutation mirrors setenv/unsetenv. */
+int sliver_env_set(const char *key, const char *value) {
+  if (key == NULL || value == NULL || key[0] == '\0') {
+    return -1;
+  }
+  return setenv(key, value, 1) == 0 ? 0 : -1;
+}
+
+int sliver_env_unset(const char *key) {
+  if (key == NULL || key[0] == '\0') {
+    return -1;
+  }
+  return unsetenv(key) == 0 ? 0 : -1;
+}

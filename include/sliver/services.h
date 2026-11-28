@@ -23,6 +23,9 @@ typedef struct {
 int sliver_services_list(sliver_service_t *out, int max);
 int sliver_service_detail(const char *name, sliver_service_t *out);
 int sliver_service_start(const char *name);
+/* P2: StopServiceReq / RemoveServiceReq. 0 on success. */
+int sliver_service_stop(const char *name);
+int sliver_service_remove(const char *name);
 int sliver_revert_to_self(void);
 
 int sliver_service_name_decode(const void *data, size_t len, char *name, size_t cap);
