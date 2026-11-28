@@ -13,6 +13,8 @@
 #include <sys/statvfs.h>
 #include <utime.h>
 #include <unistd.h>
+#include <pwd.h>
+#include <grp.h>
 
 int sliver_fs_error_message(char *buf, size_t cap) {
   if (buf == NULL || cap == 0) {
@@ -289,3 +291,45 @@ int sliver_fs_mounts(sliver_mount_t *out, int max) {
 }
 
 
+
+/* POSIX: numeric uid/gid, resolved through the passwd/group databases. */
+unsigned long sliver_chown_last_error = 0;
+int sliver_chown(const char *path, const char *uid, const char *gid) {
+  uid_t u = (uid_t)-1;
+  gid_t g = (gid_t)-1;
+  if (path == NULL || path[0] == '\0') {
+    return -1;
+  }
+  if (uid != NULL && uid[0] != '\0') {
+    struct passwd *pw = getpwnam(uid);
+    if (pw != NULL) {
+      u = pw->pw_uid;
+    } else {
+      char *end = NULL;
+      unsigned long v = strtoul(uid, &end, 10);
+      if (end == uid) {
+        return -1;
+      }
+      u = (uid_t)v;
+    }
+  }
+  if (gid != NULL && gid[0] != '\0') {
+    struct group *gr = getgrnam(gid);
+    if (gr != NULL) {
+      g = gr->gr_gid;
+    } else {
+      char *end = NULL;
+      unsigned long v = strtoul(gid, &end, 10);
+      if (end == gid) {
+        return -1;
+      }
+      g = (gid_t)v;
+    }
+  }
+  if (chown(path, u, g) == 0) {
+    sliver_chown_last_error = 0;
+    return 0;
+  }
+  sliver_chown_last_error = (unsigned long)errno;
+  return -1;
+}

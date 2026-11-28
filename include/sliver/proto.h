@@ -402,6 +402,10 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 #define SLIVER_MSG_RECONFIGURE_REQ 83u
 #define SLIVER_MSG_RECONFIGURE 84u
 #define SLIVER_MSG_KILL_SESSION_REQ 4u
+#define SLIVER_MSG_EXECUTE_WINDOWS_REQ 70u
+#define SLIVER_MSG_EXECUTE_WINDOWS 70u
+#define SLIVER_MSG_CHOWN_REQ 111u
+#define SLIVER_MSG_CHOWN 112u
 #define SLIVER_MSG_MEMFILES_LIST_REQ 115u
 #define SLIVER_MSG_MEMFILES_ADD_REQ 116u
 #define SLIVER_MSG_MEMFILES_ADD 117u
@@ -441,6 +445,19 @@ int sliver_setenv_req_decode(const void *data, size_t len, char *key, size_t key
                              char *value, size_t value_cap);
 /* UnsetEnvReq{Name=1, Request=9}. */
 int sliver_unsetenv_req_decode(const void *data, size_t len, char *name, size_t cap);
+/* ExecuteWindowsReq{Path=1, Args=2(repeated), Output=3, PPid=10}: the `execute -o`
+ * path (parent-process spoofing). */
+#define SLIVER_EXECW_MAX_ARGS 32
+#define SLIVER_EXECW_ARG_MAX 512
+int sliver_execute_windows_req_decode(const void *data, size_t len, char *path, size_t path_cap,
+                                      char (*args)[SLIVER_EXECW_ARG_MAX], size_t max_args,
+                                      size_t *argc_out, int *capture_out, uint32_t *ppid_out);
+/* ChownReq{Path=1, Uid=2, Gid=3, Recursive=4}. */
+int sliver_chown_req_decode(const void *data, size_t len, char *path, size_t path_cap, char *uid,
+                            size_t uid_cap, char *gid, size_t gid_cap, int *recursive_out);
+/* Chown{Path=1, Response=9}. */
+int sliver_chown_encode(sliver_buf_t *out, const char *path, const char *err);
+
 /* ProcessDumpReq{Pid=1, Timeout=2}. */
 int sliver_procdump_req_decode(const void *data, size_t len, int32_t *pid, int32_t *timeout);
 /* ProcessDump{Data=1, Response=9}. */

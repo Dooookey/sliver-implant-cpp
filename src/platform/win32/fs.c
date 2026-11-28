@@ -1,5 +1,6 @@
 /* src/platform/win32/fs.c - Windows filesystem helpers (Win32 only). */
 #include "sliver/fs.h"
+#include "sliver/log.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -8,6 +9,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <aclapi.h> /* SetNamedSecurityInfo */
 
 int sliver_fs_error_message(char *buf, size_t cap) {
   DWORD code = (DWORD)sliver_fs_last_error();
@@ -326,3 +328,66 @@ int sliver_fs_mounts(sliver_mount_t *out, int max) {
 
 
 
+
+/* --- P2: chown ----------------------------------------------------------- */
+/* Windows has no uid/gid: the request carries account names ("Administrators",
+ * "Users", "DOMAIN\user"). They are resolved to SIDs and applied with
+ * SetNamedSecurityInfo, which needs SeRestorePrivilege to take ownership of a
+ * file owned by somebody else - a non-elevated implant gets a clear error. */
+static PSID resolve_account_sid(const char *name, char *domain, size_t domain_cap,
+                                unsigned char *sid_buf, size_t sid_cap) {
+  SID_NAME_USE use;
+  DWORD sid_size = (DWORD)sid_cap;
+  DWORD dom_size = (DWORD)domain_cap;
+  if (!LookupAccountNameA(NULL, name, (PSID)sid_buf, &sid_size, domain, &dom_size, &use)) {
+    return NULL;
+  }
+  return (PSID)sid_buf;
+}
+
+unsigned long sliver_chown_last_error = 0;
+int sliver_chown(const char *path, const char *uid, const char *gid) {
+  unsigned char sid_buf[256];
+  char domain[256];
+  PSID owner = NULL;
+  PSID group = NULL;
+  SECURITY_INFORMATION info = 0;
+  DWORD rc;
+
+  if (path == NULL || path[0] == '\0') {
+    return -1;
+  }
+  if (uid != NULL && uid[0] != '\0') {
+    owner = resolve_account_sid(uid, domain, sizeof(domain), sid_buf, sizeof(sid_buf));
+    if (owner == NULL) {
+      sliver_chown_last_error = GetLastError(); /* 1332 = no mapping between names and SIDs */
+      LOG_WARN("chown: cannot resolve account %s (%lu)", uid, sliver_chown_last_error);
+      return -1;
+    }
+    info |= OWNER_SECURITY_INFORMATION;
+  }
+  if (gid != NULL && gid[0] != '\0') {
+    /* A second SID buffer: owner may already point into sid_buf. */
+    static unsigned char group_sid[256];
+    group = resolve_account_sid(gid, domain, sizeof(domain), group_sid, sizeof(group_sid));
+    if (group == NULL) {
+      sliver_chown_last_error = GetLastError();
+      LOG_WARN("chown: cannot resolve group %s (%lu)", gid, sliver_chown_last_error);
+      return -1;
+    }
+    info |= GROUP_SECURITY_INFORMATION;
+  }
+  if (info == 0) {
+    return -1;
+  }
+  rc = SetNamedSecurityInfoA((LPSTR)path, SE_FILE_OBJECT, info, owner, group, NULL, NULL);
+  if (rc != ERROR_SUCCESS) {
+    LOG_WARN("chown: SetNamedSecurityInfo(%s) failed (%lu)", path, (unsigned long)rc);
+    /* Surface the Win32 code: 5 = access denied (needs SeRestorePrivilege to take
+     * ownership), 87 = bad parameter, 2 = path not found. */
+    sliver_chown_last_error = rc;
+    return -1;
+  }
+  sliver_chown_last_error = 0;
+  return 0;
+}

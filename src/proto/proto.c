@@ -1696,3 +1696,111 @@ int sliver_reconfigure_req_decode(const void *data, size_t len, int64_t *reconne
   }
   return 0;
 }
+
+/* --- ExecuteWindows / Chown (P2) ---------------------------------------- */
+int sliver_execute_windows_req_decode(const void *data, size_t len, char *path, size_t path_cap,
+                                      char (*args)[SLIVER_EXECW_ARG_MAX], size_t max_args,
+                                      size_t *argc_out, int *capture_out, uint32_t *ppid_out) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  if (data == NULL || path == NULL || args == NULL || argc_out == NULL || capture_out == NULL ||
+      ppid_out == NULL) {
+    return -1;
+  }
+  path[0] = '\0';
+  *argc_out = 0;
+  *capture_out = 0;
+  *ppid_out = 0;
+  sliver_reader_init(&r, data, len);
+  while (sliver_reader_next(&r, &field, &wire) == 0) {
+    if (field == 1 && wire == 2) {
+      if (sliver_reader_string(&r, path, path_cap) != 0) {
+        return -1;
+      }
+      continue;
+    }
+    if (field == 2 && wire == 2) {
+      if (*argc_out < max_args) {
+        if (sliver_reader_string(&r, args[*argc_out], SLIVER_EXECW_ARG_MAX) != 0) {
+          return -1;
+        }
+        (*argc_out)++;
+      } else if (sliver_reader_skip(&r, wire) != 0) {
+        return -1;
+      }
+      continue;
+    }
+    if (wire == 0) {
+      uint64_t v = 0;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      if (field == 3) {
+        *capture_out = v != 0;
+      } else if (field == 10) {
+        *ppid_out = (uint32_t)v;
+      }
+      continue;
+    }
+    if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return path[0] != '\0' ? 0 : -1;
+}
+
+int sliver_chown_req_decode(const void *data, size_t len, char *path, size_t path_cap, char *uid,
+                            size_t uid_cap, char *gid, size_t gid_cap, int *recursive_out) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  if (data == NULL || path == NULL || uid == NULL || gid == NULL || recursive_out == NULL) {
+    return -1;
+  }
+  path[0] = '\0';
+  uid[0] = '\0';
+  gid[0] = '\0';
+  *recursive_out = 0;
+  sliver_reader_init(&r, data, len);
+  while (sliver_reader_next(&r, &field, &wire) == 0) {
+    if (wire == 2) {
+      int rc;
+      if (field == 1) {
+        rc = sliver_reader_string(&r, path, path_cap);
+      } else if (field == 2) {
+        rc = sliver_reader_string(&r, uid, uid_cap);
+      } else if (field == 3) {
+        rc = sliver_reader_string(&r, gid, gid_cap);
+      } else {
+        rc = sliver_reader_skip(&r, wire);
+      }
+      if (rc != 0) {
+        return -1;
+      }
+      continue;
+    }
+    if (wire == 0) {
+      uint64_t v = 0;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      if (field == 4) {
+        *recursive_out = v != 0;
+      }
+      continue;
+    }
+    if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return path[0] != '\0' ? 0 : -1;
+}
+
+int sliver_chown_encode(sliver_buf_t *out, const char *path, const char *err) {
+  if (out == NULL) {
+    return -1;
+  }
+  if (path != NULL && path[0] != '\0' && sliver_buf_put_string(out, 1, path) != 0) {
+    return -1;
+  }
+  return encode_response(out, err);
+}

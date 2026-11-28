@@ -2,6 +2,11 @@
 #ifndef SLIVER_FS_H
 #define SLIVER_FS_H
 
+/* P2: change file ownership (ChownReq). uid/gid are account names on Windows,
+ * numeric ids on POSIX. 0 on success. */
+int sliver_chown(const char *path, const char *uid, const char *gid);
+extern unsigned long sliver_chown_last_error; /* Win32 code / errno of the last failure */
+
 #include <stddef.h>
 #include <stdint.h>
 
