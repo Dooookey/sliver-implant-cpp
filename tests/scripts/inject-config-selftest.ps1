@@ -23,6 +23,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# The -Http/-Https modes used to inject placeholder age keys ("age1server"), so the
+# implant could never complete the age exchange and the run "passed" only because
+# the http(s) assertions were weaker than the mtls ones. Real http(s) coverage lives
+# in http-stub-selftest.ps1 (real fixtures) and live-listener-smoke.ps1 -Listener
+# http|https (real server + generate-cpp). Refuse the switch instead of lying.
+if ($Http -or $Https) {
+  throw "inject-config-selftest does not cover http(s): it injects placeholder age keys. " +
+        "Use http-stub-selftest.ps1 (real fixtures) or live-listener-smoke.ps1 -Listener http|https."
+}
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $fixtures = Join-Path $root "build\inject-fixtures"
 $work = Join-Path $root "build\injected"
@@ -151,6 +161,16 @@ try {
   Remove-Job -Job $job -Force
   $rc = 0
   $ErrorActionPreference = "Stop"
+
+# The -Http/-Https modes used to inject placeholder age keys ("age1server"), so the
+# implant could never complete the age exchange and the run "passed" only because
+# the http(s) assertions were weaker than the mtls ones. Real http(s) coverage lives
+# in http-stub-selftest.ps1 (real fixtures) and live-listener-smoke.ps1 -Listener
+# http|https (real server + generate-cpp). Refuse the switch instead of lying.
+if ($Http -or $Https) {
+  throw "inject-config-selftest does not cover http(s): it injects placeholder age keys. " +
+        "Use http-stub-selftest.ps1 (real fixtures) or live-listener-smoke.ps1 -Listener http|https."
+}
 
 
   if ($HeartbeatSeconds -gt 0) {

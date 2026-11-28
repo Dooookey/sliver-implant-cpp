@@ -1,4 +1,4 @@
-﻿# live-listener-smoke.ps1 - end-to-end smoke against a REAL sliver-server listener.
+# live-listener-smoke.ps1 - end-to-end smoke against a REAL sliver-server listener.
 #
 # Offline stubs (http-stub-selftest / inject-config-selftest) prove the protocol
 # byte for byte, but they cannot prove that the artifact built by the server's own
@@ -32,7 +32,7 @@
 #     matching happens.
 param(
   [string]$Server = "",
-  [ValidateSet("mtls", "http", "dns")][string]$Listener = "mtls",
+  [ValidateSet("mtls", "http", "https", "dns")][string]$Listener = "mtls",
   [ValidateSet("session", "beacon")][string]$Mode = "session",
   [int]$Port = 0,
   [int]$TimeoutSec = 300,
@@ -56,7 +56,9 @@ if ($All) {
   $results = @()
   foreach ($pair in @(
       @{ l = "mtls"; m = "session" }, @{ l = "http"; m = "session" },
+      @{ l = "https"; m = "session" },
       @{ l = "mtls"; m = "beacon" }, @{ l = "http"; m = "beacon" },
+      @{ l = "https"; m = "beacon" },
       @{ l = "dns"; m = "session" }, @{ l = "dns"; m = "beacon" })) {
     Write-Host ""
     Write-Host "########### live smoke: $($pair.l) x $($pair.m) ###########"
@@ -250,6 +252,8 @@ try {
     # A DNS listener is authoritative for the parent domain; pointing the implant's
     # resolver at 127.0.0.1:$Port makes the loop local with no recursion needed.
     Send-Console "dns --domains smoke.test --lhost 127.0.0.1 --lport $Port"
+  } elseif ($Listener -eq "https") {
+    Send-Console "https --lhost 127.0.0.1 --lport $Port --domain 127.0.0.1"
   } else {
     Send-Console "http --lhost 127.0.0.1 --lport $Port --domain 127.0.0.1"
   }
@@ -273,6 +277,9 @@ try {
       $c2 = "127.0.0.1:$Port"; $flag = "--mtls"
     } elseif ($Listener -eq "dns") {
       $c2 = "dns://smoke.test?resolvers=127.0.0.1:$Port"; $flag = "--dns"
+    } elseif ($Listener -eq "https") {
+      # The scheme picks TLS: --http takes the full URL.
+      $c2 = "https://127.0.0.1:$Port"; $flag = "--http"
     } else {
       $c2 = "http://127.0.0.1:$Port"; $flag = "--http"
     }

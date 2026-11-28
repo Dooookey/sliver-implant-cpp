@@ -170,10 +170,16 @@ static int conn_open(sliver_http_session_t *s, int poll, void **slot) {
 }
 
 static long conn_raw_read(session_conn_t *c, void *dst, size_t len) {
+  long n;
   if (c->tls != NULL) {
-    return sliver_tls_read(c->tls, dst, len);
+    n = sliver_tls_read(c->tls, dst, len);
+  } else {
+    n = sliver_socket_recv(c->sock, dst, len);
   }
-  return sliver_socket_recv(c->sock, dst, len);
+  if (n <= 0) {
+    LOG_DEBUG("http-c2: read -> %ld (tls=%d)", n, c->tls != NULL);
+  }
+  return n;
 }
 
 static int conn_write_all(session_conn_t *c, const void *buf, size_t len) {
@@ -183,10 +189,16 @@ static int conn_write_all(session_conn_t *c, const void *buf, size_t len) {
     long n = c->tls != NULL ? sliver_tls_write(c->tls, p + sent, len - sent)
                             : sliver_socket_send(c->sock, p + sent, len - sent);
     if (n <= 0) {
+      /* "sent nothing" and "sent half a request" look identical to the peer: it
+       * just sits there waiting for the rest, and the implant reports the empty
+       * response as a failed age exchange. Log the numbers instead. */
+      LOG_WARN("http-c2: write failed after %u/%u bytes (tls=%d, n=%ld)", (unsigned)sent,
+               (unsigned)len, c->tls != NULL, n);
       return -1;
     }
     sent += (size_t)n;
   }
+  LOG_DEBUG("http-c2: wrote %u bytes (tls=%d)", (unsigned)len, c->tls != NULL);
   return 0;
 }
 
@@ -866,7 +878,12 @@ int sliver_http_session_establish(sliver_http_session_t *s) {
   }
 
   if (sliver_age_keyex_to_server_config(init.data, init.len, &wrapped, &wrapped_len) != 0) {
-    LOG_WARN("http-c2: age key exchange failed (are the age secrets injected?)");
+    const char *sp = sliver_config_secret(SLIVER_SECRET_AGE_SERVER_PUBLIC_KEY);
+    const char *pp = sliver_config_secret(SLIVER_SECRET_PEER_PUBLIC_KEY);
+    const char *sk = sliver_config_secret(SLIVER_SECRET_PEER_PRIVATE_KEY);
+    LOG_WARN("http-c2: age key exchange failed (server_pub=%u, peer_pub=%u, peer_priv=%u bytes)",
+             sp != NULL ? (unsigned)strlen(sp) : 0u, pp != NULL ? (unsigned)strlen(pp) : 0u,
+             sk != NULL ? (unsigned)strlen(sk) : 0u);
     goto done;
   }
   if (sliver_encoder_encode(s->enc, wrapped, wrapped_len, &encoded, &encoded_len) != 0) {
