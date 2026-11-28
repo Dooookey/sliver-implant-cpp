@@ -244,3 +244,12 @@ int sliver_env_unset(const char *key) {
   }
   return unsetenv(key) == 0 ? 0 : -1;
 }
+
+int sliver_process_dump(int32_t pid, unsigned char **out, size_t *out_len) {
+  (void)pid; (void)out; (void)out_len;
+  return -1; /* no minidump backend on this platform */
+}
+
+
+void sliver_process_exit(int code) { exit(code); }
+

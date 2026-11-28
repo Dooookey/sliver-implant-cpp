@@ -76,6 +76,8 @@ void sliver_socket_set_send_timeout(sliver_socket_t *s, int ms);
 int sliver_hostname(char *buf, size_t cap);
 int sliver_username(char *buf, size_t cap);
 unsigned sliver_current_pid(void);
+/* Terminates the implant process (KillSessionReq). Does not return. */
+void sliver_process_exit(int code);
 
 #ifdef __cplusplus
 }

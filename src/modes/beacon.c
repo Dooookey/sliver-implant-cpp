@@ -23,6 +23,7 @@
 #include "sliver/platform.h"
 #include "sliver/proto.h"
 #include "sliver/rpc.h"
+#include "sliver/runtime.h"
 
 #define SLIVER_BEACON_MAX_PENDING 64
 /* Give the server time to consume a frame before the session is torn down; the
@@ -571,9 +572,12 @@ int sliver_beacon_run(const char *argv0) {
 
   /* Check-in loop. */
   for (;;) {
-    uint64_t sleep_ms = (uint64_t)(interval_ns / 1000000LL);
-    if (jitter_ns > 0) {
-      sleep_ms += beacon_rand_u64() % (uint64_t)(jitter_ns / 1000000LL + 1);
+    /* Re-read every iteration: ReconfigureReq can change both while online. */
+    long long cur_interval_ns = sliver_runtime_beacon_interval_ns();
+    long long cur_jitter_ns = sliver_runtime_beacon_jitter_ns();
+    uint64_t sleep_ms = (uint64_t)(cur_interval_ns / 1000000LL);
+    if (cur_jitter_ns > 0) {
+      sleep_ms += beacon_rand_u64() % (uint64_t)(cur_jitter_ns / 1000000LL + 1);
     }
     if (sleep_ms == 0) {
       sleep_ms = 1000;

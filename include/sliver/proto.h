@@ -397,6 +397,11 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 #define SLIVER_MSG_SET_ENV 69u
 #define SLIVER_MSG_UNSET_ENV_REQ 85u
 #define SLIVER_MSG_UNSET_ENV 85u
+#define SLIVER_MSG_PROCESS_DUMP_REQ 24u
+#define SLIVER_MSG_PROCESS_DUMP 25u
+#define SLIVER_MSG_RECONFIGURE_REQ 83u
+#define SLIVER_MSG_RECONFIGURE 84u
+#define SLIVER_MSG_KILL_SESSION_REQ 4u
 #define SLIVER_MSG_SERVICES_REQ 130u
 #define SLIVER_MSG_SERVICE_DETAIL_REQ 131u
 #define SLIVER_MSG_START_SERVICE_BY_NAME_REQ 132u
@@ -431,6 +436,15 @@ int sliver_setenv_req_decode(const void *data, size_t len, char *key, size_t key
                              char *value, size_t value_cap);
 /* UnsetEnvReq{Name=1, Request=9}. */
 int sliver_unsetenv_req_decode(const void *data, size_t len, char *name, size_t cap);
+/* ProcessDumpReq{Pid=1, Timeout=2}. */
+int sliver_procdump_req_decode(const void *data, size_t len, int32_t *pid, int32_t *timeout);
+/* ProcessDump{Data=1, Response=9}. */
+int sliver_process_dump_encode(sliver_buf_t *out, const void *data, size_t len, const char *err);
+/* ReconfigureReq{ReconnectInterval=1, BeaconInterval=2, BeaconJitter=3, C2URI=4}; any
+ * field left at 0 / empty means "leave it alone". */
+int sliver_reconfigure_req_decode(const void *data, size_t len, int64_t *reconnect_ns,
+                                 int64_t *beacon_interval_ns, int64_t *beacon_jitter_ns,
+                                 char *c2_uri, size_t c2_uri_cap);
 /* StopServiceReq / RemoveServiceReq{ServiceInfo=1(ServiceInfoReq{ServiceName=1,Hostname=2})}. */
 int sliver_service_info_req_decode(const void *data, size_t len, char *name, size_t name_cap,
                                    char *hostname, size_t host_cap);

@@ -6,6 +6,7 @@
 #include "implant_build_config.h" /* SLIVER_IS_BEACON: the build-mode switch */
 #include "sliver/log.h"
 #include "sliver/platform.h"
+#include "sliver/runtime.h"
 #include "sliver/session.h"
 
 #include <stdio.h>
@@ -55,7 +56,7 @@ int sliver_session_config_build(sliver_session_config_t *cfg, char *host_buf,
 
   memset(cfg, 0, sizeof(*cfg));
   cfg->host = host_buf;
-  cfg->url = c2;
+  cfg->url = sliver_runtime_c2_url();
   if (colon != NULL) {
     cfg->port = (uint16_t)strtoul(colon + 1, NULL, 10);
   } else if (strncmp(c2, "dns://", 6) == 0 || strncmp(c2, "wg://", 5) == 0) {
@@ -141,7 +142,7 @@ int sliver_implant_run(const char *argv0) {
   {
     int attempts = 0;
     int max_errors = sliver_config_max_connection_errors();
-    long long reconnect_ms = sliver_config_reconnect_interval_ns() / 1000000LL;
+    long long reconnect_ms = sliver_runtime_reconnect_interval_ns() / 1000000LL;
     if (reconnect_ms <= 0) {
       reconnect_ms = 60000;
     }

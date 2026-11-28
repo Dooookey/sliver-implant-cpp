@@ -38,6 +38,8 @@ int sliver_proc_terminate(int32_t pid, int force);
 int sliver_env_list(sliver_env_t **out, size_t *count);
 /* P2: mutate this process environment (SetEnvReq / UnsetEnvReq). 0 on success. */
 int sliver_env_set(const char *key, const char *value);
+/* P2: minidump a process into a heap buffer (caller frees). 0 on success. */
+int sliver_process_dump(int32_t pid, unsigned char **out, size_t *out_len);
 int sliver_env_unset(const char *key);
 void sliver_env_free(sliver_env_t *vars);
 

@@ -1612,3 +1612,87 @@ int sliver_service_info_req_decode(const void *data, size_t len, char *name, siz
   }
   return -1;
 }
+
+/* --- ProcessDump / Reconfigure (P2) ------------------------------------- */
+int sliver_procdump_req_decode(const void *data, size_t len, int32_t *pid, int32_t *timeout) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  if (data == NULL || pid == NULL || timeout == NULL) {
+    return -1;
+  }
+  *pid = 0;
+  *timeout = 0;
+  sliver_reader_init(&r, data, len);
+  while (sliver_reader_next(&r, &field, &wire) == 0) {
+    uint64_t v = 0;
+    if (wire != 0) {
+      if (sliver_reader_skip(&r, wire) != 0) {
+        return -1;
+      }
+      continue;
+    }
+    if (sliver_reader_varint(&r, &v) != 0) {
+      return -1;
+    }
+    if (field == 1) {
+      *pid = (int32_t)v;
+    } else if (field == 2) {
+      *timeout = (int32_t)v;
+    }
+  }
+  return *pid > 0 ? 0 : -1;
+}
+
+int sliver_process_dump_encode(sliver_buf_t *out, const void *data, size_t len, const char *err) {
+  if (out == NULL) {
+    return -1;
+  }
+  if (data != NULL && len != 0 && sliver_buf_put_bytes(out, 1, data, len) != 0) {
+    return -1;
+  }
+  return encode_response(out, err);
+}
+
+int sliver_reconfigure_req_decode(const void *data, size_t len, int64_t *reconnect_ns,
+                                  int64_t *beacon_interval_ns, int64_t *beacon_jitter_ns,
+                                  char *c2_uri, size_t c2_uri_cap) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  if (data == NULL || reconnect_ns == NULL || beacon_interval_ns == NULL ||
+      beacon_jitter_ns == NULL || c2_uri == NULL || c2_uri_cap == 0) {
+    return -1;
+  }
+  *reconnect_ns = 0;
+  *beacon_interval_ns = 0;
+  *beacon_jitter_ns = 0;
+  c2_uri[0] = '\0';
+  sliver_reader_init(&r, data, len);
+  while (sliver_reader_next(&r, &field, &wire) == 0) {
+    if (field == 4 && wire == 2) {
+      if (sliver_reader_string(&r, c2_uri, c2_uri_cap) != 0) {
+        return -1;
+      }
+      continue;
+    }
+    if (wire != 0) {
+      if (sliver_reader_skip(&r, wire) != 0) {
+        return -1;
+      }
+      continue;
+    }
+    {
+      uint64_t v = 0;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      if (field == 1) {
+        *reconnect_ns = (int64_t)v;
+      } else if (field == 2) {
+        *beacon_interval_ns = (int64_t)v;
+      } else if (field == 3) {
+        *beacon_jitter_ns = (int64_t)v;
+      }
+    }
+  }
+  return 0;
+}

@@ -1,5 +1,6 @@
 /* src/platform/win32/proc.c - process list/terminate and environment (Win32). */
 #include "sliver/proc.h"
+#include "sliver/log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +11,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <dbghelp.h>
 #include <tlhelp32.h>
 
 #define SLIVER_MAX_PROCS 4096
@@ -254,3 +256,89 @@ int sliver_env_unset(const char *key) {
   }
   return SetEnvironmentVariableA(key, NULL) ? 0 : -1;
 }
+
+/* --- P2: minidump --------------------------------------------------------- */
+int sliver_process_dump(int32_t pid, unsigned char **out, size_t *out_len) {
+  HANDLE proc = NULL;
+  HANDLE file = INVALID_HANDLE_VALUE;
+  char path[MAX_PATH];
+  DWORD written = 0;
+  HANDLE read_handle;
+  LARGE_INTEGER size;
+  unsigned char *buf = NULL;
+  size_t len;
+  DWORD start_ms;
+  int rc = -1;
+
+  if (out == NULL || out_len == NULL || pid <= 0) {
+    return -1;
+  }
+  *out = NULL;
+  *out_len = 0;
+  proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, (DWORD)pid);
+  if (proc == NULL) {
+    LOG_WARN("procdump: OpenProcess(%d) failed (%lu)", (int)pid, (unsigned long)GetLastError());
+    return -1;
+  }
+  (void)GetTempPathA(MAX_PATH, path);
+  (void)snprintf(path + strlen(path), MAX_PATH - strlen(path), "sliver-%d-%lu.mdmp", (int)pid,
+                 (unsigned long)GetTickCount());
+  file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
+  if (file == INVALID_HANDLE_VALUE) {
+    LOG_WARN("procdump: CreateFile(%s) failed", path);
+    (void)CloseHandle(proc);
+    return -1;
+  }
+  start_ms = (DWORD)GetTickCount();
+  /* MiniDumpNormal keeps the dump small enough to travel in one envelope: the
+   * frame layer refuses more than 8 MiB and a full-memory dump of a browser is
+   * 35 MB+. Threads, stacks, modules and handle data are still included. */
+  if (!MiniDumpWriteDump(proc, (DWORD)pid, file,
+                         MiniDumpNormal | MiniDumpWithHandleData | MiniDumpWithThreadInfo, NULL,
+                         NULL, NULL)) {
+    LOG_WARN("procdump: MiniDumpWriteDump(%d) failed (%lu)", (int)pid, (unsigned long)GetLastError());
+    goto done;
+  }
+  (void)FlushFileBuffers(file);
+  (void)CloseHandle(file);
+  file = INVALID_HANDLE_VALUE;
+
+  read_handle = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL, NULL);
+  if (read_handle == INVALID_HANDLE_VALUE) {
+    goto done;
+  }
+  if (!GetFileSizeEx(read_handle, &size) || size.QuadPart <= 0) {
+    (void)CloseHandle(read_handle);
+    goto done;
+  }
+  len = (size_t)size.QuadPart;
+  buf = (unsigned char *)malloc(len);
+  if (buf == NULL) {
+    (void)CloseHandle(read_handle);
+    goto done;
+  }
+  if (!ReadFile(read_handle, buf, (DWORD)len, &written, NULL) || written != (DWORD)len) {
+    free(buf);
+    (void)CloseHandle(read_handle);
+    goto done;
+  }
+  (void)CloseHandle(read_handle);
+  *out = buf;
+  *out_len = len;
+  LOG_INFO("procdump: pid %d -> %u bytes in %lu ms", (int)pid, (unsigned)len,
+           (unsigned long)((DWORD)GetTickCount() - start_ms));
+  rc = 0;
+done:
+  if (file != INVALID_HANDLE_VALUE) {
+    (void)CloseHandle(file);
+  }
+  if (proc != NULL) {
+    (void)CloseHandle(proc);
+  }
+  (void)DeleteFileA(path);
+  return rc;
+}
+
+void sliver_process_exit(int code) { ExitProcess((UINT)code); }
+

@@ -183,6 +183,7 @@ message(STATUS "sliver build seed: ${SLIVER_BUILD_SEED}")
 # ---------------------------------------------------------------------------
 set(SLIVER_CORE_SOURCES
   src/core/config.c
+  src/core/runtime.c
   src/core/log.c
   src/core/fileio.c
   src/proto/proto.c
@@ -248,7 +249,7 @@ endif()
 # PIC is required when the SHARED artifact links this static library.
 set_target_properties(sliver_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(WIN32)
-  target_link_libraries(sliver_core PUBLIC ws2_32 iphlpapi windowscodecs ole32 advapi32)
+  target_link_libraries(sliver_core PUBLIC ws2_32 iphlpapi windowscodecs ole32 advapi32 dbghelp)
 endif()
 sliver_apply_warnings(sliver_core)
 target_compile_definitions(sliver_core PRIVATE _CRT_SECURE_NO_WARNINGS
