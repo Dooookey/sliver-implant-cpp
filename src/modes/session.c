@@ -61,6 +61,18 @@ static int send_envelope(session_tx_t *tx, const void *envelope, size_t len) {
     }
     return -1;
   }
+  /* Last line of defence: DNS cannot carry more than ~48 KiB in one envelope, and
+   * chunking a megabyte would run for minutes before the server gives up. Refuse
+   * here so every sender (session replies, the exec worker, shell tunnels) hits the
+   * same wall with a log line instead of a silent RPC timeout. */
+  if (tx->ch->max_envelope != 0 && len > tx->ch->max_envelope) {
+    LOG_WARN("session: refusing to send %u bytes on this transport (limit %u)",
+             (unsigned)len, (unsigned)tx->ch->max_envelope);
+    if (tx->tx_lock != NULL) {
+      sliver_mutex_unlock(tx->tx_lock);
+    }
+    return -1;
+  }
   rc = tx->ch->send(tx->ch, envelope, len);
   if (tx->tx_lock != NULL) {
     sliver_mutex_unlock(tx->tx_lock);
@@ -156,6 +168,22 @@ static int session_send_result(session_tx_t *tx, const sliver_envelope_t *envelo
   sliver_buf_t reply;
   int rc;
   sliver_buf_init(&reply);
+  /* A transport with a hard per-message budget (DNS) cannot ship a large reply;
+   * answer with an explicit error instead of letting the server sit on an RPC
+   * timeout while the operator wonders what happened. */
+  if (tx->ch != NULL && tx->ch->max_envelope != 0 &&
+      result->message.len > tx->ch->max_envelope) {
+    char msg[160];
+    (void)snprintf(msg, sizeof(msg),
+                   "reply too large for this transport (%u bytes, limit %u); shrink the "
+                   "command output (e.g. redirect it to a file and download)",
+                   (unsigned)result->message.len, (unsigned)tx->ch->max_envelope);
+    LOG_WARN("session: %s", msg);
+    return sliver_empty_response_encode(&reply, msg) == 0 &&
+                   send_envelope(tx, reply.data, reply.len) == 0
+               ? 0
+               : -1;
+  }
   if (sliver_envelope_encode(&reply, envelope->id, result->resp_type, result->message.data,
                              result->message.len) != 0 ||
       send_envelope(tx, reply.data, reply.len) != 0) {
@@ -233,6 +261,7 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
     return -1;
   }
   LOG_INFO("session: handshake ok (%s)", ch->describe(ch));
+  sliver_rpc_set_reply_limit(ch->max_envelope);
 
   if (tx_lock == NULL) {
     tx_lock = sliver_mutex_create();

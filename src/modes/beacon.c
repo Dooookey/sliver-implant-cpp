@@ -279,6 +279,9 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
     LOG_WARN("beacon: connect failed: %s", err);
     return -1;
   }
+  /* Same per-transport budget the session path sets: a DNS reply cannot exceed
+   * ~48 KiB, and an oversized one should fail fast instead of timing out. */
+  sliver_rpc_set_reply_limit(ch->max_envelope);
 
   /* Snapshot the queue: producers may append while the encoder runs. */
   memset(batch, 0, sizeof(batch));

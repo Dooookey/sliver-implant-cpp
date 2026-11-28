@@ -29,6 +29,10 @@ typedef struct {
  * a typed Response.Err so the peer does not just see UnknownMessageType. */
 void sliver_rpc_set_error(const char *fmt, ...);
 
+/* Per-transport reply budget (0 = unlimited); the mode sets it after dialing. */
+void sliver_rpc_set_reply_limit(size_t limit);
+size_t sliver_rpc_reply_limit(void);
+
 void sliver_rpc_dispatch(const sliver_envelope_t *req, sliver_rpc_result_t *result);
 
 void sliver_rpc_result_free(sliver_rpc_result_t *result);

@@ -43,6 +43,12 @@ struct sliver_channel {
   /* Sends one signed Envelope (envelope bytes, not the payload). 0 on success. */
   int (*send)(sliver_channel_t *c, const void *envelope, size_t len);
 
+  /* Largest envelope this transport can carry in one send (0 = no practical
+   * limit). DNS derives it from the per-query payload: a 291 KB reply would need
+   * ~1900 chunks and overruns the server's RPC deadline, so the schedulers answer
+   * an oversized reply with an explicit error instead of a mysterious timeout. */
+  size_t max_envelope;
+
   /* STREAM only. Returns:
    *   0  an envelope was read into env_out (caller owns env_out->data)
    *   1  the link is gone (peer closed / accept failed): stop the loop

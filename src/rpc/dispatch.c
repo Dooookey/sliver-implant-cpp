@@ -403,8 +403,20 @@ static void execute_worker(void *arg) {
       }
     }
     sliver_buf_init(&msg);
-    if (sliver_execute_encode(&msg, status, out_buf.data, out_buf.len, err_buf.data,
-                              err_buf.len, pid, start_err) == 0) {
+    /* A transport with a per-message budget (DNS) cannot ship a megabyte of
+     * directory listing; answer with an explicit error instead of a timeout. */
+    if (sliver_rpc_reply_limit() != 0 && out_buf.len > sliver_rpc_reply_limit()) {
+      char limit_err[192];
+      (void)snprintf(limit_err, sizeof(limit_err),
+                     "output too large for this transport (%u bytes, limit %u); redirect it "
+                     "to a file and download, or filter it on the target",
+                     (unsigned)out_buf.len, (unsigned)sliver_rpc_reply_limit());
+      LOG_WARN("exec: %s", limit_err);
+      sliver_buf_free(&out_buf);
+      sliver_buf_init(&out_buf);
+      (void)sliver_execute_encode(&msg, status, NULL, 0, NULL, 0, pid, limit_err);
+    } else if (sliver_execute_encode(&msg, status, out_buf.data, out_buf.len, err_buf.data,
+                                     err_buf.len, pid, start_err) == 0) {
       if (g_rpc_send != NULL) {
         int src = g_rpc_send(job->envelope_id, SLIVER_MSG_EXECUTE_REQ, msg.data, msg.len);
         LOG_DEBUG("exec: response send -> %d (%u bytes)", src, (unsigned)msg.len);
@@ -1503,6 +1515,19 @@ void sliver_rpc_result_free(sliver_rpc_result_t *result) {
   result->resp_type = 0;
 }
 
+/* --- transport reply budget --------------------------------------------- */
+/* Set by the mode once the channel is dialed: 0 means "no practical limit". DNS
+ * sets it to ~48 KiB, because one envelope there costs ~1900 single-packet queries
+ * and the server's RPC deadline expires long before the transfer finishes. */
+static size_t g_rpc_reply_limit = 0;
+
+void sliver_rpc_set_reply_limit(size_t limit) {
+  g_rpc_reply_limit = limit;
+}
+
+size_t sliver_rpc_reply_limit(void) {
+  return g_rpc_reply_limit;
+}
 /* --- readable handler failures ------------------------------------------ */
 /* A handler that returns -1 used to surface as UnknownMessageType on the peer, so
  * the operator saw "message type unknown" instead of the real reason. Handlers can
