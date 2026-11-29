@@ -55,6 +55,9 @@ void sliver_buf_free(sliver_buf_t *b) {
     b->data = NULL;
     b->len = 0;
     b->cap = 0;
+    /* A failed buffer used to stay "poisoned" forever: every later write returned -1
+     * with no way to clear it, even after free + reuse. */
+    b->failed = 0;
   }
 }
 
@@ -97,6 +100,9 @@ int sliver_buf_put_tag(sliver_buf_t *b, uint32_t field, uint32_t wire_type) {
 }
 
 int sliver_buf_put_bytes(sliver_buf_t *b, uint32_t field, const void *data, size_t len) {
+  if (data == NULL && len != 0) {
+    return -1; /* memcpy from NULL is a crash, not an empty field */
+  }
   if (sliver_buf_put_tag(b, field, 2) != 0 || sliver_buf_put_varint(b, len) != 0) {
     return -1;
   }

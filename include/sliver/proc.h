@@ -137,4 +137,9 @@ int sliver_execute_children_encode(sliver_buf_t *out, const sliver_child_proc_t 
                                    int count, const char *err);
 
 #endif /* SLIVER_PROC_H */
-
+/* Builds the Windows command line for CreateProcess. Returns 0 on success and -1 when
+ * the result would be truncated: silently dropping arguments used to make the implant
+ * run a different command than the operator typed, which is worse than failing. The
+ * POSIX build has no equivalent and returns -1. Exposed for tests. */
+int sliver_build_cmdline(char *out, size_t cap, const char *path, const char *const *args,
+                         size_t argc);

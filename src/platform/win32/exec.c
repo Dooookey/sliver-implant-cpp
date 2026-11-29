@@ -136,13 +136,55 @@ void sliver_resolve_exe(const char *path, char *out, size_t cap) {
   }
 }
 
-static void append_quoted(char *dst, size_t cap, size_t *offset, const char *arg) {
+/* 0 on success, -1 when the argument does not fit. The previous version ignored
+ * snprintf's return, so a long argv produced a truncated command line: the implant then
+ * ran a different command than the operator asked for, reported success, and nothing in
+ * the logs said otherwise. */
+static int append_quoted(char *dst, size_t cap, size_t *offset, const char *arg) {
   int need_quotes = (arg == NULL) || (arg[0] == '\0') || (strpbrk(arg, " \t") != NULL);
-  if (need_quotes) {
-    *offset += (size_t)snprintf(dst + *offset, cap - *offset, "\"%s\"", arg != NULL ? arg : "");
-  } else {
-    *offset += (size_t)snprintf(dst + *offset, cap - *offset, "%s", arg);
+  size_t left = *offset < cap ? cap - *offset : 0;
+  int n;
+
+  if (left == 0) {
+    return -1;
   }
+  n = need_quotes ? snprintf(dst + *offset, left, "\"%s\"", arg != NULL ? arg : "")
+                  : snprintf(dst + *offset, left, "%s", arg);
+  if (n < 0 || (size_t)n >= left) {
+    return -1;
+  }
+  *offset += (size_t)n;
+  return 0;
+}
+
+int sliver_build_cmdline(char *out, size_t cap, const char *path, const char *const *args,
+                         size_t argc) {
+  size_t offset = 0;
+  size_t i;
+
+  if (out == NULL || cap == 0 || path == NULL) {
+    return -1;
+  }
+  out[0] = '\0';
+  if (append_quoted(out, cap, &offset, path) != 0) {
+    return -1;
+  }
+  for (i = 0; i < argc; ++i) {
+    size_t left = offset < cap ? cap - offset : 0;
+    int n;
+    if (left <= 1) {
+      return -1;
+    }
+    n = snprintf(out + offset, left, " ");
+    if (n <= 0 || (size_t)n >= left) {
+      return -1;
+    }
+    offset += (size_t)n;
+    if (append_quoted(out, cap, &offset, args[i]) != 0) {
+      return -1;
+    }
+  }
+  return 0;
 }
 
 /* Builds a Windows environment block (K=V\0...\0\0) that inherits the parent
@@ -305,10 +347,24 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
 
   /* Quote only the arguments that need it: quoting a switch such as /c breaks
    * cmd.exe parsing (`cmd.exe "/c" "echo hi"`). */
-  append_quoted(cmdline, sizeof(cmdline), &offset, path);
-  for (size_t i = 0; i < argc && offset < sizeof(cmdline); ++i) {
-    offset += (size_t)snprintf(cmdline + offset, sizeof(cmdline) - offset, " ");
-    append_quoted(cmdline, sizeof(cmdline), &offset, args[i]);
+  if (sliver_build_cmdline(cmdline, sizeof(cmdline), path, args, argc) != 0) {
+    /* Refuse instead of running a truncated command line. Clean up exactly like the
+     * CreateProcess failure path below does. */
+    LOG_WARN("exec: command line too long (%u args), refusing to run a truncated one",
+             (unsigned)argc);
+    if (capture) {
+      (void)CloseHandle(out_r);
+      (void)CloseHandle(out_w);
+      (void)CloseHandle(err_r);
+      (void)CloseHandle(err_w);
+    }
+    if (nul_in != NULL && nul_in != INVALID_HANDLE_VALUE) {
+      (void)CloseHandle(nul_in);
+    }
+    if (nul_out != NULL && nul_out != INVALID_HANDLE_VALUE) {
+      (void)CloseHandle(nul_out);
+    }
+    return -1;
   }
   {
     char resolved[MAX_PATH * 2];
@@ -453,10 +509,16 @@ int sliver_child_spawn(const char *path, const char *const *args, size_t argc,
   si.hStdOutput = out_w;
   si.hStdError = out_w;
 
-  append_quoted(cmdline, sizeof(cmdline), &offset, path);
-  for (size_t i = 0; i < argc && offset < sizeof(cmdline); ++i) {
-    offset += (size_t)snprintf(cmdline + offset, sizeof(cmdline) - offset, " ");
-    append_quoted(cmdline, sizeof(cmdline), &offset, args[i]);
+  if (sliver_build_cmdline(cmdline, sizeof(cmdline), path, args, argc) != 0) {
+    /* Refuse instead of running a truncated command line; child_spawn owns exactly
+     * these four pipe handles, so mirror its CreateProcess failure path. */
+    LOG_WARN("exec: command line too long (%u args), refusing to run a truncated one",
+             (unsigned)argc);
+    (void)CloseHandle(in_r);
+    (void)CloseHandle(in_w);
+    (void)CloseHandle(out_r);
+    (void)CloseHandle(out_w);
+    return -1;
   }
   {
     char resolved[MAX_PATH * 2];

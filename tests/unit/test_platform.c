@@ -170,6 +170,29 @@ static void test_dns_resolvers(void) {
   expect_int("resolvers empty text", n, 0);
 }
 
+#if defined(_WIN32)
+/* The command line must fail loudly when it does not fit: silently dropping arguments
+ * made the implant run a different command than the operator typed. */
+static void test_build_cmdline(void) {
+  char out[128];
+  const char *args1[] = {"-c", "echo hi"};
+  const char *args2[] = {"aaaa", "bbbb", "cccc", "dddd", "eeee", "ffff", "gggg"};
+
+  expect_int("cmdline path only",
+            sliver_build_cmdline(out, sizeof(out), "C:\\Windows\\notepad.exe", NULL, 0), 0);
+  expect_str("cmdline path only text", out, "C:\\Windows\\notepad.exe");
+  expect_int("cmdline with args",
+            sliver_build_cmdline(out, sizeof(out), "cmd.exe", args1, 2), 0);
+  expect_str("cmdline quotes the arg with a space", out, "cmd.exe -c \"echo hi\"");
+  /* A 24-byte buffer cannot hold cmd.exe + 7 args: must be rejected, not truncated. */
+  {
+    char small[24];
+    expect_int("cmdline too long",
+               sliver_build_cmdline(small, sizeof(small), "cmd.exe", args2, 7), -1);
+  }
+  expect_int("cmdline NULL path", sliver_build_cmdline(out, sizeof(out), NULL, NULL, 0), -1);
+}
+#endif
 int main(void) {
   printf("== platform units ==\n");
   test_resolve_exe();
@@ -177,6 +200,9 @@ int main(void) {
   test_env_block();
 #endif
   test_dns_resolvers();
+#if defined(_WIN32)
+  test_build_cmdline();
+#endif
   if (failures != 0) {
     printf("\n%d failure(s)\n", failures);
     return 1;
