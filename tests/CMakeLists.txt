@@ -71,3 +71,22 @@ add_test(NAME rpc_table COMMAND test_rpc_table)
 add_executable(test_proto_reject unit/test_proto_reject.c)
 target_link_libraries(test_proto_reject PRIVATE sliver_core)
 add_test(NAME proto_reject COMMAND test_proto_reject)
+add_executable(test_reconnect unit/test_reconnect.c)
+target_link_libraries(test_reconnect PRIVATE sliver_core)
+add_test(NAME reconnect_backoff COMMAND test_reconnect)
+# Keep every test binary in <build>/bin regardless of generator or build type: on a
+# single-config POSIX build with no CMAKE_BUILD_TYPE the $<CONFIG> in the global output
+# directory resolves to "Development", and ctest then cannot find the executable
+# ("Not Run") even though it was built.
+foreach(_test_target test_config test_crypto test_wire test_gzip test_cipher
+                     test_age_keyex test_encoders test_platform test_beacon_queue
+                     test_refcount test_rpc_table test_proto_reject test_reconnect)
+  if(TARGET ${_test_target})
+    set_target_properties(${_test_target} PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+      RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/bin"
+      RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin"
+      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}/bin"
+      RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}/bin")
+  endif()
+endforeach()

@@ -193,6 +193,49 @@ static void test_build_cmdline(void) {
   expect_int("cmdline NULL path", sliver_build_cmdline(out, sizeof(out), NULL, NULL, 0), -1);
 }
 #endif
+#if !defined(_WIN32)
+#include <dirent.h>
+
+static int count_open_fds(void) {
+  DIR *d = opendir("/proc/self/fd");
+  int n = 0;
+  struct dirent *e;
+  if (d == NULL) {
+    return -1;
+  }
+  while ((e = readdir(d)) != NULL) {
+    if (e->d_name[0] != '.') {
+      n++;
+    }
+  }
+  closedir(d);
+  return n;
+}
+
+/* Spawning and freeing a child must not leak descriptors: the previous pipe/fork
+ * failure paths returned without closing what they had already opened. */
+static void test_child_fd_hygiene(void) {
+  const char *argv[] = {"-c", "true"};
+  int before = count_open_fds();
+  int after;
+  int i;
+
+  if (before < 0) {
+    printf("skip fd hygiene (no /proc)\n");
+    return;
+  }
+  for (i = 0; i < 100; ++i) {
+    sliver_child_t *child = NULL;
+    uint32_t pid = 0;
+    if (sliver_child_spawn("/bin/sh", argv, 2, &child, &pid) == 0 && child != NULL) {
+      sliver_child_terminate(child);
+      sliver_child_free(child);
+    }
+  }
+  after = count_open_fds();
+  expect_int("child spawn/free keeps the fd count", after, before);
+}
+#endif
 int main(void) {
   printf("== platform units ==\n");
   test_resolve_exe();
@@ -200,6 +243,9 @@ int main(void) {
   test_env_block();
 #endif
   test_dns_resolvers();
+#if !defined(_WIN32)
+  test_child_fd_hygiene();
+#endif
 #if defined(_WIN32)
   test_build_cmdline();
 #endif

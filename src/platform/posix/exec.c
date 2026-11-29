@@ -1,6 +1,7 @@
 /* src/platform/posix/exec.c - capture a child process (POSIX). */
 #define _POSIX_C_SOURCE 200809L
 
+#include "sliver/log.h"
 #include "sliver/platform.h"
 #include "sliver/proc.h"
 
@@ -32,11 +33,26 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
   if (path == NULL) {
     return -1;
   }
-  if (capture && (pipe(out_pipe) != 0 || pipe(err_pipe) != 0)) {
-    return -1;
+  if (capture) {
+    if (pipe(out_pipe) != 0) {
+      return -1;
+    }
+    if (pipe(err_pipe) != 0) {
+      /* The first pipe is already open: a repeated failure here used to leak both of
+       * its descriptors, which adds up fast on a long-lived implant. */
+      (void)close(out_pipe[0]);
+      (void)close(out_pipe[1]);
+      return -1;
+    }
   }
   pid = fork();
   if (pid < 0) {
+    if (capture) {
+      (void)close(out_pipe[0]);
+      (void)close(out_pipe[1]);
+      (void)close(err_pipe[0]);
+      (void)close(err_pipe[1]);
+    }
     return -1;
   }
   if (pid == 0) {
@@ -73,8 +89,20 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
       pfds[0].events = POLLIN;
       pfds[1].fd = err_pipe[0];
       pfds[1].events = POLLIN;
+      /* Overall deadline: a child that never exits and never closes its pipes used to
+       * pin this worker thread forever (a hand-picked command string doubled as a
+       * resource-exhaustion primitive). Windows has the same 60 s budget. */
+      uint64_t deadline = sliver_now_ms() + 60000;
+      int timed_out = 0;
       while (open_fds > 0) {
-        int rc = poll(pfds, 2, 500);
+        int rc;
+        if (sliver_now_ms() >= deadline) {
+          timed_out = 1;
+          LOG_WARN("exec: capture timed out after 60 s, killing pid %ld", (long)pid);
+          (void)kill(pid, SIGKILL);
+          break;
+        }
+        rc = poll(pfds, 2, 500);
         if (rc < 0) {
           if (errno == EINTR) {
             continue;
@@ -105,7 +133,23 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
     (void)close(out_pipe[0]);
     (void)close(err_pipe[0]);
   }
-  (void)waitpid(pid, &status, 0);
+  {
+    /* Bounded reap: after a SIGKILL the child always exits, but never block a worker
+     * thread on a process that is stuck in an uninterruptible state. */
+    uint64_t reap_deadline = sliver_now_ms() + 5000;
+    int reaped = 0;
+    while (sliver_now_ms() < reap_deadline) {
+      pid_t r = waitpid(pid, &status, WNOHANG);
+      if (r == pid || (r < 0 && errno != EINTR)) {
+        reaped = 1;
+        break;
+      }
+      sliver_sleep_ms(10);
+    }
+    if (!reaped) {
+      LOG_WARN("exec: pid %ld did not reap within 5 s", (long)pid);
+    }
+  }
   if (pid_out != NULL) {
     *pid_out = (uint32_t)pid;
   }
@@ -230,6 +274,10 @@ int sliver_child_wait(sliver_child_t *c, uint32_t *status_out) {
 void sliver_child_terminate(sliver_child_t *c) {
   if (c != NULL && c->pid > 0) {
     (void)kill(c->pid, SIGKILL);
+    /* Reap right away: otherwise every shell/tunnel leaves a zombie behind and a
+     * long-lived implant slowly fills the pid table. */
+    (void)waitpid(c->pid, NULL, 0);
+    c->pid = -1;
   }
 }
 
@@ -240,6 +288,10 @@ void sliver_child_free(sliver_child_t *c) {
   sliver_child_close_stdin(c);
   if (c->stdout_r >= 0) {
     (void)close(c->stdout_r);
+  }
+  if (c->pid > 0) {
+    /* Best effort, never blocks: a child that already exited is reaped here. */
+    (void)waitpid(c->pid, NULL, WNOHANG);
   }
   free(c);
 }

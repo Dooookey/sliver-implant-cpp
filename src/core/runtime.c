@@ -93,3 +93,24 @@ int sliver_runtime_set_c2_url(const char *url) {
   LOG_INFO("runtime: C2 endpoint -> %s", g_c2_url);
   return 0;
 }
+
+long long sliver_runtime_reconnect_delay_ms(long long base_ms, int consecutive_failures) {
+  long long delay;
+  int shift;
+
+  if (base_ms <= 0) {
+    base_ms = 60000;
+  }
+  if (consecutive_failures <= 1) {
+    return base_ms;
+  }
+  shift = consecutive_failures - 1;
+  if (shift > 4) {
+    shift = 4; /* cap the multiplier at 16x */
+  }
+  delay = base_ms << shift;
+  if (delay > 900000) {
+    delay = 900000; /* never sleep longer than 15 minutes */
+  }
+  return delay;
+}
