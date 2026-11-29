@@ -1095,8 +1095,18 @@ func runChild(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 // The long command's reply is deliberately left unread: rpcCallRaw() answers arrive on
 // server-opened streams, and having two readers race AcceptStream() made the two replies
 // steal each other (the session then died). Latency alone is the signal we need.
+// execwConcurrencyCheck proves a long `execute --ppid` (ExecuteWindows, msg 70) runs on a
+// worker thread: while the child is still running, an independent Ping must be answered
+// quickly. The handler used to call sliver_proc_exec inline on the read loop, so the ping
+// would only be answered after the child finished (~8 s here).
+//
+// Replies are server-opened streams, so two concurrent requests used to race
+// AcceptStream() and steal each other's reply (the session then died). Inside this check
+// one goroutine owns AcceptStream and routes by envelope id; the long command's reply has
+// no waiter and is simply dropped. Other tests keep their own accept loops.
 func execwConcurrencyCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
 	round int32) {
+	const pingID = 971
 	body := protoStr(1, "cmd.exe")
 	body = append(body, protoStr(2, "/c")...)
 	body = append(body, protoStr(2, "ping")...)
@@ -1106,32 +1116,75 @@ func execwConcurrencyCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, cl
 	body = appendUvarint(body, 3<<3) // Output = true: keep the worker busy
 	body = appendUvarint(body, 1)
 
-	st, err := sess.OpenStream()
-	if err != nil {
-		fmt.Printf("P2 EXECW FAIL: open stream: %v\n", err)
-		return
-	}
-	if err := writeFrame(st, rawSignature(priv, pub, makeEnvelope(970, 70, body)),
-		makeEnvelope(970, 70, body)); err != nil {
-		fmt.Printf("P2 EXECW FAIL: send execute-windows: %v\n", err)
-		st.Close()
-		return
+	stop := make(chan struct{})
+	replies := make(chan []byte, 4)
+	go func() {
+		for {
+			streamCh := make(chan *yamux.Stream, 1)
+			go func() {
+				s, err := sess.AcceptStream()
+				if err != nil {
+					close(streamCh)
+					return
+				}
+				streamCh <- s
+			}()
+			select {
+			case st, ok := <-streamCh:
+				if !ok {
+					return
+				}
+				go func(st *yamux.Stream) {
+					defer st.Close()
+					_, env, err := readFrame(st)
+					if err != nil {
+						return
+					}
+					v, _ := envelopeFields(env)
+					if v[1] == pingID {
+						replies <- env
+					}
+					/* The execute-windows reply has no waiter here: drop it. */
+				}(st)
+			case <-stop:
+				return
+			}
+		}
+	}()
+
+	execBody := makeEnvelope(970, 70, body)
+	if st, err := sess.OpenStream(); err == nil {
+		_ = writeFrame(st, rawSignature(priv, pub, execBody), execBody)
 	}
 	time.Sleep(500 * time.Millisecond)
 
 	nonce := uint64(4000 + round)
 	pingBody := appendUvarint(appendUvarint(nil, 1<<3), nonce)
-	pingStart := time.Now()
-	resp, perr := rpcCallRaw(sess, priv, pub, clientPub, 971, 3, pingBody, 3)
-	pingDur := time.Since(pingStart)
-	defer st.Close()
-
-	if perr != nil {
-		fmt.Printf("P2 EXECW FAIL: ping while execute-windows was running: %v\n", perr)
+	pingEnv := makeEnvelope(pingID, 3, pingBody)
+	start := time.Now()
+	if st, err := sess.OpenStream(); err == nil {
+		_ = writeFrame(st, rawSignature(priv, pub, pingEnv), pingEnv)
+	} else {
+		fmt.Printf("P2 EXECW FAIL: open ping stream: %v\n", err)
+		close(stop)
 		return
 	}
-	if v, _ := envelopeFields(resp); v[1] != nonce {
-		fmt.Printf("P2 EXECW FAIL: ping echoed nonce %d, want %d\n", v[1], nonce)
+
+	var reply []byte
+	select {
+	case reply = <-replies:
+	case <-time.After(3 * time.Second):
+		fmt.Printf("P2 EXECW FAIL: ping not answered within 3s while execute-windows ran\n")
+		close(stop)
+		return
+	}
+	pingDur := time.Since(start)
+	close(stop)
+
+	_, envBody := envelopeFields(reply)
+	inner, _ := envelopeFields(envBody[3])
+	if inner[1] != nonce {
+		fmt.Printf("P2 EXECW FAIL: ping echoed nonce %d, want %d\n", inner[1], nonce)
 		return
 	}
 	if pingDur > 2*time.Second {
