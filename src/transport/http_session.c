@@ -125,6 +125,14 @@ typedef struct {
   size_t have;
   size_t off;
   int poll; /* 1 = the long-poll connection (its timeout is the poll timeout) */
+  /* Connection-level deadline (0 = none). A TLS read returns -2 every 100 ms so
+   * writers can interleave, and a plain socket returns -2 on its own receive
+   * timeout; both mean "nothing yet", so reads and writes retry -2 until this
+   * instant and only then report a timeout. */
+  long long deadline_ms;
+  /* This connection's response timeout (post vs poll differ); s->timeout_ms is
+   * shared by both and gets overwritten by whichever was opened last. */
+  int timeout_ms;
 } session_conn_t;
 
 static void conn_destroy(session_conn_t *c) {
@@ -153,6 +161,14 @@ static void conn_release(void **slot) {
   *slot = NULL;
 }
 
+static void conn_deadline_set(session_conn_t *c, int timeout_ms) {
+  c->deadline_ms = timeout_ms > 0 ? (long long)sliver_now_ms() + (long long)timeout_ms : 0;
+}
+
+static int conn_deadline_expired(const session_conn_t *c) {
+  return c->deadline_ms != 0 && (long long)sliver_now_ms() >= c->deadline_ms;
+}
+
 static int conn_open(sliver_http_session_t *s, int poll, void **slot) {
   session_conn_t *c;
   int timeout_ms = HTTP_SESSION_RECV_TIMEOUT_MS;
@@ -172,6 +188,7 @@ static int conn_open(sliver_http_session_t *s, int poll, void **slot) {
     }
   }
   s->timeout_ms = timeout_ms;
+  c->timeout_ms = timeout_ms;
   if (s->use_tls) {
     char errbuf[256];
     errbuf[0] = '\0';
@@ -215,10 +232,20 @@ static int conn_write_all(session_conn_t *c, const void *buf, size_t len) {
   while (sent < len) {
     long n = c->tls != NULL ? sliver_tls_write(c->tls, p + sent, len - sent)
                             : sliver_socket_send(c->sock, p + sent, len - sent);
+    if (n == -2) {
+      /* Send buffer full / peer not reading yet: retryable, unlike a hard error. */
+      if (conn_deadline_expired(c)) {
+        http_err("request: write timed out after %u/%u bytes", (unsigned)sent,
+                 (unsigned)len);
+        LOG_WARN("http-c2: %s", sliver_http_session_last_error());
+        return -2;
+      }
+      sliver_sleep_ms(5);
+      continue;
+    }
     if (n <= 0) {
       /* "sent nothing" and "sent half a request" look identical to the peer: it
-       * just sits there waiting for the rest, and the implant reports the empty
-       * response as a failed age exchange. Log the numbers instead. */
+       * just sits there waiting for the rest. Log the numbers instead. */
       http_err("request: write failed after %u/%u bytes (tls=%d, rc=%ld)", (unsigned)sent,
                (unsigned)len, c->tls != NULL, n);
       LOG_WARN("http-c2: %s", sliver_http_session_last_error());
@@ -228,9 +255,7 @@ static int conn_write_all(session_conn_t *c, const void *buf, size_t len) {
   }
   LOG_DEBUG("http-c2: wrote %u bytes (tls=%d)", (unsigned)len, c->tls != NULL);
   return 0;
-}
-
-/* Pulls more bytes into the connection buffer (compacting the leftovers first). */
+}/* Pulls more bytes into the connection buffer (compacting the leftovers first). */
 static int conn_fill(session_conn_t *c) {
   long n;
   if (c->off > 0) {
@@ -244,19 +269,28 @@ static int conn_fill(session_conn_t *c) {
     return -1; /* headers longer than the read-ahead buffer */
   }
   n = conn_raw_read(c, c->buf + c->have, sizeof(c->buf) - c->have);
+  if (n == -2) {
+    return -2; /* nothing available yet: the caller decides whether to wait */
+  }
   if (n <= 0) {
-    return -1;
+    return -1; /* clean EOF or a hard error */
   }
   c->have += (size_t)n;
   return 0;
-}
-
-static int conn_read_exact(session_conn_t *c, unsigned char *dst, size_t len) {
+}static int conn_read_exact(session_conn_t *c, unsigned char *dst, size_t len) {
   size_t got = 0;
   while (got < len) {
     size_t avail = c->have - c->off;
     if (avail == 0) {
-      if (conn_fill(c) != 0) {
+      int frc = conn_fill(c);
+      if (frc == -2) {
+        if (conn_deadline_expired(c)) {
+          return -2;
+        }
+        sliver_sleep_ms(5);
+        continue;
+      }
+      if (frc != 0) {
         return -1;
       }
       avail = c->have - c->off;
@@ -269,14 +303,20 @@ static int conn_read_exact(session_conn_t *c, unsigned char *dst, size_t len) {
     }
   }
   return 0;
-}
-
-static int conn_read_line(session_conn_t *c, char *line, size_t cap) {
+}static int conn_read_line(session_conn_t *c, char *line, size_t cap) {
   size_t used = 0;
   for (;;) {
     size_t avail = c->have - c->off;
     if (avail == 0) {
-      if (conn_fill(c) != 0) {
+      int frc = conn_fill(c);
+      if (frc == -2) {
+        if (conn_deadline_expired(c)) {
+          return -2;
+        }
+        sliver_sleep_ms(5);
+        continue;
+      }
+      if (frc != 0) {
         return -1;
       }
       continue;
@@ -296,9 +336,7 @@ static int conn_read_line(session_conn_t *c, char *line, size_t cap) {
       line[used++] = (char)ch;
     }
   }
-}
-
-static int conn_read_to_eof(session_conn_t *c, unsigned char **body, size_t *body_len) {
+}static int conn_read_to_eof(session_conn_t *c, unsigned char **body, size_t *body_len) {
   size_t cap = 4096;
   size_t len = 0;
   unsigned char *buf = (unsigned char *)malloc(cap);
@@ -425,12 +463,11 @@ static void session_absorb_cookie(sliver_http_session_t *s, const char *hdr_bloc
 /* Reads until the end of the header block; returns its length, or -1 on EOF. */
 static int conn_read_headers(session_conn_t *c, size_t *hdr_len_out) {
   size_t hdr_len = 0;
+  size_t scan;
 
   if (c == NULL || hdr_len_out == NULL) {
     return -1;
   }
-  size_t scan;
-
   for (;;) {
     size_t avail = c->have - c->off;
     int found = 0;
@@ -445,15 +482,23 @@ static int conn_read_headers(session_conn_t *c, size_t *hdr_len_out) {
     if (found) {
       break;
     }
-    if (conn_fill(c) != 0) {
-      return -1; /* EOF or timeout before the headers arrived */
+    {
+      int frc = conn_fill(c);
+      if (frc == -2) {
+        if (conn_deadline_expired(c)) {
+          return -2; /* nothing in time: an idle poll, not a dead link */
+        }
+        sliver_sleep_ms(5);
+        continue;
+      }
+      if (frc != 0) {
+        return -1; /* EOF before the headers arrived */
+      }
     }
   }
   *hdr_len_out = hdr_len;
   return 0;
-}
-
-/* transfer-encoding: chunked. The body length is only known once the terminating
+}/* transfer-encoding: chunked. The body length is only known once the terminating
  * zero chunk arrives, so the buffer grows on demand. */
 static int conn_read_chunked_body(session_conn_t *c, unsigned char **body, size_t *body_len) {
   unsigned char *buf = NULL;
@@ -584,8 +629,17 @@ static int conn_read_response(sliver_http_session_t *s, session_conn_t *c, int *
   }
   *keep_alive = 1;
 
-  if (conn_read_headers(c, &hdr_len) != 0) {
-    return -1;
+  /* One deadline per response: a TLS tick or a socket timeout inside it is a
+   * retryable "nothing yet", not a dead connection. */
+  conn_deadline_set(c, c->timeout_ms != 0 ? c->timeout_ms : s->timeout_ms);
+  {
+    int hrc = conn_read_headers(c, &hdr_len);
+    if (hrc == -2) {
+      return 1; /* idle: the caller keeps the connection */
+    }
+    if (hrc != 0) {
+      return -1;
+    }
   }
   status_line = (const char *)(c->buf + c->off);
   if (hdr_len < 12 || memcmp(status_line, "HTTP/1.", 7) != 0) {
@@ -1159,12 +1213,18 @@ int sliver_http_session_recv(sliver_http_session_t *s, sliver_buf_t *env_out) {
   }
   rc = conn_read_response(s, (session_conn_t *)s->poll_conn, &status, &resp, &resp_len,
                           &keep_alive);
-  if (rc != 0) {
-    /* No response at all: the poll timed out (or the peer hung up). Either way the
-     * connection cannot be trusted for the next poll, so drop it. */
-    conn_release(&s->poll_conn);
+  if (rc == 1) {
+    /* Idle poll: nothing arrived within the poll window. The keep-alive connection is
+     * still healthy, so keep it. Releasing it here forced a fresh TCP+TLS handshake
+     * for every idle poll, which is the "read -> -2 each round" pattern in the field
+     * logs and the reason poll_timeout_ns had no effect on HTTPS. */
     LOG_DEBUG("http-c2: poll idle (no response)");
     return 1;
+  }
+  if (rc < 0) {
+    /* EOF or a hard error: this connection cannot be reused. */
+    conn_release(&s->poll_conn);
+    return -1;
   }
   if (!keep_alive) {
     conn_release(&s->poll_conn);
