@@ -1,4 +1,8 @@
 /* src/platform/win32/services.c - SCM enumeration and control. */
+#if !defined(_WIN32)
+#error "src/platform/win32/services.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/services.h"
 
 #include "sliver/log.h"

@@ -9,6 +9,10 @@
 #endif
 #define _POSIX_C_SOURCE 200809L
 
+#if !!defined(_WIN32)
+#error "src/platform/posix/fs.c must only be compiled for posix targets"
+#endif
+
 #include "sliver/fs.h"
 
 #include <dirent.h>
@@ -118,8 +122,9 @@ int sliver_fs_abspath(const char *path, char *buf, size_t cap) {
     return -1;
   }
   if (path[0] == '/') {
-    (void)snprintf(buf, cap, "%s", path);
-    return 0;
+    int n = snprintf(buf, cap, "%s", path);
+    /* Report truncation instead of handing back a silently shortened path. */
+    return (n > 0 && (size_t)n < cap) ? 0 : -1;
   }
   if (getcwd(tmp, sizeof(tmp)) == NULL) {
     return -1;

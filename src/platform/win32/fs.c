@@ -1,4 +1,8 @@
 /* src/platform/win32/fs.c - Windows filesystem helpers (Win32 only). */
+#if !defined(_WIN32)
+#error "src/platform/win32/fs.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/fs.h"
 #include "sliver/log.h"
 
@@ -271,6 +275,18 @@ int sliver_fs_settimes(const char *path, int64_t atime, int64_t mtime) {
     sliver_fs_set_error((int)GetLastError());
     return -1;
   }
+  /* FILETIME is 100 ns ticks since 1601. A timestamp outside 1601..~year 30828 used to
+   * overflow the signed multiply (undefined behaviour) and write a random date. */
+  {
+    const int64_t kMin = -11644473600LL;             /* 1601-01-01 */
+    const int64_t kMax = 253402300799LL;             /* 9999-12-31T23:59:59Z */
+    if (atime < kMin || atime > kMax || mtime < kMin || mtime > kMax) {
+      LOG_WARN("settimes: timestamp out of range (atime=%lld mtime=%lld)", (long long)atime,
+               (long long)mtime);
+      (void)CloseHandle(h);
+      return -1;
+    }
+  }
   ua.QuadPart = (uint64_t)((atime + 11644473600LL) * 10000000LL);
   um.QuadPart = (uint64_t)((mtime + 11644473600LL) * 10000000LL);
   ft_a.dwLowDateTime = ua.LowPart;
@@ -379,8 +395,9 @@ int sliver_chown(const char *path, const char *uid, const char *gid) {
     info |= OWNER_SECURITY_INFORMATION;
   }
   if (gid != NULL && gid[0] != '\0') {
-    /* A second SID buffer: owner may already point into sid_buf. */
-    static unsigned char group_sid[256];
+    /* A second SID buffer: owner may already point into sid_buf. Local, not static:
+     * two concurrent chowns used to overwrite each other's SID and set the wrong group. */
+    unsigned char group_sid[256];
     group = resolve_account_sid(gid, domain, sizeof(domain), group_sid, sizeof(group_sid));
     if (group == NULL) {
       sliver_chown_last_error = GetLastError();

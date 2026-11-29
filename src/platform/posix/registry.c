@@ -1,4 +1,8 @@
 /* POSIX stub: the registry is Windows-only, the handlers answer with an error. */
+#if !!defined(_WIN32)
+#error "src/platform/posix/registry.c must only be compiled for posix targets"
+#endif
+
 #include "sliver/registry.h"
 
 int sliver_reg_read(const char *hive, const char *path, const char *key, char *value_out,

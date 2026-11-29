@@ -1,4 +1,8 @@
 /* POSIX stub: services are a Windows concept. */
+#if !!defined(_WIN32)
+#error "src/platform/posix/services.c must only be compiled for posix targets"
+#endif
+
 #include "sliver/services.h"
 
 int sliver_services_list(sliver_service_t *out, int max) { (void)out; (void)max; return -1; }

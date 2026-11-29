@@ -1,4 +1,8 @@
 /* src/platform/posix/dns.c - system resolver discovery (/etc/resolv.conf). */
+#if !!defined(_WIN32)
+#error "src/platform/posix/dns.c must only be compiled for posix targets"
+#endif
+
 #include "sliver/platform.h"
 
 #include <stdio.h>

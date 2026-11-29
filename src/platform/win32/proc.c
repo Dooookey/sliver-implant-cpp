@@ -1,4 +1,8 @@
 /* src/platform/win32/proc.c - process list/terminate and environment (Win32). */
+#if !defined(_WIN32)
+#error "src/platform/win32/proc.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/proc.h"
 #include "sliver/log.h"
 

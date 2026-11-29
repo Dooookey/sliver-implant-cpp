@@ -1,4 +1,8 @@
 /* src/platform/win32/token.c - make-token and getsystem. */
+#if !defined(_WIN32)
+#error "src/platform/win32/token.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/token.h"
 
 #include "sliver/log.h"

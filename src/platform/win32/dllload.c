@@ -1,4 +1,8 @@
 /* src/platform/win32/dllload.c - load a DLL into the implant process. */
+#if !defined(_WIN32)
+#error "src/platform/win32/dllload.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/dllload.h"
 
 #include "sliver/log.h"

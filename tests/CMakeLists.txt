@@ -3,6 +3,22 @@ target_link_libraries(test_config PRIVATE sliver_core)
 sliver_apply_warnings(test_config)
 add_test(NAME config_self_check COMMAND test_config)
 
+# These do not need the crypto build: keep them outside the IMPLANT_CRYPTO gate so a
+# no-crypto configuration still runs them.
+
+add_executable(test_wire unit/test_wire.c)
+target_link_libraries(test_wire PRIVATE sliver_core)
+if(MSVC)
+  target_compile_definitions(test_wire PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+sliver_apply_warnings(test_wire)
+add_test(NAME wire_vectors COMMAND test_wire)
+
+add_executable(test_platform unit/test_platform.c)
+target_link_libraries(test_platform PRIVATE sliver_core)
+sliver_apply_warnings(test_platform)
+add_test(NAME platform_units COMMAND test_platform)
+
 if(IMPLANT_CRYPTO)
   add_executable(test_crypto unit/test_crypto.c)
   target_link_libraries(test_crypto PRIVATE sliver_core)
@@ -12,14 +28,6 @@ if(IMPLANT_CRYPTO)
   endif()
   sliver_apply_warnings(test_crypto)
   add_test(NAME crypto_kat COMMAND test_crypto)
-
-  add_executable(test_wire unit/test_wire.c)
-  target_link_libraries(test_wire PRIVATE sliver_core)
-  if(MSVC)
-    target_compile_definitions(test_wire PRIVATE _CRT_SECURE_NO_WARNINGS)
-  endif()
-  sliver_apply_warnings(test_wire)
-  add_test(NAME wire_vectors COMMAND test_wire)
 
   add_executable(test_gzip unit/test_gzip.c)
   target_link_libraries(test_gzip PRIVATE sliver_core)
@@ -50,12 +58,7 @@ if(IMPLANT_CRYPTO)
   add_test(NAME encoders COMMAND test_encoders)
 
   # (platform units)
-  # Platform layer pure helpers: path normalisation, environment block, resolver list.
-  add_executable(test_platform unit/test_platform.c)
-  target_link_libraries(test_platform PRIVATE sliver_core)
-  sliver_apply_warnings(test_platform)
-  add_test(NAME platform_units COMMAND test_platform)
-  # The beacon result queue's backpressure contract lives in the artifact itself
+  # Platform layer pure helpers: path normalisation, environment block, resolver list.  # The beacon result queue's backpressure contract lives in the artifact itself
   # (it needs the real queue, the real platform condition variable and the real
   # thread wrapper), so run the implant binary in selftest mode.
   if(TARGET implant)

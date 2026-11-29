@@ -1,4 +1,8 @@
 /* src/platform/win32/privs.c - token privileges and integrity level. */
+#if !defined(_WIN32)
+#error "src/platform/win32/privs.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/privs.h"
 
 #include <windows.h>

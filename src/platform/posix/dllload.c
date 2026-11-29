@@ -1,4 +1,8 @@
 /* POSIX stub. */
+#if !!defined(_WIN32)
+#error "src/platform/posix/dllload.c must only be compiled for posix targets"
+#endif
+
 #include "sliver/dllload.h"
 
 int sliver_dll_load(const char *path, const char *entrypoint) {

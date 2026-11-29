@@ -1,4 +1,8 @@
 /* src/platform/win32/registry.c - registry operations for the RPC layer. */
+#if !defined(_WIN32)
+#error "src/platform/win32/registry.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/registry.h"
 
 #include "sliver/log.h"

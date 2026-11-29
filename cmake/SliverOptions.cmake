@@ -25,11 +25,25 @@ option(IMPLANT_STATIC_LINK "Fully static ELF link (-static); exe only"          
 set(SLIVER_HTTP_ENCODER "AUTO" CACHE STRING "HTTP session encoder: AUTO|NOP|BASE64|HEX|BASE32|GZIP")
 set_property(CACHE SLIVER_HTTP_ENCODER PROPERTY STRINGS AUTO NOP BASE64 HEX BASE32 GZIP)
 
-# Platform implementation directory (platform/<dir>/thread.c)
+# Platform implementation directory (platform/<dir>/thread.c).
+# A cache variable so a build can be pointed at a different implementation, with a value
+# check: a typo used to silently produce an implant with no platform sources at all.
 if(WIN32)
-  set(SLIVER_PLATFORM_DIR "win32")
+  set(SLIVER_PLATFORM_DIR_DEFAULT "win32")
 else()
-  set(SLIVER_PLATFORM_DIR "posix")
+  set(SLIVER_PLATFORM_DIR_DEFAULT "posix")
+endif()
+set(SLIVER_PLATFORM_DIR "${SLIVER_PLATFORM_DIR_DEFAULT}" CACHE STRING
+    "Platform implementation directory: win32 or posix")
+set_property(CACHE SLIVER_PLATFORM_DIR PROPERTY STRINGS win32 posix)
+if(NOT SLIVER_PLATFORM_DIR STREQUAL "win32" AND NOT SLIVER_PLATFORM_DIR STREQUAL "posix")
+  message(FATAL_ERROR
+    "SLIVER_PLATFORM_DIR='${SLIVER_PLATFORM_DIR}' is not a platform implementation "
+    "(expected 'win32' or 'posix')")
+endif()
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/${SLIVER_PLATFORM_DIR}/thread.c")
+  message(FATAL_ERROR
+    "SLIVER_PLATFORM_DIR='${SLIVER_PLATFORM_DIR}' has no src/platform/<dir>/thread.c")
 endif()
 
 # --- static runtime -------------------------------------------------------

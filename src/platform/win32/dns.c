@@ -1,4 +1,8 @@
 /* src/platform/win32/dns.c - system resolver discovery (GetAdaptersAddresses). */
+#if !defined(_WIN32)
+#error "src/platform/win32/dns.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/platform.h"
 
 #include <winsock2.h>

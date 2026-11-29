@@ -1,6 +1,10 @@
 /* src/platform/posix/proc.c - process list/terminate and environment (POSIX). */
 #define _POSIX_C_SOURCE 200809L
 
+#if !!defined(_WIN32)
+#error "src/platform/posix/proc.c must only be compiled for posix targets"
+#endif
+
 #include "sliver/platform.h"
 #include "sliver/proc.h"
 

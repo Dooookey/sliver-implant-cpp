@@ -1,4 +1,8 @@
 /* src/platform/win32/screenshot.c - screen capture encoded as PNG via WIC. */
+#if !defined(_WIN32)
+#error "src/platform/win32/screenshot.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/screenshot.h"
 
 #include <windows.h>

@@ -1,4 +1,8 @@
 /* src/platform/win32/net.c - blocking TCP sockets (Win32). */
+#if !defined(_WIN32)
+#error "src/platform/win32/net.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/platform.h"
 #include "sliver/proc.h"
 

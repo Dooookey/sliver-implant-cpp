@@ -10,6 +10,10 @@
  * already exited (use after free on every short lived worker). Both the creator
  * and the trampoline hold one reference; whoever drops the last one frees.
  */
+#if !defined(_WIN32)
+#error "src/platform/win32/thread.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/platform.h"
 
 #include <stdlib.h>

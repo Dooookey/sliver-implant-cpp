@@ -10,6 +10,10 @@
 #define _POSIX_C_SOURCE 200809L /* clock_gettime, nanosleep */
 #endif
 
+#if !!defined(_WIN32)
+#error "src/platform/posix/thread.c must only be compiled for posix targets"
+#endif
+
 #include "sliver/platform.h"
 
 #include <errno.h>

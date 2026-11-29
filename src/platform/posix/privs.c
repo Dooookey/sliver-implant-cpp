@@ -1,4 +1,8 @@
 /* POSIX stub: token privileges are a Windows concept. */
+#if !!defined(_WIN32)
+#error "src/platform/posix/privs.c must only be compiled for posix targets"
+#endif
+
 #include "sliver/privs.h"
 
 int sliver_getprivs(sliver_priv_t *out, int max, char *integrity, size_t integrity_cap,

@@ -4,6 +4,10 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#if !!defined(_WIN32)
+#error "src/platform/posix/net.c must only be compiled for posix targets"
+#endif
+
 #include "sliver/platform.h"
 #include "sliver/proc.h"
 
@@ -386,13 +390,17 @@ static int hex_addr_to_ip(const char *hex, int v6, char *out, size_t cap) {
     chunk[8] = 0;
     b[i] = (unsigned int)strtoul(chunk, NULL, 16);
   }
-  return snprintf(out, cap, "%04x:%04x:%04x:%04x", (b[0] >> 16) & 0xffff, b[0] & 0xffff,
-                  (b[1] >> 16) & 0xffff, b[1] & 0xffff) > 0
+  /* /proc/net/tcp6 stores four 32-bit words in host byte order; print all eight 16-bit
+   * groups. The old format printed only the first two words, so every IPv6 address came
+   * out truncated (and the callers passed v6 = 0, so they were parsed as IPv4). */
+  return snprintf(out, cap, "%04x:%04x:%04x:%04x:%04x:%04x:%04x:%04x", (b[0] >> 16) & 0xffff,
+                  b[0] & 0xffff, (b[1] >> 16) & 0xffff, b[1] & 0xffff, (b[2] >> 16) & 0xffff,
+                  b[2] & 0xffff, (b[3] >> 16) & 0xffff, b[3] & 0xffff) > 0
              ? 0
              : -1;
 }
 
-static int read_net_file(const char *path, const char *proto, sliver_sock_t *out, int max,
+static int read_net_file(const char *path, const char *proto, sliver_sock_t *out, int max, int v6,
                          int count) {
   FILE *f = fopen(path, "r");
   char line[512];
@@ -435,7 +443,7 @@ int sliver_net_sockets(sliver_sock_t *out, int max) {
   if (out == NULL || max <= 0) {
     return -1;
   }
-  count = read_net_file("/proc/net/tcp", "tcp", out, max, 0);
-  count = read_net_file("/proc/net/tcp6", "tcp6", out, max, count);
+  count = read_net_file("/proc/net/tcp", "tcp", out, max, 0, 0);
+  count = read_net_file("/proc/net/tcp6", "tcp6", out, max, 1, count);
   return count;
 }

@@ -1,4 +1,8 @@
 /* src/platform/win32/exec.c - capture a child process (Win32). */
+#if !defined(_WIN32)
+#error "src/platform/win32/exec.c must only be compiled for win32 targets"
+#endif
+
 #include "sliver/proc.h"
 #include "sliver/log.h"
 
@@ -391,6 +395,10 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
       env_block = NULL;
       if (attr != NULL) {
         (void)DeleteProcThreadAttributeList(attr);
+        /* HeapAlloc'd above: DeleteProcThreadAttributeList only releases the OS-side
+         * bookkeeping, so the block itself leaked on every failed --ppid execute. */
+        (void)HeapFree(GetProcessHeap(), 0, attr);
+        attr = NULL;
       }
       if (h_parent != NULL) {
         (void)CloseHandle(h_parent);
@@ -412,6 +420,10 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
   }
   if (attr != NULL) {
     (void)DeleteProcThreadAttributeList(attr);
+    /* Also free the block: the success path leaked one attribute list per spoofed
+     * execute, which is invisible until the implant has run for a while. */
+    (void)HeapFree(GetProcessHeap(), 0, attr);
+    attr = NULL;
   }
   if (h_parent != NULL) {
     (void)CloseHandle(h_parent);

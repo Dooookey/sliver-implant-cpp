@@ -1,3 +1,7 @@
+#if !!defined(_WIN32)
+#error "src/platform/posix/token.c must only be compiled for posix targets"
+#endif
+
 #include "sliver/token.h"
 
 int sliver_make_token(const char *u, const char *p, const char *d, uint32_t t) {
