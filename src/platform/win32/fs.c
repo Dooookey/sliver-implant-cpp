@@ -18,9 +18,21 @@ int sliver_fs_error_message(char *buf, size_t cap) {
     return -1;
   }
   buf[0] = '\0';
-  n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
-                     code, 0, buf, (DWORD)cap, NULL);
-  if (n == 0) {
+  {
+    WCHAR wbuf[512];
+    n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, code,
+                       0, wbuf, (DWORD)(sizeof(wbuf) / sizeof(wbuf[0])), NULL);
+    if (n != 0) {
+      /* FormatMessageA returns the message in the system ANSI code page (GBK on a
+       * Chinese Windows). protobuf `string` fields must be UTF-8, so a localized
+       * error text made the whole reply fail to unmarshal on the server - the
+       * operator saw "string field contains invalid UTF-8" instead of the reason. */
+      n = (DWORD)WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)n, buf, (int)cap - 1, NULL, NULL);
+      if (n > 0) {
+        buf[n < cap ? n : cap - 1] = '\0';
+        return 0;
+      }
+    }
     (void)snprintf(buf, cap, "error %lu", (unsigned long)code);
   }
   return 0;

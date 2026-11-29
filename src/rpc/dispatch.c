@@ -655,8 +655,35 @@ static void file_worker(void *arg) {
     default:
       break;
   }
-  if (rc == 0 && g_rpc_send != NULL) {
-    (void)g_rpc_send(job->envelope_id, type, resp.data, resp.len);
+  if (rc == 0) {
+    if (g_rpc_send != NULL) {
+      (void)g_rpc_send(job->envelope_id, type, resp.data, resp.len);
+    }
+  } else if (type != 0 && g_rpc_send != NULL) {
+    /* A failed cp/mv/chmod/chtimes used to produce no reply at all, so the operator
+     * saw an RPC timeout instead of the reason. Encode with the message own encoder:
+     * a bare Response body is not a valid Cp for the server unmarshal. */
+    sliver_buf_t err_buf;
+    const char *reason = "file operation failed (see the implant log)";
+    int erc = -1;
+
+    sliver_buf_init(&err_buf);
+    switch (job->kind) {
+      case FILE_JOB_CP:
+        erc = sliver_cp_encode(&err_buf, "", "", 0, reason);
+        break;
+      case FILE_JOB_MV:
+        erc = sliver_mv_encode(&err_buf, "", "", reason);
+        break;
+      default:
+        erc = sliver_empty_response_encode(&err_buf, reason);
+        break;
+    }
+    if (erc == 0) {
+      (void)g_rpc_send(job->envelope_id, type, err_buf.data, err_buf.len);
+      LOG_WARN("rpc: file job %d failed - error reply sent", job->kind);
+    }
+    sliver_buf_free(&err_buf);
   }
   sliver_buf_free(&resp);
   free(job->data);
