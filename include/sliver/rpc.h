@@ -98,8 +98,14 @@ int sliver_rpc_has_capability(unsigned cap);
 #endif
 
 #endif /* SLIVER_RPC_H */
+/* --- handler table introspection (tests) --------------------------------- */
+/* The table is the single place that maps a request message to its handler; these
+ * accessors let the unit tests assert its invariants (no duplicate req_type, every
+ * must-have row present on every platform, fn never NULL) without exporting the
+ * function pointers themselves. */
+size_t sliver_rpc_table_count(void);
 
-
-
-
-
+/* Fills req_type/resp_type for one row. Returns 0 on success, -1 when the index is
+ * out of range or the row has no handler. */
+int sliver_rpc_table_info(size_t index, uint32_t *req_type, uint32_t *resp_type,
+                          int *has_handler);

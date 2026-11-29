@@ -1847,24 +1847,26 @@ void sliver_rpc_dispatch(const sliver_envelope_t *req, sliver_rpc_result_t *resu
     return;
   }
 }
+/* --- handler table introspection (tests) --------------------------------- */
+size_t sliver_rpc_table_count(void) {
+  return sizeof(g_handlers) / sizeof(g_handlers[0]);
+}
 
+int sliver_rpc_table_info(size_t index, uint32_t *req_type, uint32_t *resp_type,
+                          int *has_handler) {
+  size_t count = sizeof(g_handlers) / sizeof(g_handlers[0]);
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+  if (index >= count) {
+    return -1;
+  }
+  if (req_type != NULL) {
+    *req_type = g_handlers[index].req_type;
+  }
+  if (resp_type != NULL) {
+    *resp_type = g_handlers[index].resp_type;
+  }
+  if (has_handler != NULL) {
+    *has_handler = g_handlers[index].fn != NULL;
+  }
+  return 0;
+}
