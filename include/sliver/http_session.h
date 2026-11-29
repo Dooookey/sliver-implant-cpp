@@ -49,6 +49,14 @@ typedef struct {
   size_t pending_cap;
   size_t pending_count;
   long long pending_since_ms;
+
+  /* The session loop flushes the queue at the top of every poll while the shell
+   * reader or an async worker may be appending and flushing at the same time. Two
+   * concurrent flushes clear the queue under each other, the server then sees a
+   * half-written batch and drops the session ("connection closed" in the field log
+   * right after "flushed 3 frames" / "flushed 0 frames"). This lock serialises the
+   * queue and the flush; the poll itself stays concurrent. */
+  void *flush_lock;
 } sliver_http_session_t;
 
 int sliver_http_session_init(sliver_http_session_t *s, const char *host, uint16_t port,

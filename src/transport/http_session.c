@@ -816,7 +816,36 @@ static void pending_clear(sliver_http_session_t *s) {
 }
 
 /* Writes every queued request in one burst, then drains their responses. */
+/* Lazily created; NULL when the platform cannot create it (then we run unlocked,
+ * exactly like before, instead of failing the session). */
+static sliver_mutex_t *flush_mutex(sliver_http_session_t *s) {
+  if (s == NULL) {
+    return NULL;
+  }
+  if (s->flush_lock == NULL) {
+    s->flush_lock = sliver_mutex_create();
+  }
+  return (sliver_mutex_t *)s->flush_lock;
+}
+
 static int session_flush(sliver_http_session_t *s) {
+  sliver_mutex_t *m;
+  int rc;
+
+  if (s == NULL) {
+    return -1;
+  }
+  m = flush_mutex(s);
+  if (m != NULL) {
+    sliver_mutex_lock(m);
+  }
+  rc = session_flush_locked(s);
+  if (m != NULL) {
+    sliver_mutex_unlock(m);
+  }
+  return rc;
+}
+static int session_flush_locked(sliver_http_session_t *s) {
   size_t offset = 0;
   size_t i;
   int bad = 0;
@@ -869,8 +898,12 @@ static int session_flush(sliver_http_session_t *s) {
             (unsigned)s->pending_len);
   pending_clear(s);
   if (bad) {
+    /* The batch did not go through (response timed out, or the listener rejected a
+     * frame). That is a transient transport hiccup, not a dead session: drop the
+     * batch and keep the poll alive, which is what the Go implant does. Tearing the
+     * session down here produced the field "connection closed" bursts. */
     conn_release(&s->post_conn);
-    return -1;
+    return 1;
   }
   return 0;
 }
@@ -1012,34 +1045,50 @@ int sliver_http_session_send(sliver_http_session_t *s, const void *envelope, siz
   /* Coalesce: a session profile batches frames that arrive together, a beacon
    * must not (its check-in has to hit the wire before the interval sleep). The
    * queue is capped so a stuck flush can never grow without bound. */
+  /* Queue-full flush happens outside the lock: session_flush() takes it. */
   if (s->pending_len + request_len > HTTP_SESSION_MAX_PENDING) {
     (void)session_flush(s);
   }
-  if (s->pending_len + request_len <= HTTP_SESSION_MAX_PENDING) {
-    unsigned char *grown;
-    if (s->pending_len + request_len > s->pending_cap) {
-      size_t want = s->pending_cap == 0 ? 16384 : s->pending_cap;
-      while (want < s->pending_len + request_len) {
-        want *= 2;
-      }
-      grown = (unsigned char *)realloc(s->pending, want);
-      if (grown == NULL) {
-        free(request);
-        return -1;
-      }
-      s->pending = grown;
-      s->pending_cap = want;
+  {
+    sliver_mutex_t *qm = flush_mutex(s);
+    if (qm != NULL) {
+      sliver_mutex_lock(qm);
     }
-    memcpy(s->pending + s->pending_len, request, request_len);
-    s->pending_len += request_len;
-    if (s->pending_count == 0) {
-      s->pending_since_ms = sliver_now_ms();
+    if (s->pending_len + request_len <= HTTP_SESSION_MAX_PENDING) {
+      unsigned char *grown;
+      if (s->pending_len + request_len > s->pending_cap) {
+        size_t want = s->pending_cap == 0 ? 16384 : s->pending_cap;
+        while (want < s->pending_len + request_len) {
+          want *= 2;
+        }
+        grown = (unsigned char *)realloc(s->pending, want);
+        if (grown == NULL) {
+          if (qm != NULL) {
+            sliver_mutex_unlock(qm);
+          }
+          free(request);
+          return -1;
+        }
+        s->pending = grown;
+        s->pending_cap = want;
+      }
+      memcpy(s->pending + s->pending_len, request, request_len);
+      s->pending_len += request_len;
+      if (s->pending_count == 0) {
+        s->pending_since_ms = sliver_now_ms();
+      }
+      s->pending_count++;
+    } else {
+      if (qm != NULL) {
+        sliver_mutex_unlock(qm);
+      }
+      free(request);
+      LOG_WARN("http-c2: send queue full, dropping a frame");
+      return -1;
     }
-    s->pending_count++;
-  } else {
-    free(request);
-    LOG_WARN("http-c2: send queue full, dropping a frame");
-    return -1;
+    if (qm != NULL) {
+      sliver_mutex_unlock(qm);
+    }
   }
   free(request);
 
@@ -1047,6 +1096,11 @@ int sliver_http_session_send(sliver_http_session_t *s, const void *envelope, siz
   if (sliver_config_is_beacon() || s->pending_count >= HTTP_SESSION_FLUSH_MAX_FRAMES ||
       now - s->pending_since_ms >= HTTP_SESSION_FLUSH_WINDOW_MS) {
     rc = session_flush(s);
+    if (rc > 0) {
+      /* Frames were dropped by a transient failure; the session survives. */
+      LOG_WARN("http-c2: batch dropped, session kept");
+      rc = 0;
+    }
   }
   return rc;
 }
@@ -1066,8 +1120,12 @@ int sliver_http_session_recv(sliver_http_session_t *s, sliver_buf_t *env_out) {
     return -1;
   }
   /* Anything queued went out before the poll: the poll may carry the answers. */
-  if (session_flush(s) != 0) {
-    return -1; /* the POST channel is gone: the caller must rebuild the session */
+  {
+    /* A transient flush failure must not end the session; only a fatal one does. */
+    int frc = session_flush(s);
+    if (frc < 0) {
+      return -1; /* the POST channel is gone: the caller must rebuild the session */
+    }
   }
   if (conn_open(s, 1, &s->poll_conn) != 0) {
     return -1;
@@ -1183,6 +1241,12 @@ void sliver_http_session_close(sliver_http_session_t *s) {
   conn_release(&s->poll_conn);
   free(s->pending);
   s->pending = NULL;
+  /* Reconnects re-init the struct with memset, which would drop this mutex and leak
+   * one handle per reconnect - over hours of flapping that is a slow fd leak. */
+  if (s->flush_lock != NULL) {
+    sliver_mutex_destroy((sliver_mutex_t *)s->flush_lock);
+    s->flush_lock = NULL;
+  }
   s->pending_cap = 0;
   s->established = 0;
   s->have_cookie = 0;
