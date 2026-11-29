@@ -25,7 +25,10 @@ int sliver_dns_parse_resolvers(const char *value, size_t value_len, char hosts[]
     size_t len;
     uint16_t port = 53;
 
-    while (comma < end && *comma != ',') {
+    /* Stop at a terminator as well: callers routinely pass strlen+1, and scanning
+     * up to that length would read one byte past a string literal (ASan caught
+     * exactly this in platform_units). */
+    while (comma < end && *comma != ',' && *comma != '\0') {
       comma++;
     }
     len = (size_t)(comma - p);

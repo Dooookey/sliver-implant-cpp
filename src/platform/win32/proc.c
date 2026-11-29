@@ -280,7 +280,17 @@ int sliver_process_dump(int32_t pid, unsigned char **out, size_t *out_len) {
     LOG_WARN("procdump: OpenProcess(%d) failed (%lu)", (int)pid, (unsigned long)GetLastError());
     return -1;
   }
-  (void)GetTempPathA(MAX_PATH, path);
+  {
+    /* GetTempPathA returns the required length on failure and leaves the buffer
+     * untouched: strlen() on it would read uninitialised stack and turn the
+     * MAX_PATH - strlen(path) expression into a huge size_t. */
+    DWORD tlen = GetTempPathA(MAX_PATH, path);
+    if (tlen == 0 || tlen >= MAX_PATH) {
+      path[0] = '.';
+      path[1] = '\\';
+      path[2] = '\0';
+    }
+  }
   (void)snprintf(path + strlen(path), MAX_PATH - strlen(path), "sliver-%d-%lu.mdmp", (int)pid,
                  (unsigned long)GetTickCount());
   file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);

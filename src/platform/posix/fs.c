@@ -1,4 +1,12 @@
 /* src/platform/posix/fs.c - POSIX filesystem helpers. */
+/* realpath() is XSI, not base POSIX: with only _POSIX_C_SOURCE a strict ANSI
+ * (-std=c11) build hides it, and the implicit declaration is treated as returning
+ * int. Ask for XSI 700 (which implies POSIX.1-2008) so this file works under any
+ * -std setting instead of depending on the build defaulting to gnu11. */
+#if !defined(_XOPEN_SOURCE) || (_XOPEN_SOURCE < 700)
+#undef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 700
+#endif
 #define _POSIX_C_SOURCE 200809L
 
 #include "sliver/fs.h"

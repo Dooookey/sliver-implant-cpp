@@ -189,7 +189,9 @@ char *sliver_build_env_block(const sliver_exec_env_t *env, size_t env_count) {
 
   for (size_t i = 0; i < env_count; ++i) {
     int n = snprintf(block + used, cap - used, "%s=%s", env[i].key, env[i].value);
-    if (n < 0 || (size_t)n >= cap - used - 2) {
+    /* Additive test: with used == cap-1 the old `cap - used - 2` underflowed to
+     * SIZE_MAX, so the check always passed and `used += n + 1` ran past the block. */
+    if (n < 0 || (size_t)n + 2 > cap - used) {
       break;
     }
     used += (size_t)n + 1;

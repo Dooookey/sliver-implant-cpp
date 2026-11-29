@@ -1435,7 +1435,73 @@ static int handle_spawn_dll(const sliver_envelope_t *req, sliver_buf_t *out) {
 }
 #endif
 
+#if !defined(_WIN32)
+/* --- POSIX counterparts -------------------------------------------------- */
+/* The substance of these handlers is platform agnostic (the platform layer provides
+ * sliver_env_set/unset and the table already carries a portable PING), but their
+ * definitions and rows were trapped inside `#if defined(_WIN32)`: a Linux implant
+ * answered no ping, could not be killed remotely and ignored setenv/unsetenv. */
+static void kill_exit_thread_posix(void *arg) {
+  (void)arg;
+  sliver_sleep_ms(1000); /* let the frame drain so the server's RPC returns */
+  exit(0);
+}
+
+static int handle_kill_session_posix(const sliver_envelope_t *req, sliver_buf_t *out) {
+  int32_t force = 0;
+  sliver_thread_t *th;
+
+  (void)out;
+  (void)sliver_terminate_req_decode(req->data, req->data_len, &force, &force);
+  th = sliver_thread_create(kill_exit_thread_posix, NULL);
+  if (th != NULL) {
+    sliver_thread_detach(th);
+  } else {
+    exit(0);
+  }
+  return -2; /* the reference implant never answers this message */
+}
+
+static int handle_setenv_posix(const sliver_envelope_t *req, sliver_buf_t *out) {
+  char key[512];
+  char value[4096];
+
+  if (sliver_setenv_req_decode(req->data, req->data_len, key, sizeof(key), value,
+                              sizeof(value)) != 0) {
+    return sliver_empty_response_encode(out, "setenv: missing variable");
+  }
+  if (sliver_env_set(key, value) != 0) {
+    return sliver_empty_response_encode(out, "setenv: cannot set the variable");
+  }
+  LOG_DEBUG("setenv: %s set (%u bytes)", key, (unsigned)strlen(value));
+  return sliver_empty_response_encode(out, NULL);
+}
+
+static int handle_unsetenv_posix(const sliver_envelope_t *req, sliver_buf_t *out) {
+  char name[512];
+
+  if (sliver_unsetenv_req_decode(req->data, req->data_len, name, sizeof(name)) != 0) {
+    return sliver_empty_response_encode(out, "unsetenv: missing variable name");
+  }
+  if (sliver_env_unset(name) != 0) {
+    return sliver_empty_response_encode(out, "unsetenv: cannot unset the variable");
+  }
+  LOG_DEBUG("unsetenv: %s", name);
+  return sliver_empty_response_encode(out, NULL);
+}
+
+static int handle_memfiles_unsupported_posix(const sliver_envelope_t *req, sliver_buf_t *out) {
+  (void)req;
+  return sliver_empty_response_encode(out,
+                                      "memfiles are not supported on this build "
+                                      "(the reference implements them with memfd on Linux)");
+}
+#endif /* !_WIN32 */
 static const rpc_entry_t g_handlers[] = {
+    /* PING is platform agnostic; it used to live inside the _WIN32 block, so a
+     * POSIX build answered no liveness probe at all (the server then declared the
+     * session dead while the implant was perfectly healthy). */
+    {SLIVER_MSG_PING, SLIVER_MSG_PING, handle_ping_impl},
     {SLIVER_MSG_LS_REQ, SLIVER_MSG_LS, sliver_rpc_handle_ls},
     {SLIVER_MSG_PWD_REQ, SLIVER_MSG_PWD, sliver_rpc_handle_pwd},
     {SLIVER_MSG_CD_REQ, SLIVER_MSG_PWD, sliver_rpc_handle_cd},
@@ -1476,7 +1542,6 @@ static const rpc_entry_t g_handlers[] = {
     {SLIVER_MSG_UNSET_ENV_REQ, SLIVER_MSG_UNSET_ENV, handle_unsetenv},
     {SLIVER_MSG_STOP_SERVICE_REQ, SLIVER_MSG_STOP_SERVICE, handle_service_stop},
     {SLIVER_MSG_REMOVE_SERVICE_REQ, SLIVER_MSG_REMOVE_SERVICE, handle_service_remove},
-    {SLIVER_MSG_PING, SLIVER_MSG_PING, handle_ping_impl},
     {SLIVER_MSG_KILL_SESSION_REQ, 0, handle_kill_session},
     {SLIVER_MSG_EXECUTE_WINDOWS_REQ, SLIVER_MSG_EXECUTE_WINDOWS, handle_execute_windows},
     {SLIVER_MSG_CHOWN_REQ, SLIVER_MSG_CHOWN, handle_chown},
@@ -1488,6 +1553,14 @@ static const rpc_entry_t g_handlers[] = {
     {SLIVER_MSG_START_SERVICE_BY_NAME_REQ, SLIVER_MSG_START_SERVICE_BY_NAME_REQ,
      handle_service_start},
     {SLIVER_MSG_REV_TO_SELF_REQ, SLIVER_MSG_REV_TO_SELF, handle_rev2self},
+#endif
+#if !defined(_WIN32)
+    {SLIVER_MSG_KILL_SESSION_REQ, 0, handle_kill_session_posix},
+    {SLIVER_MSG_SET_ENV_REQ, SLIVER_MSG_SET_ENV, handle_setenv_posix},
+    {SLIVER_MSG_UNSET_ENV_REQ, SLIVER_MSG_UNSET_ENV, handle_unsetenv_posix},
+    {SLIVER_MSG_MEMFILES_LIST_REQ, SLIVER_MSG_LS, handle_memfiles_unsupported_posix},
+    {SLIVER_MSG_MEMFILES_ADD_REQ, SLIVER_MSG_MEMFILES_ADD, handle_memfiles_unsupported_posix},
+    {SLIVER_MSG_MEMFILES_RM_REQ, SLIVER_MSG_MEMFILES_RM, handle_memfiles_unsupported_posix},
 #endif
 #if defined(_WIN32)
     {SLIVER_MSG_REGISTRY_READ_REQ, SLIVER_MSG_REGISTRY_READ_REQ, handle_reg_read},

@@ -111,6 +111,11 @@ int sliver_proc_list(sliver_proc_t **out, size_t *count) {
 void sliver_proc_free(sliver_proc_t *procs) { free(procs); }
 
 int sliver_proc_terminate(int32_t pid, int force) {
+  /* kill(0) signals the whole process group and kill(-1) every process this user
+   * owns; the decoder rejects those, this is the belt-and-braces check. */
+  if (pid <= 0) {
+    return -1;
+  }
   return kill((pid_t)pid, force ? SIGKILL : SIGTERM) == 0 ? 0 : -1;
 }
 

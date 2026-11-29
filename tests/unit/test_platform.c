@@ -141,7 +141,8 @@ static void test_dns_resolvers(void) {
     expect_int("resolvers port value", ports[0], 5353);
   }
 
-  n = sliver_dns_parse_resolvers("10.0.0.1:53,10.0.0.2:5353", 27, hosts, ports, 4);
+  n = sliver_dns_parse_resolvers("10.0.0.1:53,10.0.0.2:5353",
+                                        sizeof("10.0.0.1:53,10.0.0.2:5353") - 1, hosts, ports, 4);
   expect_int("resolvers list", n, 2);
   if (n == 2) {
     expect_str("resolvers list host 0", hosts[0], "10.0.0.1");

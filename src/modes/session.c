@@ -179,10 +179,28 @@ static int session_send_result(session_tx_t *tx, const sliver_envelope_t *envelo
                    "command output (e.g. redirect it to a file and download)",
                    (unsigned)result->message.len, (unsigned)tx->ch->max_envelope);
     LOG_WARN("session: %s", msg);
-    return sliver_empty_response_encode(&reply, msg) == 0 &&
-                   send_envelope(tx, reply.data, reply.len) == 0
-               ? 0
-               : -1;
+    /* The reply must be a full Envelope: the server correlates it with the pending
+     * RPC by envelope id, so a bare Response body is dropped and the operator still
+     * sees a 60 s timeout instead of the reason. */
+    if (sliver_empty_response_encode(&reply, msg) != 0) {
+      sliver_buf_free(&reply);
+      return -1;
+    }
+    {
+      sliver_buf_t wrapped;
+      int wrc;
+      sliver_buf_init(&wrapped);
+      wrc = sliver_envelope_encode(&wrapped, envelope->id, result->resp_type, reply.data,
+                                   reply.len);
+      sliver_buf_free(&reply);
+      if (wrc != 0) {
+        sliver_buf_free(&wrapped);
+        return -1;
+      }
+      wrc = send_envelope(tx, wrapped.data, wrapped.len);
+      sliver_buf_free(&wrapped);
+      return wrc == 0 ? 0 : -1;
+    }
   }
   if (sliver_envelope_encode(&reply, envelope->id, result->resp_type, result->message.data,
                              result->message.len) != 0 ||

@@ -12,6 +12,10 @@ static int buf_reserve(sliver_buf_t *b, size_t extra) {
   if (b->failed) {
     return -1;
   }
+  if (extra > SIZE_MAX - b->len) {
+    b->failed = 1;
+    return -1;
+  }
   need = b->len + extra;
   if (need <= b->cap) {
     return 0;
@@ -19,6 +23,10 @@ static int buf_reserve(sliver_buf_t *b, size_t extra) {
   {
     size_t cap = b->cap == 0 ? 128 : b->cap;
     while (cap < need) {
+      if (cap > SIZE_MAX / 2) {
+        cap = need;
+        break;
+      }
       cap *= 2;
     }
     grown = (uint8_t *)realloc(b->data, cap);
@@ -594,7 +602,12 @@ int sliver_terminate_req_decode(const void *data, size_t len, int32_t *pid, int 
       return -1;
     }
   }
-  return rc == 1 ? 0 : -1;
+  /* pid 0/-1 are process-group / all-process selectors for kill(2): a malformed or
+   * empty TerminateReq would otherwise signal the implant's own process group. */
+  if (rc != 1 || *pid <= 0) {
+    return -1;
+  }
+  return 0;
 }
 
 int sliver_terminate_encode(sliver_buf_t *out, int32_t pid, const char *err) {

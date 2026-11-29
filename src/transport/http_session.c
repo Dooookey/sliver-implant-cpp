@@ -425,6 +425,10 @@ static void session_absorb_cookie(sliver_http_session_t *s, const char *hdr_bloc
 /* Reads until the end of the header block; returns its length, or -1 on EOF. */
 static int conn_read_headers(session_conn_t *c, size_t *hdr_len_out) {
   size_t hdr_len = 0;
+
+  if (c == NULL || hdr_len_out == NULL) {
+    return -1;
+  }
   size_t scan;
 
   for (;;) {
@@ -891,7 +895,11 @@ static int session_flush_locked(sliver_http_session_t *s) {
       bad = 1;
     }
     if (!keep_alive) {
+      /* The peer closed after this reply: the remaining frames of the batch have no
+       * connection left. Stop reading here (a second conn_read_response would deref
+       * NULL) and keep them queued for the next flush. */
       conn_release(&s->post_conn);
+      break;
     }
   }
   LOG_DEBUG("http-c2: flushed %u frames (%u bytes)", (unsigned)s->pending_count,
@@ -929,6 +937,12 @@ int sliver_http_session_init(sliver_http_session_t *s, const char *host, uint16_
                  base_path != NULL && base_path[0] != '\0' ? base_path : "/");
   s->enc = session_pick_encoder();
   LOG_DEBUG("http-c2: session encoder %s", sliver_encoder_kind_name(s->enc));
+  /* Create the flush mutex here, on the single-threaded init path: a lazily created
+   * lock can be built twice by two threads that flush at the same moment, which
+   * silently defeats the serialisation it exists for. */
+  if (s->flush_lock == NULL) {
+    s->flush_lock = sliver_mutex_create();
+  }
   s->poll_timeout_ns = sliver_config_poll_timeout_ns();
   if (s->poll_timeout_ns <= 0) {
     /* Default so an idle poll does not spin: the listener answers 204 at once
