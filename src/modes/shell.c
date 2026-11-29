@@ -24,6 +24,12 @@
 #include "sliver/platform.h"
 #include "sliver/proc.h"
 
+/* Out-of-order inbound frames kept per tunnel, and the cap for one cached frame.
+ * Bounded: a peer that floods ahead of the window must not grow this without
+ * limit, and a shell line is small anyway. */
+#define SLIVER_SHELL_IN_WINDOW 64
+#define SLIVER_SHELL_IN_MAX_FRAME 8192u
+
 #define SLIVER_MAX_TUNNELS 8
 #define SLIVER_SHELL_READ_CHUNK 16384
 
@@ -34,6 +40,15 @@ typedef struct {
   uint64_t sequence;
   uint64_t read_sequence;
   sliver_mutex_t *seq_lock; /* guards sequence/read_sequence across reader + session */
+  /* Frames that arrived ahead of read_sequence (see the inbound handler). */
+  struct {
+    uint64_t seq;
+    unsigned char *data;
+    size_t len;
+    int closed;
+  } pending_in[SLIVER_SHELL_IN_WINDOW];
+  size_t pending_in_count;
+  uint64_t last_resend_ms;
   volatile int stop;
   int thread_running;
   int closing;
@@ -245,6 +260,70 @@ static size_t utf8_incomplete_tail(const unsigned char *b, size_t n) {
   return 0;
 }
 
+/* Frees every cached out-of-order frame. Called from the reader exit path and from
+ * tunnel_release, i.e. while the tunnel is being torn down. */
+static void tunnel_cache_free(shell_tunnel_t *t) {
+  size_t i;
+
+  if (t == NULL) {
+    return;
+  }
+  for (i = 0; i < t->pending_in_count; ++i) {
+    free(t->pending_in[i].data);
+    t->pending_in[i].data = NULL;
+    t->pending_in[i].len = 0;
+  }
+  t->pending_in_count = 0;
+}
+
+/* Stores one frame that is ahead of the window. Returns 0 on success, -1 when the
+ * window is full (the caller then asks the peer to resend instead of growing it). */
+static int tunnel_cache_put(shell_tunnel_t *t, const sliver_tunnel_data_t *td) {
+  unsigned char *copy;
+
+  if (t->pending_in_count >= SLIVER_SHELL_IN_WINDOW) {
+    return -1;
+  }
+  copy = NULL;
+  if (td->data_len != 0) {
+    if (td->data_len > SLIVER_SHELL_IN_MAX_FRAME) {
+      return -1; /* a shell line this big is not worth caching */
+    }
+    copy = (unsigned char *)malloc(td->data_len);
+    if (copy == NULL) {
+      return -1;
+    }
+    memcpy(copy, td->data, td->data_len);
+  }
+  t->pending_in[t->pending_in_count].seq = td->sequence;
+  t->pending_in[t->pending_in_count].data = copy;
+  t->pending_in[t->pending_in_count].len = td->data_len;
+  t->pending_in[t->pending_in_count].closed = td->closed != 0;
+  t->pending_in_count++;
+  return 0;
+}
+
+/* Removes and returns the cached frame with `seq` (caller frees .data). */
+static int tunnel_cache_take(shell_tunnel_t *t, uint64_t seq, unsigned char **data,
+                            size_t *len, int *closed) {
+  size_t i;
+
+  for (i = 0; i < t->pending_in_count; ++i) {
+    if (t->pending_in[i].seq == seq) {
+      *data = t->pending_in[i].data;
+      *len = t->pending_in[i].len;
+      *closed = t->pending_in[i].closed;
+      if (i + 1 < t->pending_in_count) {
+        memmove(&t->pending_in[i], &t->pending_in[i + 1],
+                (t->pending_in_count - i - 1) * sizeof(t->pending_in[0]));
+      }
+      t->pending_in_count--;
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void shell_reader_thread(void *arg) {
   shell_reader_arg_t *r = (shell_reader_arg_t *)arg;
   shell_tunnel_t *t = r->tunnel;
@@ -301,6 +380,7 @@ static void shell_reader_thread(void *arg) {
   }
   t->child = NULL;
   t->thread_running = 0;
+  tunnel_cache_free(t);
   if (t->seq_lock != NULL) {
     sliver_mutex_destroy(t->seq_lock);
     t->seq_lock = NULL;
@@ -462,38 +542,78 @@ int sliver_rpc_handle_tunnel_data(const sliver_envelope_t *req, sliver_buf_t *ou
     int do_close = 0;
     int is_gap = 0;
 
+    /* In-order frames are written immediately and drain the cache; frames ahead of
+     * the window are cached so a single lost frame does not silence the tunnel. */
+    unsigned char *ready[SLIVER_SHELL_IN_WINDOW];
+    size_t ready_len[SLIVER_SHELL_IN_WINDOW];
+    int ready_closed[SLIVER_SHELL_IN_WINDOW];
+    size_t ready_count = 0;
+    int resend = 0;
+    size_t k;
+
     if (t->seq_lock != NULL) {
       sliver_mutex_lock(t->seq_lock);
     }
     want = t->read_sequence;
     if (td.sequence == want) {
-      do_write = td.data_len != 0;
-      do_close = td.closed != 0;
+      ready[ready_count] = NULL;
+      ready_len[ready_count] = td.data_len;
+      ready_closed[ready_count] = td.closed != 0;
+      ready_count++;
+      t->read_sequence++;
+      /* Drain everything that was waiting for this frame. */
+      for (;;) {
+        unsigned char *data = NULL;
+        size_t len = 0;
+        int closed = 0;
+        if (!tunnel_cache_take(t, t->read_sequence, &data, &len, &closed)) {
+          break;
+        }
+        if (ready_count < SLIVER_SHELL_IN_WINDOW) {
+          ready[ready_count] = data;
+          ready_len[ready_count] = len;
+          ready_closed[ready_count] = closed;
+          ready_count++;
+        } else {
+          free(data);
+        }
+        t->read_sequence++;
+      }
     } else if (td.sequence > want) {
+      if (tunnel_cache_put(t, &td) != 0) {
+        resend = 1; /* window full or frame too big: ask for a resend instead */
+      }
       is_gap = 1;
+    }
+    /* A gap that is still open after a second means the peer's copy is gone too:
+     * ask again, but never more than once per second. */
+    if (t->pending_in_count != 0) {
+      uint64_t now = (uint64_t)sliver_now_ms();
+      if (now - t->last_resend_ms >= 1000) {
+        t->last_resend_ms = now;
+        resend = 1;
+      }
     }
     if (t->seq_lock != NULL) {
       sliver_mutex_unlock(t->seq_lock);
     }
 
-    if (do_write) {
-      (void)sliver_child_write(t->child, td.data, td.data_len);
-    }
-    if (do_close) {
-      sliver_child_close_stdin(t->child);
-    }
-    if (do_write || do_close) {
-      if (t->seq_lock != NULL) {
-        sliver_mutex_lock(t->seq_lock);
+    for (k = 0; k < ready_count; ++k) {
+      if (ready_len[k] != 0) {
+        const void *payload = (k == 0 && ready[k] == NULL) ? td.data : ready[k];
+        (void)sliver_child_write(t->child, payload, ready_len[k]);
       }
-      t->read_sequence++;
-      if (t->seq_lock != NULL) {
-        sliver_mutex_unlock(t->seq_lock);
+      if (ready_closed[k]) {
+        sliver_child_close_stdin(t->child);
       }
+      free(ready[k]); /* NULL for the frame that came in this call */
     }
     if (is_gap) {
-      LOG_DEBUG("tunnel: gap on id=%llu (want %llu got %llu)", (unsigned long long)t->id,
-                (unsigned long long)want, (unsigned long long)td.sequence);
+      LOG_DEBUG("tunnel: gap on id=%llu (want %llu got %llu, cached %u)",
+                (unsigned long long)t->id, (unsigned long long)want,
+                (unsigned long long)td.sequence, (unsigned)t->pending_in_count);
+    }
+    if (resend) {
       (void)send_tunnel_resend(t);
     }
   }
