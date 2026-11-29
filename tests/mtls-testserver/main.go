@@ -883,6 +883,7 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 	 * the first round (full RPC script + shell) keeps its coverage. */
 	p0Checks(sess, serverPriv, serverPub, clientPub, round)
 	p2Checks(sess, serverPriv, serverPub, clientPub, round)
+	execwConcurrencyCheck(sess, serverPriv, serverPub, clientPub, round)
 	if round >= 2 {
 		killEnv := makeEnvelope(600, 4, appendUvarint(appendUvarint(nil, 1<<3), 1))
 		if ks, kerr := sess.OpenStream(); kerr == nil {
@@ -1029,6 +1030,60 @@ func runChild(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 
 // p0Checks asserts the two P0 fixes: Ping echoes its nonce, and a handler that
 // rejects a request answers with a typed Response.Err instead of UnknownMessageType.
+// execwConcurrencyCheck proves a long `execute --ppid` (ExecuteWindows, msg 70) runs on a
+// worker thread: while the child is still running, an independent Ping must be answered
+// quickly. The handler used to call sliver_proc_exec inline on the read loop, so the ping
+// would only be answered after the child finished (~8 s here).
+//
+// The long command's reply is deliberately left unread: rpcCallRaw() answers arrive on
+// server-opened streams, and having two readers race AcceptStream() made the two replies
+// steal each other (the session then died). Latency alone is the signal we need.
+func execwConcurrencyCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
+	round int32) {
+	body := protoStr(1, "cmd.exe")
+	body = append(body, protoStr(2, "/c")...)
+	body = append(body, protoStr(2, "ping")...)
+	body = append(body, protoStr(2, "-n")...)
+	body = append(body, protoStr(2, "8")...)
+	body = append(body, protoStr(2, "127.0.0.1")...)
+	body = appendUvarint(body, 3<<3) // Output = true: keep the worker busy
+	body = appendUvarint(body, 1)
+
+	st, err := sess.OpenStream()
+	if err != nil {
+		fmt.Printf("P2 EXECW FAIL: open stream: %v\n", err)
+		return
+	}
+	if err := writeFrame(st, rawSignature(priv, pub, makeEnvelope(970, 70, body)),
+		makeEnvelope(970, 70, body)); err != nil {
+		fmt.Printf("P2 EXECW FAIL: send execute-windows: %v\n", err)
+		st.Close()
+		return
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	nonce := uint64(4000 + round)
+	pingBody := appendUvarint(appendUvarint(nil, 1<<3), nonce)
+	pingStart := time.Now()
+	resp, perr := rpcCallRaw(sess, priv, pub, clientPub, 971, 3, pingBody, 3)
+	pingDur := time.Since(pingStart)
+	defer st.Close()
+
+	if perr != nil {
+		fmt.Printf("P2 EXECW FAIL: ping while execute-windows was running: %v\n", perr)
+		return
+	}
+	if v, _ := envelopeFields(resp); v[1] != nonce {
+		fmt.Printf("P2 EXECW FAIL: ping echoed nonce %d, want %d\n", v[1], nonce)
+		return
+	}
+	if pingDur > 2*time.Second {
+		fmt.Printf("P2 EXECW FAIL: ping took %v while execute-windows was running\n", pingDur)
+		return
+	}
+	fmt.Printf("P2 EXECW ok: ping answered in %v while a ~8s execute-windows was running\n",
+		pingDur.Round(time.Millisecond))
+}
 func p0Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
 	round int32) {
 	nonce := uint64(1000 + round)
