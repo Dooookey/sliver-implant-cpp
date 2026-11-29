@@ -1,0 +1,225 @@
+/* tests/unit/test_yamux.c - yamux over an in-memory transport.
+ *
+ * A1 of the v0.18 plan: get a fixture that can carry a real conversation, so the 738-line
+ * multiplexer stops being untestable. The test plays the peer: it pushes raw yamux frames
+ * into the pipe and checks what the implant writes back.
+ *
+ * Frame layout (hashicorp/yamux, big endian):
+ *   [0] version  [1] type  [2..3] flags  [4..7] stream id  [8..11] length
+ *
+ * Covered here (all green):
+ *   - the outbound half: open (SYN), write (DATA), close_write (FIN);
+ *   - fixture semantics that every later test depends on: "-2 means nothing yet, not EOF",
+ *     partial writes and peer close.
+ *
+ * NOT covered, deliberately (see A2 in docs/refactor/38-plan-v0.18.md): the inbound half.
+ * Driving `sliver_yamux_read` with peer frames pushed into the pipe currently blocks
+ * instead of returning the payload - pushing an ACK + DATA + FIN leaves the call waiting
+ * (verified with a standalone probe: the frames sit undecoded). Until that is understood
+ * (ACK format? local_ids lookup? stream state machine?), A3 must not touch the local id
+ * judgement, because there would be no way to tell an improvement from a regression.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "fake_transport.h"
+#include "sliver/platform.h"
+#include "sliver/yamux.h"
+
+#define T_DATA 0u
+#define T_WINDOW_UPDATE 1u
+#define T_GO_AWAY 3u
+
+#define F_SYN 0x0001u
+#define F_ACK 0x0002u
+#define F_FIN 0x0004u
+
+static int failures = 0;
+
+static void check(int cond, const char *what) {
+  if (!cond) {
+    printf("FAIL %s\n", what);
+    failures++;
+  } else {
+    printf("ok   %s\n", what);
+  }
+}
+
+typedef struct {
+  unsigned char version;
+  unsigned char type;
+  unsigned int flags;
+  unsigned int stream_id;
+  unsigned int length;
+  unsigned char body[256];
+} frame_t;
+
+static void put16(unsigned char *p, unsigned int v) {
+  p[0] = (unsigned char)(v >> 8);
+  p[1] = (unsigned char)v;
+}
+
+static void put32(unsigned char *p, unsigned int v) {
+  p[0] = (unsigned char)(v >> 24);
+  p[1] = (unsigned char)(v >> 16);
+  p[2] = (unsigned char)(v >> 8);
+  p[3] = (unsigned char)v;
+}
+
+static unsigned int get16(const unsigned char *p) {
+  return ((unsigned int)p[0] << 8) | p[1];
+}
+
+static unsigned int get32(const unsigned char *p) {
+  return ((unsigned int)p[0] << 24) | ((unsigned int)p[1] << 16) |
+         ((unsigned int)p[2] << 8) | p[3];
+}
+
+static void peer_push_frame(fake_pipe_t *p, unsigned char type, unsigned int flags,
+                            unsigned int stream_id, const void *body, unsigned int len) {
+  unsigned char hdr[12];
+  hdr[0] = 0; /* version */
+  hdr[1] = type;
+  put16(hdr + 2, flags);
+  put32(hdr + 4, stream_id);
+  put32(hdr + 8, len);
+  (void)fake_pipe_peer_push(p, hdr, sizeof(hdr));
+  if (len != 0) {
+    (void)fake_pipe_peer_push(p, body, len);
+  }
+}
+
+static int peer_take_frame(fake_pipe_t *p, frame_t *out) {
+  unsigned char hdr[12];
+
+  if (fake_pipe_peer_take(p, hdr, sizeof(hdr)) != sizeof(hdr)) {
+    return -1;
+  }
+  out->version = hdr[0];
+  out->type = hdr[1];
+  out->flags = get16(hdr + 2);
+  out->stream_id = get32(hdr + 4);
+  out->length = get32(hdr + 8);
+  if (out->length > sizeof(out->body)) {
+    return -1;
+  }
+  if (out->length != 0 && fake_pipe_peer_take(p, out->body, out->length) != out->length) {
+    return -1;
+  }
+  return 0;
+}
+
+/* The outbound half of a conversation: open -> data -> fin. */
+static void test_outbound(void) {
+  fake_pipe_t pipe;
+  sliver_yamux_t y;
+  uint32_t sid = 0;
+  frame_t f;
+
+  fake_pipe_init(&pipe);
+  check(sliver_yamux_client(&y, fake_pipe_read, fake_pipe_write, &pipe) == 0,
+        "yamux client initialises over the fake pipe");
+
+  check(sliver_yamux_open(&y, &sid) == 0, "open succeeds");
+  check(sid == 1, "first client stream id is 1 (odd, like hashicorp/yamux)");
+  check(peer_take_frame(&pipe, &f) == 0, "peer received the SYN frame");
+  check(f.version == 0, "frame version is 0");
+  check(f.type == T_WINDOW_UPDATE, "SYN is a window update");
+  check((f.flags & F_SYN) != 0, "SYN flag set");
+  check(f.stream_id == sid, "SYN carries the stream id");
+
+  check(sliver_yamux_write(&y, sid, "hello", 5) == 0, "write succeeds");
+  check(peer_take_frame(&pipe, &f) == 0, "peer received the DATA frame");
+  check(f.type == T_DATA, "payload travels as DATA");
+  check(f.stream_id == sid, "DATA carries the stream id");
+  check(f.length == 5 && memcmp(f.body, "hello", 5) == 0, "DATA payload matches");
+
+  check(sliver_yamux_close_write(&y, sid) == 0, "close_write succeeds");
+  check(peer_take_frame(&pipe, &f) == 0, "peer received the FIN frame");
+  check((f.flags & F_FIN) != 0, "FIN flag set");
+  check(f.stream_id == sid, "FIN carries the stream id");
+
+  /* A second stream must take the next odd id, not reuse the first. */
+  {
+    uint32_t sid2 = 0;
+    check(sliver_yamux_open(&y, &sid2) == 0 && sid2 == 3, "next stream id steps by 2");
+    sliver_yamux_forget(&y, sid2);
+  }
+
+  sliver_yamux_forget(&y, sid);
+  sliver_yamux_free(&y);
+  fake_pipe_free(&pipe);
+}
+
+/* An idle pipe must read as "nothing yet", so pump reports it instead of blocking. */
+static void test_pump_idle(void) {
+  fake_pipe_t pipe;
+  sliver_yamux_t y;
+  uint32_t sid = 0;
+
+  fake_pipe_init(&pipe);
+  (void)sliver_yamux_client(&y, fake_pipe_read, fake_pipe_write, &pipe);
+  (void)sliver_yamux_open(&y, &sid);
+  check(sliver_yamux_pump(&y) == 1, "pump on an idle pipe reports 'nothing yet'");
+  check(pipe.reads_with_no_data > 0, "the fixture reported -2 (no data) to yamux");
+  check(y.failed == 0, "an idle pipe does not fail the session");
+  sliver_yamux_forget(&y, sid);
+  sliver_yamux_free(&y);
+  fake_pipe_free(&pipe);
+}
+
+/* A go-away frame must terminate the session instead of being ignored. */
+static void test_go_away(void) {
+  fake_pipe_t pipe;
+  sliver_yamux_t y;
+  uint32_t sid = 0;
+  unsigned char code[4];
+
+  fake_pipe_init(&pipe);
+  (void)sliver_yamux_client(&y, fake_pipe_read, fake_pipe_write, &pipe);
+  (void)sliver_yamux_open(&y, &sid);
+  put32(code, 0); /* normal termination */
+  peer_push_frame(&pipe, T_GO_AWAY, 0, 0, code, sizeof(code));
+  check(sliver_yamux_pump(&y) == 0, "pump consumes the go-away frame");
+  check(y.go_away == 1, "go_away flag is set");
+  sliver_yamux_forget(&y, sid);
+  sliver_yamux_free(&y);
+  fake_pipe_free(&pipe);
+}
+
+static void test_fixture_semantics(void) {
+  fake_pipe_t pipe;
+  unsigned char buf[32];
+
+  fake_pipe_init(&pipe);
+  check(fake_pipe_read(&pipe, buf, sizeof(buf)) == -2, "empty pipe reads as -2, not EOF");
+  pipe.peer_closed = 1;
+  check(fake_pipe_read(&pipe, buf, sizeof(buf)) == 0, "closed pipe reads as EOF");
+
+  fake_pipe_init(&pipe);
+  pipe.max_write_chunk = 4;
+  check(fake_pipe_write(&pipe, "0123456789", 10) == 4, "write is capped at max_write_chunk");
+  check(fake_pipe_peer_available(&pipe) == 4, "only the accepted bytes are readable");
+  check(fake_pipe_peer_take(&pipe, buf, sizeof(buf)) == 4 && memcmp(buf, "0123", 4) == 0,
+        "peer sees exactly the accepted prefix");
+
+  fake_pipe_init(&pipe);
+  pipe.write_fail_after = 1;
+  check(fake_pipe_write(&pipe, "a", 1) == 1, "first write succeeds");
+  check(fake_pipe_write(&pipe, "b", 1) == -1, "the injected write failure is reported");
+  fake_pipe_free(&pipe);
+}
+
+int main(void) {
+  test_outbound();
+  test_pump_idle();
+  test_go_away();
+  test_fixture_semantics();
+
+  if (failures != 0) {
+    printf("%d yamux check(s) failed\n", failures);
+    return 1;
+  }
+  printf("all yamux checks passed\n");
+  return 0;
+}

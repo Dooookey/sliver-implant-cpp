@@ -83,7 +83,7 @@ add_test(NAME reconnect_backoff COMMAND test_reconnect)
 # ("Not Run") even though it was built.
 foreach(_test_target test_config test_crypto test_wire test_gzip test_cipher
                      test_age_keyex test_encoders test_platform test_beacon_queue
-                     test_refcount test_rpc_table test_proto_reject test_reconnect)
+                     test_refcount test_rpc_table test_proto_reject test_reconnect test_yamux)
   if(TARGET ${_test_target})
     set_target_properties(${_test_target} PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -93,3 +93,10 @@ foreach(_test_target test_config test_crypto test_wire test_gzip test_cipher
       RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}/bin")
   endif()
 endforeach()
+# yamux had no tests because everything went through TLS; it now runs over an in-memory
+# transport (tests/unit/fake_transport.c) so a full open/data/ack/FIN conversation and the
+# failure modes (-2 "nothing yet", partial writes, peer close) are reproducible.
+add_executable(test_yamux unit/test_yamux.c unit/fake_transport.c)
+target_link_libraries(test_yamux PRIVATE sliver_core)
+sliver_apply_warnings(test_yamux)
+add_test(NAME yamux_units COMMAND test_yamux)
