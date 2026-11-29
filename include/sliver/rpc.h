@@ -48,7 +48,6 @@ int sliver_rpc_handle_terminate(const sliver_envelope_t *req, sliver_buf_t *out)
 int sliver_rpc_handle_env(const sliver_envelope_t *req, sliver_buf_t *out);
 int sliver_rpc_handle_download(const sliver_envelope_t *req, sliver_buf_t *out);
 int sliver_rpc_handle_upload(const sliver_envelope_t *req, sliver_buf_t *out);
-int sliver_rpc_handle_execute(const sliver_envelope_t *req, sliver_buf_t *out);
 int sliver_rpc_handle_shell(const sliver_envelope_t *req, sliver_buf_t *out);
 int sliver_rpc_handle_tunnel_data(const sliver_envelope_t *req, sliver_buf_t *out);
 int sliver_rpc_handle_tunnel_close(const sliver_envelope_t *req, sliver_buf_t *out);

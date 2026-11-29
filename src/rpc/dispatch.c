@@ -969,32 +969,6 @@ static int grep_file(const char *path, const char *pattern, sliver_grep_hit_t *h
   return count;
 }
 
-static int handle_grep(const sliver_envelope_t *req, sliver_buf_t *out) {
-  char pattern[256];
-  char path[512];
-  int recursive = 0;
-  int before = 0;
-  int after = 0;
-  sliver_grep_hit_t hits[128];
-  static char lines[128][512];
-  int n;
-
-  if (sliver_grep_req_decode(req->data, req->data_len, pattern, sizeof(pattern), path, sizeof(path),
-                             &recursive, &before, &after) != 0) {
-    return -1;
-  }
-  (void)before;
-  (void)after;
-  if (pattern[0] == 0 || path[0] == 0) {
-    return sliver_grep_encode(out, path, path, NULL, 0, "grep: missing pattern or path");
-  }
-  n = grep_file(path, pattern, hits, lines, 128);
-  LOG_DEBUG("rpc: grep %s for %s -> %d hit(s)", path, pattern, n);
-  if (n < 0) {
-    return sliver_grep_encode(out, path, path, NULL, 0, "grep: cannot read path");
-  }
-  return sliver_grep_encode(out, path, path, hits, n, NULL);
-}
 
 
 /* --- services ----------------------------------------------------------- */
