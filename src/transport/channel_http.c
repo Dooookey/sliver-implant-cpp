@@ -16,6 +16,7 @@
  * signatures are the real authentication).
  */
 #include "sliver/channel.h"
+#include "sliver/refcount.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,6 +58,8 @@ typedef struct {
   size_t param_count;
   unsigned long long rng;
   unsigned long long nonce_counter;
+  /* In-flight sends (a session results worker posts from its own thread). */
+  sliver_refcount_t refcount;
 } http_channel_t;
 
 /* One request/response connection: plain TCP or TLS. */
@@ -782,13 +785,31 @@ int sliver_channel_http_dial(const char *c2_url, const char *age_private_key,
   c->recv = http_session_recv_cb;
   c->poll = http_poll;
   c->close = http_session_close_cb;
+  sliver_refcount_init(&h->refcount);
+  c->refcount = &h->refcount; /* opt in: sliver_channel_free waits on it */
   c->state = h;
 
   *out = c;
   return 0;
 }
 /* --- session-backed vtable (H3) ------------------------------------------ */
+/* Pins the channel state for one send: a reconnect may tear the session down from the
+ * loop thread while this worker is inside the HTTP request. */
 static int http_session_send_cb(sliver_channel_t *c, const void *envelope, size_t len) {
+  sliver_refcount_t *rc = (sliver_refcount_t *)c->refcount;
+  int result;
+
+  if (rc != NULL && !sliver_refcount_acquire(rc)) {
+    return -1; /* closing: drop the frame instead of racing the teardown */
+  }
+  result = http_session_send_inner(c, envelope, len);
+  if (rc != NULL) {
+    (void)sliver_refcount_release(rc);
+  }
+  return result;
+}
+
+static int http_session_send_inner(sliver_channel_t *c, const void *envelope, size_t len) {
   http_channel_t *h = (http_channel_t *)c->state;
   return sliver_http_session_send(&h->sess, envelope, len);
 }

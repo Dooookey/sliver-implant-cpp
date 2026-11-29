@@ -28,6 +28,7 @@
  * instead of guessing.
  */
 #include "sliver/channel.h"
+#include "sliver/refcount.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +66,11 @@ typedef struct {
   size_t subdata_space;
   uint16_t txid;
   int established;
+  /* In-flight sends from worker threads (async exec, shell reader). */
+  sliver_refcount_t refcount;
+  /* send and recv share the txid counter and the UDP sockets, so they must never run
+   * concurrently: a worker POST used to eat the loop's answer and drop the frame. */
+  sliver_mutex_t *io_lock;
 } dns_chan_t;
 
 /* --- DNS packet plumbing ------------------------------------------------- */
@@ -577,7 +583,16 @@ static int dns_send_envelope(dns_chan_t *d, const void *envelope, size_t len) {
   uint32_t id;
   int rc;
 
+  if (d->io_lock == NULL) {
+    d->io_lock = sliver_mutex_create();
+  }
+  if (d->io_lock != NULL) {
+    sliver_mutex_lock(d->io_lock);
+  }
   if (!d->established) {
+    if (d->io_lock != NULL) {
+      sliver_mutex_unlock(d->io_lock);
+    }
     return -1;
   }
   if (sliver_cipher_encrypt(d->key, envelope, len, &cipher, &cipher_len) != 0) {
@@ -585,11 +600,41 @@ static int dns_send_envelope(dns_chan_t *d, const void *envelope, size_t len) {
   }
   id = (d->msg_count++ << 24) | d->session_id;
   rc = dns_one_message(d, SLIVER_DNS_DATA_FROM_IMPLANT, id, cipher, cipher_len, 1, 0, NULL, 0, NULL);
+  if (rc != 0) {
+    /* Chunks are fire-and-forget, so one lost fragment leaves the server with an
+     * incomplete message and the operator sees a silent loss. Resending the whole
+     * message is safe (the server reassembles by start/stop/size, duplicates just
+     * overwrite) and costs one extra round trip only on failure. */
+    LOG_WARN("dns: message %u failed, resending the whole envelope once", (unsigned)id);
+    rc = dns_one_message(d, SLIVER_DNS_DATA_FROM_IMPLANT, id, cipher, cipher_len, 1, 0, NULL,
+                         0, NULL);
+  }
   free(cipher);
+  if (d->io_lock != NULL) {
+    sliver_mutex_unlock(d->io_lock);
+  }
   return rc;
 }
 
+/* Same lock as the send path: recv owns the txid counter and the sockets while it
+ * polls, so a worker send must not interleave with it. */
 static int dns_recv_envelope(dns_chan_t *d, sliver_buf_t *env_out) {
+  int rc;
+
+  if (d->io_lock == NULL) {
+    d->io_lock = sliver_mutex_create();
+  }
+  if (d->io_lock != NULL) {
+    sliver_mutex_lock(d->io_lock);
+  }
+  rc = dns_recv_inner(d, env_out);
+  if (d->io_lock != NULL) {
+    sliver_mutex_unlock(d->io_lock);
+  }
+  return rc;
+}
+
+static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out) {
   unsigned char nonce[8];
   unsigned char resp[DNS_MAX_PACKET];
   size_t resp_len = 0;
@@ -780,7 +825,22 @@ static const char *dns_describe(sliver_channel_t *c) {
   return "dns (udp/txt)";
 }
 
+/* Pins the DNS session state for one send; same reasoning as the HTTP channel. */
 static int dns_send_cb(sliver_channel_t *c, const void *envelope, size_t len) {
+  sliver_refcount_t *rc = (sliver_refcount_t *)c->refcount;
+  int result;
+
+  if (rc != NULL && !sliver_refcount_acquire(rc)) {
+    return -1;
+  }
+  result = dns_send_inner(c, envelope, len);
+  if (rc != NULL) {
+    (void)sliver_refcount_release(rc);
+  }
+  return result;
+}
+
+static int dns_send_inner(sliver_channel_t *c, const void *envelope, size_t len) {
   dns_chan_t *d = (dns_chan_t *)c->state;
   return dns_send_envelope(d, envelope, len);
 }
@@ -1057,6 +1117,8 @@ int sliver_channel_dns_dial(const char *c2_url, const char *age_private_key,
   c->recv = dns_recv_cb;
   c->poll = dns_poll_cb;
   c->close = dns_close_cb;
+  sliver_refcount_init(&d->refcount);
+  c->refcount = &d->refcount; /* opt in: sliver_channel_free waits on it */
   c->state = d;
   *out = c;
   return 0;
