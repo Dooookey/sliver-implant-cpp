@@ -83,30 +83,38 @@ static int io_read_body(sliver_yamux_t *y, void *buf, size_t len) {
 
 static int io_write_full(sliver_yamux_t *y, const void *buf, size_t len) {
   size_t sent = 0;
-  int retries = 0;
+  uint64_t deadline;
+  unsigned backoff_ms = 1;
 
+  if (y->failed || y->go_away) {
+    return -1;
+  }
+  /* Time budget, not a retry count: one -2 can already have consumed the socket
+   * send timeout, so counting iterations says nothing about how long we block. */
+  deadline = sliver_now_ms() + SLIVER_YAMUX_WRITE_TIMEOUT_MS;
   while (sent < len) {
     long n = y->write_fn(y->ctx, (const uint8_t *)buf + sent, len - sent);
     if (n == -2) {
-      /* Transient WANT_READ/WANT_WRITE: retry the same bytes. The 5 s bound matches
-       * the socket send timeout; a peer that is momentarily not reading (or an
-       * mbedTLS post-handshake read) clears within this window. */
-      if (++retries > 5000) {
+      /* Transient WANT_READ/WANT_WRITE: retry the same bytes. */
+      if (sliver_now_ms() >= deadline) {
+        LOG_ERROR("yamux: write stalled for %u ms (%u/%u bytes)", SLIVER_YAMUX_WRITE_TIMEOUT_MS,
+                  (unsigned)sent, (unsigned)len);
         return -1;
       }
-      sliver_sleep_ms(1);
+      sliver_sleep_ms(backoff_ms);
+      if (backoff_ms < 8) {
+        backoff_ms *= 2;
+      }
       continue;
     }
     if (n <= 0) {
       return -1;
     }
-    retries = 0;
+    backoff_ms = 1;
     sent += (size_t)n;
   }
   return 0;
-}
-
-static int send_frame(sliver_yamux_t *y, uint8_t type, uint16_t flags, uint32_t stream_id,
+}static int send_frame(sliver_yamux_t *y, uint8_t type, uint16_t flags, uint32_t stream_id,
                       const void *payload, uint32_t length) {
   uint8_t header[12];
   int rc;
@@ -125,16 +133,18 @@ static int send_frame(sliver_yamux_t *y, uint8_t type, uint16_t flags, uint32_t 
     rc = io_write_full(y, payload, length);
   }
   if (rc != 0) {
-    LOG_ERROR("yamux: io_write_full failed (type %u, stream %u, len %u)", type, stream_id,
-              length);
+    /* Half a frame is already on the wire, so the byte stream can never be
+     * resynchronised: mark the whole session failed instead of letting the next
+     * frame be interleaved into the remains. The channel then reconnects. */
+    LOG_ERROR("yamux: io_write_full failed (type %u, stream %u, len %u) - session marked failed",
+              type, stream_id, length);
+    y->failed = 1;
   }
   if (y->write_lock != NULL) {
     sliver_mutex_unlock(y->write_lock);
   }
   return rc;
-}
-
-static void release_stream(sliver_yamux_stream_t *s) {
+}static void release_stream(sliver_yamux_stream_t *s) {
   if (s == NULL || !s->used) {
     return;
   }
@@ -654,6 +664,43 @@ void sliver_yamux_forget(sliver_yamux_t *y, uint32_t stream_id) {
   release_stream(find_stream(y, stream_id));
   if (y->streams_lock != NULL) {
     sliver_mutex_unlock(y->streams_lock);
+  }
+}
+
+int sliver_yamux_accept_timeout(sliver_yamux_t *y, uint32_t *stream_id, int timeout_ms) {
+  uint64_t deadline;
+
+  if (y == NULL || stream_id == NULL) {
+    return -1;
+  }
+  deadline = sliver_now_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 0);
+  for (;;) {
+    int have = 0;
+    int rc;
+
+    if (y->failed || y->go_away) {
+      return -1;
+    }
+    if (y->streams_lock != NULL) {
+      sliver_mutex_lock(y->streams_lock);
+    }
+    have = pending_pop(y, stream_id);
+    if (y->streams_lock != NULL) {
+      sliver_mutex_unlock(y->streams_lock);
+    }
+    if (have) {
+      return 0;
+    }
+    rc = sliver_yamux_pump(y);
+    if (rc < 0) {
+      return -1;
+    }
+    if (timeout_ms > 0 && sliver_now_ms() >= deadline) {
+      return 1; /* nothing in time: the caller keeps looping */
+    }
+    if (rc == 1) {
+      sliver_sleep_ms(2);
+    }
   }
 }
 

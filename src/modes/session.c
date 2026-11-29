@@ -151,7 +151,16 @@ static void heartbeat_thread(void *arg) {
       if (sliver_ping_encode(&ping, 31337) == 0 &&
           sliver_envelope_encode(&env, 0, SLIVER_MSG_PING, ping.data, ping.len) == 0) {
         if (send_envelope(tx, env.data, env.len) != 0) {
-          LOG_WARN("session: heartbeat send failed");
+          /* The link is half-open (NAT dropped it, peer gone): the reader is parked in
+           * a blocking accept and would never notice, so shut the channel down here and
+           * let the loop fail its way into a reconnect. */
+          LOG_WARN("session: heartbeat send failed - closing the channel to force a reconnect");
+          tx->stop = 1;
+          tx->closed = 1;
+          if (tx->ch != NULL && tx->ch->close != NULL) {
+            tx->ch->close(tx->ch);
+          }
+          break;
         } else {
           LOG_DEBUG("session: heartbeat ping sent");
         }

@@ -102,6 +102,11 @@ int sliver_yamux_pump(sliver_yamux_t *y);
 /* Blocks until the peer opens a stream; returns 0 and its id on success. */
 int sliver_yamux_accept(sliver_yamux_t *y, uint32_t *stream_id);
 
+/* Accept with a deadline: 0 = accepted, 1 = nothing yet (retry), -1 = dead. The
+ * session loop uses the "nothing yet" answer to stay responsive: a half-open link
+ * (NAT silently dropping packets) is otherwise never noticed while it waits. */
+int sliver_yamux_accept_timeout(sliver_yamux_t *y, uint32_t *stream_id, int timeout_ms);
+
 #ifdef __cplusplus
 }
 #endif
