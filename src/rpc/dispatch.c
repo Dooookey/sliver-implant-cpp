@@ -79,9 +79,25 @@ int sliver_rpc_handle_ls(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   exists = sliver_fs_exists(path);
 
-  ctx.files = (sliver_file_info_t *)calloc(SLIVER_LS_MAX_ENTRIES, sizeof(sliver_file_info_t));
-  ctx.count = 0;
-  ctx.cap = SLIVER_LS_MAX_ENTRIES;
+  /* Cap the listing by what the transport can actually carry: on a 48 KiB budget a
+   * 4096-entry listing would be built (2.4 MB) only to be refused at send time. */
+  {
+    size_t entries = SLIVER_LS_MAX_ENTRIES;
+    size_t limit = sliver_rpc_reply_limit();
+    if (limit != 0) {
+      size_t per_entry = sizeof(sliver_file_info_t) + 3 * 128; /* name/path/link + tags */
+      size_t capped = limit / per_entry;
+      if (capped == 0) {
+        capped = 1;
+      }
+      if (capped < entries) {
+        entries = capped;
+      }
+    }
+    ctx.files = (sliver_file_info_t *)calloc(entries, sizeof(sliver_file_info_t));
+    ctx.count = 0;
+    ctx.cap = entries;
+  }
   ctx.overflow = 0;
   if (ctx.files == NULL) {
     return -1;
@@ -407,12 +423,12 @@ static void execute_worker(void *arg) {
      * directory listing; answer with an explicit error instead of a timeout. Both
      * branches must reach the send below: an earlier version encoded the error but
      * only sent inside the success branch, so the operator saw nothing at all. */
-    if (sliver_rpc_reply_limit() != 0 && out_buf.len > sliver_rpc_reply_limit()) {
+    if (sliver_rpc_reply_limit() != 0 && (out_buf.len + err_buf.len) > sliver_rpc_reply_limit()) {
       char limit_err[192];
       (void)snprintf(limit_err, sizeof(limit_err),
                      "output too large for this transport (%u bytes, limit %u); redirect it "
                      "to a file and download, or filter it on the target",
-                     (unsigned)out_buf.len, (unsigned)sliver_rpc_reply_limit());
+                     (unsigned)(out_buf.len + err_buf.len), (unsigned)sliver_rpc_reply_limit());
       LOG_WARN("exec: %s", limit_err);
       sliver_buf_free(&out_buf);
       sliver_buf_init(&out_buf);

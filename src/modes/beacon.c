@@ -52,6 +52,9 @@ static sliver_buf_t g_pending[SLIVER_BEACON_MAX_PENDING];
 /* Delivery attempts per slot: a frame the transport refuses (or that does not fit)
  * must not sit at the head forever and block every later result. */
 static unsigned g_pending_attempts[SLIVER_BEACON_MAX_PENDING];
+/* 1 = RPC/task result, 0 = buffered shell output. RPC results may evict shell frames
+ * when the queue is full: a shell burst must not starve command results. */
+static unsigned char g_pending_kind[SLIVER_BEACON_MAX_PENDING];
 #define SLIVER_BEACON_MAX_ATTEMPTS 3u
 static size_t g_pending_count = 0;
 static sliver_mutex_t *g_pending_lock = NULL;
@@ -76,8 +79,39 @@ static int pending_push(sliver_buf_t *env) {
   if (g_pending_count < SLIVER_BEACON_MAX_PENDING) {
     g_pending[g_pending_count] = *env;
     g_pending_attempts[g_pending_count] = 0;
+    g_pending_kind[g_pending_count] = 1; /* RPC / task result */
     g_pending_count++;
     rc = 0;
+  } else {
+    /* Full of shell output: an RPC result still gets in by evicting the oldest
+     * buffered shell frame, so a shell burst cannot starve command results. */
+    size_t i;
+    size_t victim = g_pending_count;
+    for (i = 0; i < g_pending_count; ++i) {
+      if (g_pending_kind[i] == 0) {
+        victim = i;
+        break;
+      }
+    }
+    if (victim < g_pending_count) {
+      LOG_WARN("beacon: queue full of shell output, dropping %u bytes to queue an RPC result",
+               (unsigned)g_pending[victim].len);
+      sliver_buf_free(&g_pending[victim]);
+      if (victim + 1 < g_pending_count) {
+        memmove(&g_pending[victim], &g_pending[victim + 1],
+                (g_pending_count - victim - 1) * sizeof(g_pending[0]));
+        memmove(&g_pending_attempts[victim], &g_pending_attempts[victim + 1],
+                (g_pending_count - victim - 1) * sizeof(g_pending_attempts[0]));
+        memmove(&g_pending_kind[victim], &g_pending_kind[victim + 1],
+                (g_pending_count - victim - 1) * sizeof(g_pending_kind[0]));
+      }
+      g_pending_count--;
+      g_pending[g_pending_count] = *env;
+      g_pending_attempts[g_pending_count] = 0;
+      g_pending_kind[g_pending_count] = 1;
+      g_pending_count++;
+      rc = 0;
+    }
   }
   if (g_pending_lock != NULL) {
     sliver_mutex_unlock(g_pending_lock);
@@ -106,6 +140,7 @@ static int pending_push_blocking(sliver_buf_t *env) {
   }
   g_pending[g_pending_count] = *env;
   g_pending_attempts[g_pending_count] = 0;
+  g_pending_kind[g_pending_count] = 0; /* buffered shell output */
   g_pending_count++;
   sliver_mutex_unlock(g_pending_lock);
   return 0;
@@ -167,6 +202,8 @@ static size_t pending_note_failure(size_t n) {
       memmove(&g_pending[0], &g_pending[1], (g_pending_count - 1) * sizeof(g_pending[0]));
       memmove(&g_pending_attempts[0], &g_pending_attempts[1],
               (g_pending_count - 1) * sizeof(g_pending_attempts[0]));
+      memmove(&g_pending_kind[0], &g_pending_kind[1],
+              (g_pending_count - 1) * sizeof(g_pending_kind[0]));
     }
     g_pending_count--;
     evicted++;
@@ -230,6 +267,8 @@ static void pending_drop(size_t n) {
     memmove(&g_pending[0], &g_pending[n], (g_pending_count - n) * sizeof(g_pending[0]));
     memmove(&g_pending_attempts[0], &g_pending_attempts[n],
             (g_pending_count - n) * sizeof(g_pending_attempts[0]));
+    memmove(&g_pending_kind[0], &g_pending_kind[n],
+            (g_pending_count - n) * sizeof(g_pending_kind[0]));
   }
   g_pending_count -= n;
   if (n != 0 && g_pending_space != NULL) {
@@ -344,13 +383,30 @@ static void beacon_dispatch_task(const sliver_envelope_t *task) {
 }
 
 /* One check-in round trip. Returns 0 on success. */
+static int64_t beacon_next_checkin_now(void) {
+  long long interval_ns = sliver_runtime_beacon_interval_ns();
+  long long jitter_ns = sliver_runtime_beacon_jitter_ns();
+  long long total = interval_ns + (jitter_ns > 0 ? jitter_ns : 0);
+
+  if (total <= 0) {
+    total = SLIVER_BEACON_DEFAULT_INTERVAL_NS;
+  }
+  return total / 1000000000LL;
+}
+
+/* `next_in` is the value the server handed back last round (0 when it did not); it
+ * wins for one round, otherwise the cadence is recomputed from the runtime settings
+ * so a Reconfigure takes effect. */
 static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
-                          int64_t next_checkin) {
+                          int64_t *next_in) {
   sliver_channel_t *ch = NULL;
   char err[256];
   size_t to_send;
   sliver_buf_t batch[SLIVER_BEACON_MAX_PENDING];
   int rc = 0;
+  /* The value the server handed back last round wins once; otherwise the cadence is
+   * recomputed so a Reconfigure takes effect instead of drifting forever. */
+  int64_t next_checkin = (*next_in > 0) ? *next_in : beacon_next_checkin_now();
 
   err[0] = '\0';
   if (sliver_channel_dial(cfg->url, cfg->host, cfg->port, cfg->ca_pem, cfg->cert_pem, cfg->key_pem,
@@ -443,6 +499,11 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
           size_t i;
           if (task_count != 0) {
             LOG_DEBUG("beacon: %u task(s) received", (unsigned)task_count);
+          }
+          if (next > 0) {
+            *next_in = next; /* the server paces the next round */
+          } else {
+            *next_in = 0;
           }
           for (i = 0; i < task_count; ++i) {
             beacon_dispatch_task(&tasks[i]);
@@ -742,6 +803,6 @@ int sliver_beacon_run(const char *argv0) {
       sleep_ms = 1000;
     }
     sliver_sleep_ms((uint32_t)sleep_ms);
-    (void)beacon_checkin(&cfg, id, next_checkin);
+    (void)beacon_checkin(&cfg, id, &next_checkin);
   }
 }
