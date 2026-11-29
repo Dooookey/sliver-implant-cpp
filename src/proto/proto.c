@@ -161,8 +161,17 @@ void sliver_reader_init(sliver_reader_t *r, const void *data, size_t len) {
 int sliver_reader_varint(sliver_reader_t *r, uint64_t *value) {
   uint64_t result = 0;
   int shift = 0;
-  while (r->pos < r->len && shift < 64) {
+  int bytes = 0;
+
+  while (r->pos < r->len && bytes < 10) {
     uint8_t byte = r->data[r->pos++];
+    bytes++;
+    /* 10 bytes is the most a uint64 varint can need; the last byte only carries the
+     * 64th bit, so anything above it is an out-of-range value that used to wrap. */
+    if (bytes == 10 && (byte & 0x7e) != 0) {
+      r->failed = 1;
+      return -1;
+    }
     result |= (uint64_t)(byte & 0x7f) << shift;
     if ((byte & 0x80) == 0) {
       *value = result;
@@ -176,14 +185,29 @@ int sliver_reader_varint(sliver_reader_t *r, uint64_t *value) {
 
 int sliver_reader_next(sliver_reader_t *r, uint32_t *field, uint32_t *wire_type) {
   uint64_t key;
+  uint64_t number;
+
   if (r->failed || r->pos >= r->len) {
     return 1; /* end of message */
   }
   if (sliver_reader_varint(r, &key) != 0) {
     return -1;
   }
-  *field = (uint32_t)(key >> 3);
+  number = key >> 3;
+  /* Field 0 and fields past 2^29-1 are invalid. The old cast onto uint32_t silently
+   * aliased them onto a legitimate field number, so a decoy message could be read as a
+   * different field than the Go side sees (a parser differential). */
+  if (number == 0 || number > 0x1FFFFFFFu) {
+    r->failed = 1;
+    return -1;
+  }
   *wire_type = (uint32_t)(key & 7);
+  /* 3/4 are the deprecated group encodings (we never emit them), 6/7 are invalid. */
+  if (*wire_type == 3 || *wire_type == 4 || *wire_type == 6 || *wire_type == 7) {
+    r->failed = 1;
+    return -1;
+  }
+  *field = (uint32_t)number;
   return 0;
 }
 

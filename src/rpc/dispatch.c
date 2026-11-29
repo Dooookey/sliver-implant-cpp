@@ -1852,9 +1852,13 @@ void sliver_rpc_dispatch(const sliver_envelope_t *req, sliver_rpc_result_t *resu
           result->resp_type = g_handlers[i].resp_type;
         }
       } else {
-        /* No response type (async / fire-and-forget): nothing sensible to send. */
-        LOG_ERROR("rpc: handler for type %u failed (no response type)", req->type);
+        /* Fire-and-forget row: there is no response type to answer on, and replying
+         * UnknownMessageType would tell the server "this implant does not know the
+         * message" - a lie that hides the real failure. Stay silent and log instead. */
+        LOG_ERROR("rpc: handler for type %u failed (fire-and-forget row, no reply sent)",
+                  req->type);
         result->handled = 0;
+        result->no_response = 1;
         result->resp_type = 0;
         sliver_buf_free(&result->message);
         sliver_buf_init(&result->message);

@@ -122,10 +122,46 @@ static void test_response_types(void) {
         "KILL_SESSION_REQ is fire-and-forget");
 }
 
+
+static void test_fire_and_forget_rows(void) {
+  /* Rows with resp_type == 0 must be exactly the known fire-and-forget set: a new row
+   * without a response type would silently answer nothing to a request that expects a
+   * reply (and a failure there can only be logged, not reported). */
+  static const uint32_t allowed[] = {SLIVER_MSG_TUNNEL_DATA, SLIVER_MSG_TUNNEL_CLOSE,
+                                     SLIVER_MSG_SHELL_RESIZE_REQ,
+                                     SLIVER_MSG_KILL_SESSION_REQ};
+  size_t count = sliver_rpc_table_count();
+  size_t i;
+
+  for (i = 0; i < count; ++i) {
+    uint32_t req = 0;
+    uint32_t resp = 0;
+    size_t k;
+    int known = 0;
+
+    if (sliver_rpc_table_info(i, &req, &resp, NULL) != 0 || resp != 0) {
+      continue;
+    }
+    for (k = 0; k < sizeof(allowed) / sizeof(allowed[0]); ++k) {
+      if (req == allowed[k]) {
+        known = 1;
+        break;
+      }
+    }
+    if (!known) {
+      char what[96];
+      (void)snprintf(what, sizeof(what),
+                     "req_type %u has no response type but is not a known fire-and-forget row",
+                     (unsigned)req);
+      check(0, what);
+    }
+  }
+}
 int main(void) {
   test_rows_present();
   test_no_duplicates();
   test_response_types();
+  test_fire_and_forget_rows();
 
   printf("table rows: %u\n", (unsigned)sliver_rpc_table_count());
   if (failures != 0) {
