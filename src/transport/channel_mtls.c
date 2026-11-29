@@ -146,8 +146,13 @@ static int mtls_recv(sliver_channel_t *c, sliver_buf_t *env_out) {
   (void)sliver_yamux_close_write(&m->yamux, sid);
   if (rc != 0) {
     LOG_WARN("mtls: bad frame on stream %u", sid);
+    sliver_yamux_forget(&m->yamux, sid);
     return -1;
   }
+  /* One envelope per stream: release the slot now instead of waiting for the peer's FIN.
+   * Without this the 1024-entry table filled up over a long run and the allocator's
+   * fallback started recycling slots that still had unread data. */
+  sliver_yamux_forget(&m->yamux, sid);
   return 0;
 }
 

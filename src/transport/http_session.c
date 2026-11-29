@@ -1371,7 +1371,13 @@ void sliver_http_session_close(sliver_http_session_t *s) {
   if (s == NULL) {
     return;
   }
-  /* Best effort: whatever is still queued goes out before the link is torn down. */
+  /* Best effort, but bounded: session_flush() drains up to 8 responses with the normal
+   * per-response timeout (15 s each), so a teardown on the reconnect path used to stall
+   * for minutes. Give the existing connection a 1 s budget; a failure just drops the
+   * batch, which the reconnect would have done anyway. */
+  if (s->post_conn != NULL) {
+    ((session_conn_t *)s->post_conn)->timeout_ms = 1000;
+  }
   (void)session_flush(s);
   conn_release(&s->post_conn);
   conn_release(&s->poll_conn);

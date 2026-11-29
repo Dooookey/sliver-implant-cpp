@@ -699,7 +699,18 @@ static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out) {
     if (blob == NULL) {
       return -1;
     }
-    for (start = 0; start < manifest.size; start += DNS_TXT_CHUNK_BYTES) {
+    /* Total budget for the whole downstream payload: chunks are fetched one query at a
+     * time, so a 4 MiB message used to hold the session for ~23k round trips. On expiry
+     * the message is dropped (the session stays alive; the caller polls again). */
+    {
+      uint64_t fetch_deadline = sliver_now_ms() + 30000;
+      for (start = 0; start < manifest.size; start += DNS_TXT_CHUNK_BYTES) {
+        if (sliver_now_ms() >= fetch_deadline) {
+          LOG_WARN("dns: payload fetch exceeded 30 s at %u/%u bytes, dropping the message",
+                   (unsigned)start, (unsigned)manifest.size);
+          free(blob);
+          return 1; /* idle: the session is fine, this message is lost */
+        }
       size_t stop = start + DNS_TXT_CHUNK_BYTES;
       sliver_dns_msg_t req;
       sliver_buf_t raw2;
@@ -751,7 +762,8 @@ static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out) {
         memcpy(blob + start, chunk.data, chunk_len);
       }
       got += chunk_len;
-    }
+      }
+    } /* end of the fetch budget block */
     if (got != manifest.size) {
       LOG_WARN("dns: reassembled %u of %u bytes", (unsigned)got, (unsigned)manifest.size);
       free(blob);
