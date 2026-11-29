@@ -49,6 +49,10 @@
  * So backpressure only ever parks a producer thread; the check-in loop keeps
  * draining once per interval and wakes the producer after each drop. */
 static sliver_buf_t g_pending[SLIVER_BEACON_MAX_PENDING];
+/* Delivery attempts per slot: a frame the transport refuses (or that does not fit)
+ * must not sit at the head forever and block every later result. */
+static unsigned g_pending_attempts[SLIVER_BEACON_MAX_PENDING];
+#define SLIVER_BEACON_MAX_ATTEMPTS 3u
 static size_t g_pending_count = 0;
 static sliver_mutex_t *g_pending_lock = NULL;
 static sliver_cond_t *g_pending_space = NULL; /* signalled after a drain */
@@ -70,7 +74,9 @@ static int pending_push(sliver_buf_t *env) {
     sliver_mutex_lock(g_pending_lock);
   }
   if (g_pending_count < SLIVER_BEACON_MAX_PENDING) {
-    g_pending[g_pending_count++] = *env;
+    g_pending[g_pending_count] = *env;
+    g_pending_attempts[g_pending_count] = 0;
+    g_pending_count++;
     rc = 0;
   }
   if (g_pending_lock != NULL) {
@@ -98,7 +104,9 @@ static int pending_push_blocking(sliver_buf_t *env) {
     sliver_mutex_unlock(g_pending_lock);
     return -1;
   }
-  g_pending[g_pending_count++] = *env;
+  g_pending[g_pending_count] = *env;
+  g_pending_attempts[g_pending_count] = 0;
+  g_pending_count++;
   sliver_mutex_unlock(g_pending_lock);
   return 0;
 }
@@ -135,6 +143,76 @@ static size_t pending_take(sliver_buf_t *out, size_t max) {
   return n;
 }
 
+/* Charges one failed delivery attempt to the first `n` frames and drops the ones that
+ * exhausted their budget. Returns how many frames were evicted. Called after a failed
+ * send: keeping them forever would make every later check-in retry the same batch. */
+static size_t pending_note_failure(size_t n) {
+  size_t evicted = 0;
+  size_t i;
+
+  if (g_pending_lock != NULL) {
+    sliver_mutex_lock(g_pending_lock);
+  }
+  if (n > g_pending_count) {
+    n = g_pending_count;
+  }
+  for (i = 0; i < n; ++i) {
+    g_pending_attempts[i]++;
+  }
+  while (g_pending_count > 0 && g_pending_attempts[0] >= SLIVER_BEACON_MAX_ATTEMPTS) {
+    LOG_ERROR("beacon: dropping a result after %u failed deliveries (%u bytes)",
+              (unsigned)g_pending_attempts[0], (unsigned)g_pending[0].len);
+    sliver_buf_free(&g_pending[0]);
+    if (g_pending_count > 1) {
+      memmove(&g_pending[0], &g_pending[1], (g_pending_count - 1) * sizeof(g_pending[0]));
+      memmove(&g_pending_attempts[0], &g_pending_attempts[1],
+              (g_pending_count - 1) * sizeof(g_pending_attempts[0]));
+    }
+    g_pending_count--;
+    evicted++;
+  }
+  if (evicted != 0 && g_pending_space != NULL) {
+    sliver_cond_broadcast(g_pending_space);
+  }
+  if (g_pending_lock != NULL) {
+    sliver_mutex_unlock(g_pending_lock);
+  }
+  return evicted;
+}
+
+/* Replaces an oversized frame with a small Response.Err frame of the same id/type:
+ * the transport cannot carry the original, and silently dropping it would leave the
+ * server waiting for an RPC that never answers. Returns 0 when `out` holds the
+ * replacement, -1 when the frame cannot even be decoded (caller drops it). */
+static int pending_shrink_frame(const sliver_buf_t *env, size_t limit, sliver_buf_t *out) {
+  sliver_envelope_t parsed;
+  sliver_buf_t body;
+
+  if (env == NULL || out == NULL) {
+    return -1;
+  }
+  sliver_buf_init(out);
+  if (sliver_envelope_decode(env->data, env->len, &parsed) != 0) {
+    return -1;
+  }
+  sliver_buf_init(&body);
+  if (sliver_empty_response_encode(&body,
+                                   "result too large for this transport; redirect it to a "
+                                   "file and download, or filter it on the target") != 0) {
+    sliver_buf_free(&body);
+    return -1;
+  }
+  if (sliver_envelope_encode(out, parsed.id, parsed.type, body.data, body.len) != 0) {
+    sliver_buf_free(&body);
+    sliver_buf_free(out);
+    return -1;
+  }
+  sliver_buf_free(&body);
+  LOG_WARN("beacon: frame %u bytes > transport budget %u, sent an error reply instead",
+           (unsigned)env->len, (unsigned)limit);
+  return 0;
+}
+
 /* Drops the first n entries (they were just delivered) and wakes the producers
  * parked on the backpressure condition. */
 static void pending_drop(size_t n) {
@@ -150,6 +228,8 @@ static void pending_drop(size_t n) {
   }
   if (n < g_pending_count) {
     memmove(&g_pending[0], &g_pending[n], (g_pending_count - n) * sizeof(g_pending[0]));
+    memmove(&g_pending_attempts[0], &g_pending_attempts[n],
+            (g_pending_count - n) * sizeof(g_pending_attempts[0]));
   }
   g_pending_count -= n;
   if (n != 0 && g_pending_space != NULL) {
@@ -289,6 +369,26 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
   {
     sliver_buf_t tasks_env;
     sliver_buf_t env;
+    sliver_buf_t replaced[SLIVER_BEACON_MAX_PENDING];
+    size_t replaced_count = 0;
+    size_t i;
+
+    memset(replaced, 0, sizeof(replaced));
+    /* A frame the transport cannot carry would otherwise sit at the head of the
+     * queue forever and block every later result: replace it with a small error
+     * reply of the same id/type (the queue keeps the original and frees it on drop;
+     * we only free the replacements we allocated). */
+    if (ch->max_envelope != 0) {
+      for (i = 0; i < to_send; ++i) {
+        if (batch[i].len > ch->max_envelope) {
+          sliver_buf_t shrunk;
+          if (pending_shrink_frame(&batch[i], ch->max_envelope, &shrunk) == 0) {
+            batch[i] = shrunk;
+            replaced[replaced_count++] = shrunk;
+          }
+        }
+      }
+    }
     sliver_buf_init(&tasks_env);
     sliver_buf_init(&env);
     if (sliver_beacon_tasks_encode(&tasks_env, id, next_checkin, batch, to_send) == 0 &&
@@ -297,7 +397,16 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
       if (ch->send(ch, env.data, env.len) == 0) {
         pending_drop(to_send);
         LOG_DEBUG("beacon: check-in sent (%u results)", (unsigned)to_send);
+      } else {
+        /* Keep the frames, but charge the attempt: a result the transport refuses
+         * three times is dropped instead of pinning the queue for the whole run. */
+        size_t evicted = pending_note_failure(to_send);
+        LOG_WARN("beacon: check-in send failed (%u results pending, %u evicted)",
+                 (unsigned)pending_count(), (unsigned)evicted);
       }
+    }
+    for (i = 0; i < replaced_count; ++i) {
+      sliver_buf_free(&replaced[i]);
     }
     sliver_buf_free(&tasks_env);
     sliver_buf_free(&env);
@@ -353,6 +462,9 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
 
   rc = 0;
   sliver_sleep_ms(SLIVER_BEACON_GRACE_MS);
+  /* Release any producer parked on the backpressure condition: without this a
+   * shell reader stays blocked forever when the beacon loop exits. */
+  pending_stop();
   sliver_channel_free(ch);
   return rc;
 }
@@ -505,8 +617,44 @@ int sliver_beacon_queue_selftest(void) {
     pending_drop(pending_count());
   }
 
+  /* 5) a frame the transport keeps refusing is evicted instead of pinning the head of
+   * the queue (the field symptom was "beacon online but no results ever arrive"). */
+  {
+    sliver_buf_t env;
+    size_t evicted;
+
+    sliver_buf_init(&env);
+    if (sliver_envelope_encode(&env, 2000, SLIVER_MSG_TUNNEL_DATA, "e", 1) == 0) {
+      if (pending_push(&env) != 0) {
+        LOG_ERROR("beacon queue selftest: push for the eviction case failed");
+        failures++;
+      } else {
+        evicted = pending_note_failure(1);
+        if (evicted != 0 || pending_count() != 1) {
+          LOG_ERROR("beacon queue selftest: evicted after 1 attempt (evicted=%u left=%u)",
+                    (unsigned)evicted, (unsigned)pending_count());
+          failures++;
+        }
+        evicted = pending_note_failure(1);
+        if (evicted != 0 || pending_count() != 1) {
+          LOG_ERROR("beacon queue selftest: evicted after 2 attempts (evicted=%u left=%u)",
+                    (unsigned)evicted, (unsigned)pending_count());
+          failures++;
+        }
+        evicted = pending_note_failure(1);
+        if (evicted != 1 || pending_count() != 0) {
+          LOG_ERROR("beacon queue selftest: not evicted after 3 attempts (evicted=%u left=%u)",
+                    (unsigned)evicted, (unsigned)pending_count());
+          failures++;
+        }
+        pending_drop(pending_count());
+      }
+    }
+  }
+
   if (failures == 0) {
-    LOG_INFO("beacon queue selftest: ok (limit %u frames, backpressure + FIFO + stop)",
+    LOG_INFO("beacon queue selftest: ok (limit %u frames, backpressure + FIFO + stop + "
+             "eviction)",
              (unsigned)SLIVER_BEACON_MAX_PENDING);
   }
   return failures == 0 ? 0 : 1;
@@ -567,6 +715,7 @@ int sliver_beacon_run(const char *argv0) {
       sliver_buf_free(&payload);
       sliver_buf_free(&env);
       sliver_sleep_ms(SLIVER_BEACON_GRACE_MS);
+      pending_stop();
       sliver_channel_free(ch);
       /* Only claim success when the frame actually reached the server: a channel
        * that dials fine but cannot transmit must not look like a registration. */
