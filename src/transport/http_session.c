@@ -538,7 +538,18 @@ static int conn_read_chunked_body(session_conn_t *c, unsigned char **body, size_
     if (len + (size_t)chunk > cap) {
       size_t want = cap == 0 ? 4096 : cap;
       unsigned char *grown;
+      /* Additive bound: a bogus chunk length used to wrap `len + chunk`, skip the
+       * realloc (cap stays 0) and then memcpy into a NULL buffer. */
+      if ((size_t)chunk > HTTP_SESSION_MAX_RESPONSE ||
+          len > HTTP_SESSION_MAX_RESPONSE - (size_t)chunk) {
+        free(buf);
+        return -1;
+      }
       while (want < len + (size_t)chunk) {
+        if (want > (SIZE_MAX / 2)) {
+          want = len + (size_t)chunk;
+          break;
+        }
         want *= 2;
       }
       grown = (unsigned char *)realloc(buf, want);
@@ -645,6 +656,13 @@ static int conn_read_response(sliver_http_session_t *s, session_conn_t *c, int *
   if (hdr_len < 12 || memcmp(status_line, "HTTP/1.", 7) != 0) {
     return -1;
   }
+  /* "HTTP/1.1 abc" used to produce a garbage status that fell through every branch
+   * and silently dropped the response. */
+  if (status_line[8] != ' ' || status_line[9] < '0' || status_line[9] > '9' ||
+      status_line[10] < '0' || status_line[10] > '9' || status_line[11] < '0' ||
+      status_line[11] > '9') {
+    return -1;
+  }
   *status = (status_line[9] - '0') * 100 + (status_line[10] - '0') * 10 +
             (status_line[11] - '0');
 
@@ -654,16 +672,10 @@ static int conn_read_response(sliver_http_session_t *s, session_conn_t *c, int *
   wants_close = header_contains(status_line, hdr_block, "connection", "close");
   no_body = (*status == 204 || *status == 304 || (*status >= 100 && *status < 200));
 
-  /* The listener rotates the cookie NAME on every response (getCookieName); the
-   * value identifies the session, so remember whatever arrived last. Copy the
-   * header block first: it is a slice of the read buffer, not a C string. */
-  {
-    char hdr_copy[1024];
-    size_t n = hdr_block < sizeof(hdr_copy) - 1 ? hdr_block : sizeof(hdr_copy) - 1;
-    memcpy(hdr_copy, status_line, n);
-    hdr_copy[n] = '\0';
-    session_absorb_cookie(s, hdr_copy, n);
-  }
+  /* The listener rotates the cookie NAME on every response (getCookieName); the value
+   * identifies the session, so remember whatever arrived last. Pass the real header
+   * block: the old 1 KiB copy silently hid any cookie that came later in the headers. */
+  session_absorb_cookie(s, status_line, hdr_block);
   if (wants_close) {
     *keep_alive = 0;
   }
@@ -760,23 +772,73 @@ static int request_build(sliver_http_session_t *s, const char *method, const voi
   return 0;
 }
 
+/* Case-insensitive, length-bounded header search: the old code used strstr on a 1 KiB
+ * copy of the header block, so a cookie that arrived after the first kilobyte (or with a
+ * differently cased header name) was silently missed and the session 403'd later. */
+static const char *find_header_ci(const char *hdr, size_t len, const char *needle,
+                                  size_t needle_len) {
+  size_t i;
+
+  if (hdr == NULL || needle == NULL || len < needle_len) {
+    return NULL;
+  }
+  for (i = 0; i + needle_len <= len; ++i) {
+    size_t k = 0;
+    while (k < needle_len) {
+      char a = hdr[i + k];
+      char b = needle[k];
+      if (a >= 'A' && a <= 'Z') {
+        a = (char)(a - 'A' + 'a');
+      }
+      if (b >= 'A' && b <= 'Z') {
+        b = (char)(b - 'A' + 'a');
+      }
+      if (a != b) {
+        break;
+      }
+      k++;
+    }
+    if (k == needle_len) {
+      return hdr + i;
+    }
+  }
+  return NULL;
+}
+
 static void session_absorb_cookie(sliver_http_session_t *s, const char *hdr, size_t len) {
+  static const char k_name[] = "set-cookie:";
   const char *cookie;
-  if (s == NULL || hdr == NULL) {
+  const char *hdr_end;
+
+  if (s == NULL || hdr == NULL || len == 0) {
     return;
   }
-  cookie = strstr(hdr, "Set-Cookie: ");
-  if (cookie == NULL || (size_t)(cookie - hdr) >= len) {
+  hdr_end = hdr + len;
+  cookie = find_header_ci(hdr, len, k_name, sizeof(k_name) - 1);
+  if (cookie == NULL) {
     return;
+  }
+  cookie += sizeof(k_name) - 1;
+  while (cookie < hdr_end && *cookie == ' ') {
+    cookie++;
   }
   {
-    const char *eq = strchr(cookie, '=');
+    const char *eq = memchr(cookie, '=', (size_t)(hdr_end - cookie));
     if (eq != NULL) {
-      size_t name_len = (size_t)(eq - (cookie + 12));
-      const char *end = strchr(eq + 1, ';');
-      size_t value_len = end != NULL ? (size_t)(end - (eq + 1)) : strlen(eq + 1);
+      size_t name_len = (size_t)(eq - cookie);
+      const char *semi = memchr(eq + 1, ';', (size_t)(hdr_end - (eq + 1)));
+      const char *stop = semi != NULL ? semi : hdr_end;
+      size_t value_len;
+      /* A header also ends at CRLF when no ';' follows (the last header line). */
+      if (semi == NULL) {
+        const char *crlf = memchr(eq + 1, '\r', (size_t)(stop - (eq + 1)));
+        if (crlf != NULL) {
+          stop = crlf;
+        }
+      }
+      value_len = (size_t)(stop - (eq + 1));
       if (name_len < sizeof(s->cookie_name) && value_len < sizeof(s->cookie_value)) {
-        memcpy(s->cookie_name, cookie + 12, name_len);
+        memcpy(s->cookie_name, cookie, name_len);
         s->cookie_name[name_len] = '\0';
         memcpy(s->cookie_value, eq + 1, value_len);
         s->cookie_value[value_len] = '\0';

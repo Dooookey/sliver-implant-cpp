@@ -1000,6 +1000,9 @@ static int handle_grep(const sliver_envelope_t *req, sliver_buf_t *out) {
 /* --- services ----------------------------------------------------------- */
 #if defined(_WIN32)
 static int handle_services(const sliver_envelope_t *req, sliver_buf_t *out) {
+  /* Static because 256 entries are too big for the stack, and safe because handlers run
+   * only on the session/beacon read loop. Dispatch must never call this from a worker
+   * thread; make it per-call the moment that changes. */
   static sliver_service_t svcs[256];
   int n;
   (void)req;
@@ -1466,6 +1469,8 @@ static int handle_grep_v2(const sliver_envelope_t *req, sliver_buf_t *out) {
   int recursive = 0;
   int before = 0;
   int after = 0;
+  /* Read-loop only (see handle_services): two concurrent greps would overwrite
+   * each other's hits. Move to caller storage before making this async. */
   static grep_ctx_t hits[64];
   int n;
 
