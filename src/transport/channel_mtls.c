@@ -13,6 +13,7 @@
 #include "sliver/frame.h"
 #include "sliver/log.h"
 #include "sliver/platform.h"
+#include "sliver/refcount.h"
 #include "sliver/transport.h"
 #include "sliver/yamux.h"
 
@@ -24,6 +25,8 @@ typedef struct {
   char info[160];
   sliver_mutex_t *send_lock;
   volatile int closed;
+  /* Counts in-flight sends so teardown can wait for them (1.3b). */
+  sliver_refcount_t refcount;
 } mtls_channel_t;
 
 typedef struct {
@@ -65,7 +68,25 @@ static const char *mtls_describe(sliver_channel_t *c) {
   return m->info;
 }
 
+static int mtls_send_inner(sliver_channel_t *c, const void *envelope, size_t len);
+
+/* Pins the channel state for the duration of one send: teardown (a reconnect) may run
+ * concurrently and must not free the yamux session / TLS transport underneath us.
+ * Returns -1 without touching the state once the channel is closing. */
 static int mtls_send(sliver_channel_t *c, const void *envelope, size_t len) {
+  sliver_refcount_t *rc = (sliver_refcount_t *)c->refcount;
+  int result;
+
+  if (rc != NULL && !sliver_refcount_acquire(rc)) {
+    return -1; /* closing: drop the frame instead of racing the teardown */
+  }
+  result = mtls_send_inner(c, envelope, len);
+  if (rc != NULL) {
+    (void)sliver_refcount_release(rc); /* the creator owns the final destroy */
+  }
+  return result;
+}
+static int mtls_send_inner(sliver_channel_t *c, const void *envelope, size_t len) {
   mtls_channel_t *m = (mtls_channel_t *)c->state;
   mtls_stream_t stream;
   uint32_t sid = 0;
@@ -222,6 +243,8 @@ int sliver_channel_mtls_dial(const char *host, uint16_t port, const char *ca_pem
   c->recv = mtls_recv;
   c->poll = NULL;
   c->close = mtls_close;
+  sliver_refcount_init(&m->refcount);
+  c->refcount = &m->refcount; /* opt in: sliver_channel_free waits on it */
   c->state = m;
 
   *out = c;
@@ -230,8 +253,26 @@ int sliver_channel_mtls_dial(const char *host, uint16_t port, const char *ca_pem
 
 void sliver_channel_free(sliver_channel_t *c) {
   mtls_channel_t *m;
+  sliver_refcount_t *rc;
+  unsigned waited_ms = 0;
   if (c == NULL) {
     return;
+  }
+  /* 1.3b: a detached shell/port-forward worker may be inside send() right now.
+   * Refuse new sends, wait (bounded, under the yamux write deadline) for the in-flight
+   * ones to drain, and only then free the state. */
+  rc = (sliver_refcount_t *)c->refcount;
+  if (rc != NULL) {
+    sliver_refcount_mark_closing(rc);
+    while (sliver_refcount_value(rc) > 1 && waited_ms < 12000) {
+      sliver_sleep_ms(2);
+      waited_ms += 2;
+    }
+    if (sliver_refcount_value(rc) > 1) {
+      LOG_WARN("channel: %u ms elapsed with a send still in flight, tearing down anyway",
+               waited_ms);
+    }
+    sliver_refcount_dispose(rc);
   }
   m = (mtls_channel_t *)c->state;
   if (c->close != NULL) {

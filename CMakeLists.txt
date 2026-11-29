@@ -204,7 +204,8 @@ set(SLIVER_CORE_SOURCES
 )
 if(IMPLANT_CRYPTO)
   list(APPEND SLIVER_CORE_SOURCES
-    src/transport/tls_client.c
+    src/transport/refcount.c
+  src/transport/tls_client.c
     src/transport/transport.c
     src/transport/channel_mtls.c
     src/transport/channel_http.c

@@ -64,6 +64,11 @@ struct sliver_channel {
   void (*close)(sliver_channel_t *c);
 
   void *state;
+
+  /* Non-NULL only for channels that reference-count their state (sliver/refcount.h).
+   * sliver_channel_free() then refuses new sends and waits for the in-flight ones
+   * before tearing the state down. */
+  void *refcount;
 };
 
 /* Establishes a channel for the given C2 URL. The scheme selects the
