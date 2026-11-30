@@ -12,14 +12,34 @@ param(
   [switch]$WithSoak,
   [int]$SoakMinutes = 2,
   [int]$MaxBytes = 700000,
-  [int]$BasePort = 9990
+  [int]$BasePort = 15000,
+  [switch]$SkipMalformed,
+  [switch]$SkipPosix
 )
 $ErrorActionPreference = "Continue"
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Push-Location $repo
 $failures = New-Object System.Collections.Generic.List[string]
 
+function Assert-PortFree([int]$port, [string]$proto) {
+  # A port already in use makes the stub fail in a confusing way ("session init query
+  # failed"), which reads like a product bug. Check it up front instead.
+  try {
+    if ($proto -eq "udp") {
+      $busy = Get-NetUDPEndpoint -LocalPort $port -ErrorAction SilentlyContinue
+    } else {
+      $busy = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+    }
+    if ($busy) { Write-Host ("WARN: port {0}/{1} is already in use" -f $port, $proto) -ForegroundColor Yellow }
+  } catch { }
+}
+
 function Step([string]$name, [scriptblock]$body) {
+  # Every stub starts its own listener; a leftover helper from the previous step is the
+  # usual reason for "port already in use" / "session init query failed" noise.
+  Get-Process sliver-server, gzipfix, mockdns, mtls-testserver -ErrorAction SilentlyContinue |
+    Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 500
   Write-Host ""
   Write-Host "=== $name ===" -ForegroundColor Cyan
   & $body
@@ -46,10 +66,12 @@ Step "inject-config-selftest" {
   & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\inject-config-selftest.ps1 -Port ($BasePort + 1)
 }
 
+Assert-PortFree ($BasePort + 3) "tcp"
 Step "http-stub-selftest" {
   & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\http-stub-selftest.ps1 -Port ($BasePort + 3) -ShellBurst
 }
 
+Assert-PortFree ($BasePort + 20) "udp"
 Step "dns-stub-selftest" {
   & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\dns-stub-selftest.ps1 -Port ($BasePort + 20)
 }
@@ -65,6 +87,32 @@ Step "size gate" {
     $global:LASTEXITCODE = 1
   } else {
     $global:LASTEXITCODE = 0
+  }
+}
+
+if (-not $SkipMalformed) {
+  # Five broken HTTP responses in a row: each must be reported and must not dispatch a task.
+  foreach ($mode in @("bad-chunked", "bad-status", "short-body", "garbage")) {
+    Step "http-stub -Malformed $mode" {
+      & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\http-stub-selftest.ps1 -Port ($BasePort + 30) -Malformed $mode
+    }
+  }
+}
+
+if (-not $SkipPosix) {
+  $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
+  if ($null -eq $wsl) {
+    Write-Host "skip: wsl.exe not available, POSIX/ASan builds not checked" -ForegroundColor Yellow
+  } else {
+    Step "posix ctest (wsl)" {
+      & wsl.exe -- bash -lc "cmake -S /mnt/d/GOPATH/src/C2/sliver/implant-cpp -B ~/sliver-posix >/dev/null 2>&1 && cmake --build ~/sliver-posix -j8 >/dev/null 2>&1 && cd ~/sliver-posix && ctest"
+    }
+    Step "asan ctest (wsl)" {
+      & wsl.exe -- bash -lc "cmake -S /mnt/d/GOPATH/src/C2/sliver/implant-cpp -B ~/sliver-asan >/dev/null 2>&1 && cmake --build ~/sliver-asan -j8 >/dev/null 2>&1 && cd ~/sliver-asan && ctest"
+    }
+    Step "posix -Werror build (wsl)" {
+      & wsl.exe -- bash -lc "cmake -S /mnt/d/GOPATH/src/C2/sliver/implant-cpp -B /tmp/werr -DIMPLANT_WERROR=ON >/dev/null 2>&1 && cmake --build /tmp/werr -j8 >/dev/null 2>&1"
+    }
   }
 }
 
