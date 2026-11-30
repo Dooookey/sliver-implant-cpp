@@ -192,6 +192,7 @@ set(SLIVER_CORE_SOURCES
   src/platform/${SLIVER_PLATFORM_DIR}/thread.c
   src/platform/${SLIVER_PLATFORM_DIR}/net.c
   src/platform/${SLIVER_PLATFORM_DIR}/dns.c
+  src/platform/${SLIVER_PLATFORM_DIR}/atomic.c
   src/platform/${SLIVER_PLATFORM_DIR}/fs.c
   src/platform/${SLIVER_PLATFORM_DIR}/proc.c
   src/platform/${SLIVER_PLATFORM_DIR}/exec.c

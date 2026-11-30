@@ -95,6 +95,19 @@ void sliver_process_exit(int code);
 }
 #endif
 
+/* --- atomics ---------------------------------------------------------------- */
+/* A single-word atomic int. yamux uses it for the session-level `failed` / `go_away`
+ * flags, which the reader thread writes while open/write/accept read them from other
+ * threads: a plain int there is a data race that the compiler is free to cache. */
+typedef struct {
+  volatile long v;
+} sliver_atomic_int_t;
+
+void sliver_atomic_init(sliver_atomic_int_t *a, int value);
+int sliver_atomic_load(const sliver_atomic_int_t *a);        /* acquire */
+void sliver_atomic_store(sliver_atomic_int_t *a, int value); /* release */
+int sliver_atomic_exchange(sliver_atomic_int_t *a, int value);
+/* Returns non-zero when the swap happened. */
+int sliver_atomic_cas(sliver_atomic_int_t *a, int expected, int desired);
+
 #endif /* SLIVER_PLATFORM_H */
-
-

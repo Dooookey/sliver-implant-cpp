@@ -86,7 +86,7 @@ static int io_write_full(sliver_yamux_t *y, const void *buf, size_t len) {
   uint64_t deadline;
   unsigned backoff_ms = 1;
 
-  if (y->failed || y->go_away) {
+  if (sliver_atomic_load(&y->failed) || sliver_atomic_load(&y->go_away)) {
     return -1;
   }
   /* Time budget, not a retry count: one -2 can already have consumed the socket
@@ -138,7 +138,7 @@ static int io_write_full(sliver_yamux_t *y, const void *buf, size_t len) {
      * frame be interleaved into the remains. The channel then reconnects. */
     LOG_ERROR("yamux: io_write_full failed (type %u, stream %u, len %u) - session marked failed",
               type, stream_id, length);
-    y->failed = 1;
+    sliver_atomic_store(&y->failed, 1);
   }
   if (y->write_lock != NULL) {
     sliver_mutex_unlock(y->write_lock);
@@ -226,7 +226,6 @@ static sliver_yamux_stream_t *alloc_stream(sliver_yamux_t *y, uint32_t id) {
     }
     if (!have_slot) {
       sliver_yamux_stream_t *victim = NULL;
-      sliver_yamux_stream_t *fallback = NULL;
       for (size_t i = 0; i < SLIVER_YAMUX_MAX_STREAMS; ++i) {
         sliver_yamux_stream_t *cur = &y->streams[i];
         if (!cur->used || !cur->closed_write) {
@@ -236,16 +235,18 @@ static sliver_yamux_stream_t *alloc_stream(sliver_yamux_t *y, uint32_t id) {
           if (victim == NULL || cur->id < victim->id) {
             victim = cur;
           }
-        } else if (fallback == NULL || cur->id < fallback->id) {
-          fallback = cur;
         }
       }
+      /* Only a stream that is finished in both directions and holds no unread data may be
+       * recycled. The old code fell back to any stream we had half-closed, which threw
+       * away buffered data the reader had not seen yet; recycling is now strict and an
+       * exhausted table is reported instead. */
       if (victim == NULL) {
-        victim = fallback;
+        LOG_WARN("yamux: stream table full (%u slots) and nothing is finished; refusing id %u",
+                 (unsigned)SLIVER_YAMUX_MAX_STREAMS, (unsigned)id);
+        return NULL;
       }
-      if (victim != NULL) {
-        release_stream(victim);
-      }
+      release_stream(victim);
     }
   }
   for (size_t i = 0; i < SLIVER_YAMUX_MAX_STREAMS; ++i) {
@@ -305,7 +306,7 @@ void sliver_yamux_free(sliver_yamux_t *y) {
 int sliver_yamux_open(sliver_yamux_t *y, uint32_t *stream_id) {
   uint32_t id;
   sliver_yamux_stream_t *s;
-  if (y == NULL || y->failed) {
+  if (y == NULL || sliver_atomic_load(&y->failed)) {
     return -1;
   }
   if (y->streams_lock != NULL) {
@@ -326,7 +327,7 @@ int sliver_yamux_open(sliver_yamux_t *y, uint32_t *stream_id) {
    * which is 0 for a fresh stream). Sending the full window here would inflate
    * the peer's send window to 2x what we actually buffer. */
   if (send_frame(y, YAMUX_TYPE_WINDOW_UPDATE, YAMUX_FLAG_SYN, id, NULL, 0) != 0) {
-    y->failed = 1;
+    sliver_atomic_store(&y->failed, 1);
     if (y->streams_lock != NULL) {
       sliver_mutex_unlock(y->streams_lock);
     }
@@ -375,7 +376,7 @@ static int yamux_drain_body(sliver_yamux_t *y, uint32_t length) {
   while (length > 0) {
     uint32_t n = length > sizeof(chunk) ? (uint32_t)sizeof(chunk) : length;
     if (io_read_body(y, chunk, n) != 0) {
-      y->failed = 1;
+      sliver_atomic_store(&y->failed, 1);
       return -1;
     }
     length -= n;
@@ -411,7 +412,7 @@ static int yamux_handle_data(sliver_yamux_t *y, uint32_t id, uint16_t flags, uin
   while (remaining > 0) {
     uint32_t n = remaining > sizeof(chunk) ? (uint32_t)sizeof(chunk) : remaining;
     if (io_read_body(y, chunk, n) != 0) {
-      y->failed = 1;
+      sliver_atomic_store(&y->failed, 1);
       return -1;
     }
     if (s->in.len + n > SLIVER_YAMUX_INITIAL_WINDOW * 2) {
@@ -426,7 +427,7 @@ static int yamux_handle_data(sliver_yamux_t *y, uint32_t id, uint16_t flags, uin
       return 0;
     }
     if (sliver_buf_append(&s->in, chunk, n) != 0) {
-      y->failed = 1;
+      sliver_atomic_store(&y->failed, 1);
       return -1;
     }
     remaining -= n;
@@ -466,6 +467,10 @@ static int yamux_handle_window_update(sliver_yamux_t *y, uint32_t id, uint16_t f
     if (alloc_stream(y, id) != NULL) {
       (void)send_frame(y, YAMUX_TYPE_WINDOW_UPDATE, YAMUX_FLAG_ACK, id, NULL, 0);
       pending_push(y, id);
+    } else {
+      /* No slot for a peer-initiated stream: reset it instead of leaving the peer to wait
+       * for an acknowledgement that will never come. */
+      (void)send_frame(y, YAMUX_TYPE_WINDOW_UPDATE, YAMUX_FLAG_RST, id, NULL, 0);
     }
     return 0;
   }
@@ -493,7 +498,7 @@ static int yamux_pump_locked(sliver_yamux_t *y) {
   uint32_t id, length;
   int rc;
 
-  if (y == NULL || y->failed) {
+  if (y == NULL || sliver_atomic_load(&y->failed)) {
     return -1;
   }
   rc = io_fill_header(y);
@@ -501,13 +506,13 @@ static int yamux_pump_locked(sliver_yamux_t *y) {
     return 1; /* no complete frame yet */
   }
   if (rc != 0) {
-    y->failed = 1;
+    sliver_atomic_store(&y->failed, 1);
     return -1;
   }
   memcpy(header, y->hdr_buf, sizeof(header));
   y->hdr_got = 0;
   if (header[0] != YAMUX_VERSION) {
-    y->failed = 1;
+    sliver_atomic_store(&y->failed, 1);
     return -1;
   }
   type = header[1];
@@ -523,7 +528,7 @@ static int yamux_pump_locked(sliver_yamux_t *y) {
       length > SLIVER_YAMUX_MAX_FRAME) {
     LOG_WARN("yamux: frame type %u claims %u bytes (limit %u), failing the session",
              (unsigned)type, (unsigned)length, (unsigned)SLIVER_YAMUX_MAX_FRAME);
-    y->failed = 1;
+    sliver_atomic_store(&y->failed, 1);
     return -1;
   }
 
@@ -538,7 +543,7 @@ static int yamux_pump_locked(sliver_yamux_t *y) {
       }
       return 0;
     case YAMUX_TYPE_GO_AWAY:
-      y->go_away = 1;
+      sliver_atomic_store(&y->go_away, 1);
       return 0;
     default:
       /* Unknown frame: drain payload and continue. */
@@ -552,7 +557,7 @@ int sliver_yamux_write(sliver_yamux_t *y, uint32_t stream_id, const void *buf, s
   size_t sent = 0;
   uint64_t window_deadline = 0;
 
-  if (y == NULL || y->failed || (buf == NULL && len != 0)) {
+  if (y == NULL || sliver_atomic_load(&y->failed) || (buf == NULL && len != 0)) {
     return -1;
   }
   if (y->streams_lock != NULL) {
@@ -617,7 +622,7 @@ int sliver_yamux_write(sliver_yamux_t *y, uint32_t stream_id, const void *buf, s
     if (send_frame(y, YAMUX_TYPE_DATA, 0, stream_id, p + sent, (uint32_t)chunk) != 0) {
       LOG_ERROR("yamux: send_frame DATA failed (stream %u, chunk %u)", stream_id,
                 (unsigned)chunk);
-      y->failed = 1;
+      sliver_atomic_store(&y->failed, 1);
       if (y->streams_lock != NULL) {
         sliver_mutex_unlock(y->streams_lock);
       }
@@ -636,7 +641,7 @@ int sliver_yamux_close_write(sliver_yamux_t *y, uint32_t stream_id) {
   sliver_yamux_stream_t *s;
   int rc = 0;
 
-  if (y == NULL || y->failed) {
+  if (y == NULL || sliver_atomic_load(&y->failed)) {
     return -1;
   }
   if (y->streams_lock != NULL) {
@@ -653,7 +658,7 @@ int sliver_yamux_close_write(sliver_yamux_t *y, uint32_t stream_id) {
   if (!s->closed_write) {
     /* FIN travels on a windowUpdate frame (hashicorp/yamux stream.sendClose). */
     if (send_frame(y, YAMUX_TYPE_WINDOW_UPDATE, YAMUX_FLAG_FIN, stream_id, NULL, 0) != 0) {
-      y->failed = 1;
+      sliver_atomic_store(&y->failed, 1);
       rc = -1;
     } else {
       s->closed_write = 1;
@@ -690,7 +695,7 @@ int sliver_yamux_accept_timeout(sliver_yamux_t *y, uint32_t *stream_id, int time
     int have = 0;
     int rc;
 
-    if (y->failed || y->go_away) {
+    if (sliver_atomic_load(&y->failed) || sliver_atomic_load(&y->go_away)) {
       return -1;
     }
     if (y->streams_lock != NULL) {
@@ -721,7 +726,7 @@ int sliver_yamux_accept(sliver_yamux_t *y, uint32_t *stream_id) {
     return -1;
   }
   for (;;) {
-    if (y->failed || y->go_away) {
+    if (sliver_atomic_load(&y->failed) || sliver_atomic_load(&y->go_away)) {
       return -1;
     }
     {

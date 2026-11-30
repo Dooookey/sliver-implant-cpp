@@ -56,8 +56,10 @@ typedef struct {
   void *ctx;
   sliver_yamux_stream_t streams[SLIVER_YAMUX_MAX_STREAMS];
   uint32_t next_stream_id;
-  int failed;
-  int go_away;
+  /* Session-level flags: written by the reader thread inside pump(), read by
+   * open/write/accept on other threads. Atomic, not plain int (data race otherwise). */
+  sliver_atomic_int_t failed;
+  sliver_atomic_int_t go_away;
   /* A partially read frame header is kept across pump() calls: a 100 ms TLS
    * timeout in the middle of a header must not kill the session. */
   uint8_t hdr_buf[12];

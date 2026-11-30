@@ -162,7 +162,7 @@ static void test_pump_idle(void) {
   (void)sliver_yamux_open(&y, &sid);
   check(sliver_yamux_pump(&y) == 1, "pump on an idle pipe reports 'nothing yet'");
   check(pipe.reads_with_no_data > 0, "the fixture reported -2 (no data) to yamux");
-  check(y.failed == 0, "an idle pipe does not fail the session");
+  check(sliver_atomic_load(&y.failed) == 0, "an idle pipe does not fail the session");
   sliver_yamux_forget(&y, sid);
   sliver_yamux_free(&y);
   fake_pipe_free(&pipe);
@@ -181,7 +181,7 @@ static void test_go_away(void) {
   put32(code, 0); /* normal termination */
   peer_push_frame(&pipe, T_GO_AWAY, 0, 0, code, sizeof(code));
   check(sliver_yamux_pump(&y) == 0, "pump consumes the go-away frame");
-  check(y.go_away == 1, "go_away flag is set");
+  check(sliver_atomic_load(&y.go_away) == 1, "go_away flag is set");
   sliver_yamux_forget(&y, sid);
   sliver_yamux_free(&y);
   fake_pipe_free(&pipe);
@@ -250,7 +250,7 @@ static void test_oversized_frame_fails_fast(void) {
   started = (uint64_t)sliver_now_ms();
   rc = sliver_yamux_pump(&y);
   elapsed_ms = (unsigned long long)((uint64_t)sliver_now_ms() - started);
-  check(rc == -1 && y.failed == 1, "an oversized frame body fails the session");
+  check(rc == -1 && sliver_atomic_load(&y.failed) == 1, "an oversized frame body fails the session");
   check(elapsed_ms < 2000, "the failure is immediate, not a 30 s body timeout");
   sliver_yamux_forget(&y, sid);
   sliver_yamux_free(&y);
@@ -296,6 +296,51 @@ static void test_late_syn_after_many_streams(void) {
   sliver_yamux_free(&y);
   fake_pipe_free(&pipe);
 }
+/* A5: an exhausted stream table must be reported, not "solved" by recycling a slot that
+ * still holds data the reader has not seen. Only a stream finished in both directions and
+ * fully drained may be reused. */
+static void test_stream_table_exhaustion(void) {
+  fake_pipe_t pipe;
+  sliver_yamux_t y;
+  uint32_t sid = 0;
+  uint32_t first = 0;
+  int i;
+  int used = 0;
+
+  fake_pipe_init(&pipe);
+  (void)sliver_yamux_client(&y, fake_pipe_read, fake_pipe_write, &pipe);
+
+  /* Fill every slot and half-close each one, but never deliver a FIN: these are exactly
+   * the slots the old fallback would throw away. */
+  for (i = 0; i < SLIVER_YAMUX_MAX_STREAMS; ++i) {
+    if (sliver_yamux_open(&y, &sid) != 0) {
+      break;
+    }
+    if (i == 0) {
+      first = sid;
+    }
+    (void)sliver_yamux_close_write(&y, sid);
+  }
+  check(i == SLIVER_YAMUX_MAX_STREAMS, "filled every stream slot");
+  for (i = 0; i < SLIVER_YAMUX_MAX_STREAMS; ++i) {
+    if (y.streams[i].used) {
+      used++;
+    }
+  }
+  check(used == SLIVER_YAMUX_MAX_STREAMS, "all slots are in use");
+
+  /* No slot is finished in both directions, so a new stream must be refused. */
+  check(sliver_yamux_open(&y, &sid) == -1, "opening a stream on a full table fails");
+
+  /* Let one stream finish completely: it becomes a legitimate victim. */
+  peer_push_frame(&pipe, T_WINDOW_UPDATE, F_FIN, first, NULL, 0);
+  check(sliver_yamux_pump(&y) == 0, "pump applies the FIN to the first stream");
+  check(sliver_yamux_open(&y, &sid) == 0,
+        "a stream finished in both directions is recycled");
+
+  sliver_yamux_free(&y);
+  fake_pipe_free(&pipe);
+}
 static void test_fixture_semantics(void) {
   fake_pipe_t pipe;
   unsigned char buf[32];
@@ -326,6 +371,7 @@ int main(void) {
   test_inbound();
   test_oversized_frame_fails_fast();
   test_late_syn_after_many_streams();
+  test_stream_table_exhaustion();
   test_pump_idle();
   test_go_away();
   test_fixture_semantics();

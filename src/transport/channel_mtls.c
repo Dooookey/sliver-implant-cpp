@@ -102,7 +102,7 @@ static int mtls_send_inner(sliver_channel_t *c, const void *envelope, size_t len
     return -1;
   }
   if (sliver_yamux_open(&m->yamux, &sid) != 0) {
-    if (!m->yamux.failed) {
+    if (!sliver_atomic_load(&m->yamux.failed)) {
       LOG_ERROR("mtls: yamux open failed");
     }
     if (m->send_lock != NULL) {
