@@ -256,6 +256,7 @@ if(WIN32)
   target_link_libraries(sliver_core PUBLIC ws2_32 iphlpapi windowscodecs ole32 advapi32 dbghelp)
 endif()
 sliver_apply_warnings(sliver_core)
+sliver_apply_werror(sliver_core)
 target_compile_definitions(sliver_core PRIVATE _CRT_SECURE_NO_WARNINGS
   SLIVER_BUILD_SEED="${SLIVER_BUILD_SEED}"
   SLIVER_HTTP_SESSION_ENCODER=${SLIVER_HTTP_SESSION_ENCODER_DEF}

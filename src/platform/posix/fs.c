@@ -288,9 +288,12 @@ int sliver_fs_mounts(sliver_mount_t *out, int max) {
     }
     m = &out[count];
     memset(m, 0, sizeof(*m));
-    (void)snprintf(m->volume_name, sizeof(m->volume_name), "%s", dev);
-    (void)snprintf(m->mount_point, sizeof(m->mount_point), "%s", point);
-    (void)snprintf(m->file_system, sizeof(m->file_system), "%s", type);
+    (void)snprintf(m->volume_name, sizeof(m->volume_name), "%.*s",
+                       (int)(sizeof(m->volume_name) - 1), dev);
+    (void)snprintf(m->mount_point, sizeof(m->mount_point), "%.*s",
+                       (int)(sizeof(m->mount_point) - 1), point);
+    (void)snprintf(m->file_system, sizeof(m->file_system), "%.*s",
+                       (int)(sizeof(m->file_system) - 1), type);
     (void)snprintf(m->volume_type, sizeof(m->volume_type), "%s", "filesystem");
     if (statvfs(point, &vfs) == 0) {
       m->total_space = (uint64_t)vfs.f_blocks * (uint64_t)vfs.f_frsize;

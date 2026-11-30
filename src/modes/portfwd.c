@@ -293,10 +293,10 @@ int sliver_rpc_handle_portfwd(const sliver_envelope_t *req, sliver_buf_t *out) {
   sock = sliver_tcp_connect(host, (uint16_t)port);
   if (sock == NULL) {
     char errmsg[256];
-    LOG_WARN("portfwd: cannot connect %s:%u", host, (unsigned)port);
+    LOG_WARN("portfwd: cannot connect %.*s:%u", (int)(sizeof(errmsg) / 2), host, (unsigned)port);
     /* Answer with a proper error, otherwise the client shows a healthy forward
      * and every connection just hangs. */
-    (void)snprintf(errmsg, sizeof(errmsg), "portfwd: cannot connect %s:%u", host, (unsigned)port);
+    (void)snprintf(errmsg, sizeof(errmsg), "portfwd: cannot connect %.*s:%u", (int)(sizeof(errmsg) / 2), host, (unsigned)port);
     if (sliver_buf_put_string(out, 3, host) != 0 || sliver_buf_put_uint32(out, 1, port) != 0 ||
         sliver_buf_put_uint64(out, 8, tunnel_id) != 0) {
       return -1;

@@ -31,7 +31,11 @@ param(
   [switch]$BeaconShell,
   # Session heartbeat override in seconds (0 = built-in 120 s). With 5 s inside the
   # 15 s run below at least two real pings must go out.
-  [int]$HeartbeatSeconds = 0
+  [int]$HeartbeatSeconds = 0,
+  # Malformed response: the stub answers polls with a broken HTTP response and the implant
+  # must report an error and stay alive (bad-chunked, bad-status, huge-header, short-body,
+  # garbage). Before the v0.17 parsing fixes these either stalled for 30 s or vanished.
+  [string]$Malformed = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -78,6 +82,7 @@ $peerId = (Get-Content (Join-Path $build "keyex-peer.id") -Raw).Trim()
 $peerPub = (Get-Content (Join-Path $build "keyex-peer.pub") -Raw).Trim()
 
 Write-Host "==> starting the listener stub on ${Address}:${Port}"
+$env:STUB_MALFORMED = "$Malformed"
 $env:STUB_ADDR = "${Address}:${Port}"
 $env:STUB_SERVER_ID = $serverId
 $env:STUB_PEER_ID = $peerId
@@ -255,6 +260,24 @@ try {
     }
     if ($fail -ne 0) { throw "http stub selftest failed (burst case)" }
     Write-Host "==> burst case passed: tunnel frames were batched into few writes"
+  } elseif ($Malformed -ne "") {
+    # B1: a broken HTTP response must produce an error the operator can see, and the
+    # implant must keep running (before the v0.17 parsing fixes these stalled for 30 s or
+    # were dropped without a trace).
+    if ($log -notmatch "STUB POLL malformed: $([regex]::Escape($Malformed))") {
+      Write-Host "    MISSING: the stub never served the malformed response"
+      $fail = 1
+    }
+    if ($log -match "STUB RESULT ok") {
+      Write-Host "    UNEXPECTED: a task was dispatched from a malformed response"
+      $fail = 1
+    }
+    if ($implantLog -notmatch "(chunk|chunked|malformed|bad response|short read|header line|status line|connection closed|http-c2)") {
+      Write-Host "    MISSING: the implant did not report the malformed response"
+      $fail = 1
+    }
+    if ($fail -ne 0) { throw "http stub selftest failed (malformed case: $Malformed)" }
+    Write-Host "==> malformed case passed: '$Malformed' was rejected and reported"
   } elseif ($UnsignedBody) {
     # Negative case: the poll body carries no valid minisign signature, so the
     # implant must drop it. Passing this means the signature check is live.
@@ -282,5 +305,5 @@ try {
   }
 } finally {
   if ($stub -and -not $stub.HasExited) { Stop-Process -Id $stub.Id -Force }
-  Remove-Item Env:STUB_ADDR, Env:STUB_SERVER_ID, Env:STUB_PEER_ID, Env:STUB_COOKIE, Env:STUB_ENC_MAP, Env:STUB_SIGN, Env:STUB_SIGNER_PUB, Env:STUB_SHELL, Env:STUB_TASK -ErrorAction SilentlyContinue
+  Remove-Item Env:STUB_ADDR, Env:STUB_SERVER_ID, Env:STUB_PEER_ID, Env:STUB_COOKIE, Env:STUB_ENC_MAP, Env:STUB_SIGN, Env:STUB_SIGNER_PUB, Env:STUB_SHELL, Env:STUB_TASK, Env:STUB_MALFORMED -ErrorAction SilentlyContinue
 }

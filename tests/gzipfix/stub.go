@@ -30,6 +30,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"os"
 	"strconv"
 	"sync"
@@ -407,6 +408,13 @@ func (s *stubState) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusAccepted)
 	case http.MethodGet:
+		// Malformed-response fixtures (B1 of the v0.18 plan): the implant must reject these
+		// instead of hanging or silently dropping the poll. Enabled with STUB_MALFORMED.
+		if mode := os.Getenv("STUB_MALFORMED"); mode != "" {
+			writeMalformed(w, mode)
+			fmt.Printf("STUB POLL malformed: %s\n", mode)
+			return
+		}
 		s.mu.Lock()
 		var task []byte
 		if len(s.queued) > 0 {
@@ -517,4 +525,33 @@ func runStub() {
 		fmt.Println("stub:", err)
 		os.Exit(1)
 	}
+}
+// writeMalformed answers a poll with a broken HTTP response. Each case used to be able to
+// stall the implant (30 s body timeout) or be dropped without a trace; the harness asserts
+// the implant reports an error and keeps working.
+func writeMalformed(w http.ResponseWriter, mode string) {
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	defer conn.Close()
+	switch mode {
+	case "bad-chunked":
+		// Chunk length that overflows the implant's bounds: it must fail the read, not wait
+		// for 0xFFFFFFFFFF bytes.
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFF\r\nAAAA\r\n0\r\n\r\n"))
+	case "bad-status":
+		_, _ = conn.Write([]byte("HTTP/1.1 2x0 OK\r\nContent-Length: 0\r\n\r\n"))
+	case "huge-header":
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nX-Junk: " + strings.Repeat("A", 32*1024) + "\r\nContent-Length: 0\r\n\r\n"))
+	case "short-body":
+		// Claims 100 bytes, sends 10 then closes: a truncated Content-Length body.
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789"))
+	case "garbage":
+		_, _ = conn.Write([]byte("NOT-HTTP\r\n\r\n"))
+	default:
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))
+	}
+	_ = conn.Close()
 }

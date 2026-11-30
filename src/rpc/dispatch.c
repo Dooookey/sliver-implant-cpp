@@ -49,12 +49,12 @@ static int ls_collect(const sliver_dir_entry_t *entry, void *ctx) {
   }
   slot = &c->files[c->count++];
   memset(slot, 0, sizeof(*slot));
-  (void)strncpy(slot->name, entry->name, sizeof(slot->name) - 1);
+  (void)snprintf(slot->name, sizeof(slot->name), "%s", entry->name);
   slot->is_dir = entry->is_dir;
   slot->size = entry->size;
   slot->mtime = entry->mtime;
-  (void)strncpy(slot->mode, entry->mode, sizeof(slot->mode) - 1);
-  (void)strncpy(slot->link, entry->link, sizeof(slot->link) - 1);
+  (void)snprintf(slot->mode, sizeof(slot->mode), "%s", entry->mode);
+  (void)snprintf(slot->link, sizeof(slot->link), "%s", entry->link);
   return 0;
 }
 
@@ -140,7 +140,7 @@ int sliver_rpc_handle_cd(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   err[0] = '\0';
   if (sliver_fs_chdir(p.path) != 0) {
-    (void)snprintf(err, sizeof(err), "chdir %s: failed", p.path);
+    (void)snprintf(err, sizeof(err), "chdir %.*s: failed", (int)(sizeof(err) / 2), p.path);
   }
   if (sliver_fs_getcwd(cwd, sizeof(cwd)) != 0) {
     (void)snprintf(cwd, sizeof(cwd), "%s", p.path);
@@ -159,7 +159,7 @@ int sliver_rpc_handle_rm(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   err[0] = '\0';
   if (sliver_fs_remove(p.path, p.recursive, p.force) != 0) {
-    (void)snprintf(err, sizeof(err), "rm %s: failed", p.path);
+    (void)snprintf(err, sizeof(err), "rm %.*s: failed", (int)(sizeof(err) / 2), p.path);
   }
   return sliver_path_resp_encode(out, p.path, err);
 }
@@ -174,7 +174,7 @@ int sliver_rpc_handle_mkdir(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   err[0] = '\0';
   if (sliver_fs_mkdir(p.path) != 0) {
-    (void)snprintf(err, sizeof(err), "mkdir %s: failed", p.path);
+    (void)snprintf(err, sizeof(err), "mkdir %.*s: failed", (int)(sizeof(err) / 2), p.path);
   }
   return sliver_path_resp_encode(out, p.path, err);
 }
@@ -331,7 +331,7 @@ int sliver_rpc_handle_upload(const sliver_envelope_t *req, sliver_buf_t *out) {
   err[0] = '\0';
   ok = sliver_fs_write_chunk(up.path, up.data, up.data_len, up.overwrite) == 0;
   if (!ok) {
-    (void)snprintf(err, sizeof(err), "upload %s: write failed (errno %d, len %u)", up.path,
+    (void)snprintf(err, sizeof(err), "upload %.*s: write failed (errno %d, len %u)", (int)(sizeof(err) / 2), up.path,
                    errno, (unsigned)up.data_len);
   }
   return sliver_upload_encode(out, up.path, ok ? 1 : 0, ok ? 0 : 1, err);
@@ -439,6 +439,7 @@ static void execute_worker(void *arg) {
     }
     if (msg.len != 0 && g_rpc_send != NULL) {
       int src = g_rpc_send(job->envelope_id, SLIVER_MSG_EXECUTE_REQ, msg.data, msg.len);
+      (void)src; /* only the debug log uses it, and that may compile out */
       LOG_DEBUG("exec: response id=%lld -> %d (%u bytes)", (long long)job->envelope_id, src,
                 (unsigned)msg.len);
     }
@@ -544,7 +545,8 @@ static int handle_cp_entry(const sliver_envelope_t *req, sliver_buf_t *out) {
   } else if (sliver_fs_copy(src, dst, &written) != 0) {
     char fserr[256];
     (void)sliver_fs_error_message(fserr, sizeof(fserr));
-    (void)snprintf(err, sizeof(err), "cp %s -> %s: %s", src, dst, fserr);
+    (void)snprintf(err, sizeof(err), "cp %.*s -> %.*s: %.*s", (int)(sizeof(err) / 4), src,
+                            (int)(sizeof(err) / 4), dst, (int)(sizeof(err) / 4), fserr);
   }
   LOG_DEBUG("rpc: cp %s -> %s (%lld bytes)", src, dst, (long long)written);
   return sliver_cp_encode(out, src, dst, written, err);
@@ -568,7 +570,8 @@ static int handle_mv_entry(const sliver_envelope_t *req, sliver_buf_t *out) {
   } else if (sliver_fs_move(src, dst) != 0) {
     char fserr[256];
     (void)sliver_fs_error_message(fserr, sizeof(fserr));
-    (void)snprintf(err, sizeof(err), "mv %s -> %s: %s", src, dst, fserr);
+    (void)snprintf(err, sizeof(err), "mv %.*s -> %.*s: %.*s", (int)(sizeof(err) / 4), src,
+                            (int)(sizeof(err) / 4), dst, (int)(sizeof(err) / 4), fserr);
   }
   LOG_DEBUG("rpc: mv %s -> %s", src, dst);
   return sliver_mv_encode(out, src, dst, err);
@@ -588,7 +591,8 @@ static int handle_chmod_entry(const sliver_envelope_t *req, sliver_buf_t *out) {
   if (sliver_fs_chmod(path, mode, recursive) != 0) {
     char fserr[256];
     (void)sliver_fs_error_message(fserr, sizeof(fserr));
-    (void)snprintf(err, sizeof(err), "chmod %s %s: %s", path, mode, fserr);
+    (void)snprintf(err, sizeof(err), "chmod %.*s %.*s: %.*s", (int)(sizeof(err) / 4), path,
+                             (int)(sizeof(err) / 4), mode, (int)(sizeof(err) / 4), fserr);
   }
   return sliver_path_resp_encode(out, path, err);
 }
@@ -606,7 +610,7 @@ static int handle_chtimes_entry(const sliver_envelope_t *req, sliver_buf_t *out)
   if (sliver_fs_settimes(path, atime, mtime) != 0) {
     char fserr[256];
     (void)sliver_fs_error_message(fserr, sizeof(fserr));
-    (void)snprintf(err, sizeof(err), "chtimes %s: %s", path, fserr);
+    (void)snprintf(err, sizeof(err), "chtimes %.*s: %.*s", (int)(sizeof(err) / 3), path, (int)(sizeof(err) / 3), fserr);
   }
   return sliver_path_resp_encode(out, path, err);
 }
@@ -938,36 +942,6 @@ static int handle_execute_children(const sliver_envelope_t *req, sliver_buf_t *o
 }
 
 
-/* --- grep --------------------------------------------------------------- */
-/* Line-oriented substring search (the Go implant uses regexp; a plain match
- * covers the common cases and keeps the C side dependency-free). */
-static int grep_file(const char *path, const char *pattern, sliver_grep_hit_t *hits,
-                     char (*lines)[512], int max) {
-  FILE *f;
-  char line[512];
-  int count = 0;
-  int64_t number = 0;
-
-  f = fopen(path, "rb");
-  if (f == NULL) {
-    return -1;
-  }
-  while (count < max && fgets(line, sizeof(line), f) != NULL) {
-    size_t n = strlen(line);
-    number++;
-    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) {
-      line[--n] = 0;
-    }
-    if (strstr(line, pattern) != NULL) {
-      (void)snprintf(lines[count], sizeof(lines[0]), "%s", line);
-      hits[count].line_number = number;
-      hits[count].line = lines[count];
-      count++;
-    }
-  }
-  (void)fclose(f);
-  return count;
-}
 
 
 

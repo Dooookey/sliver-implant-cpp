@@ -100,7 +100,10 @@ void sliver_process_exit(int code);
  * flags, which the reader thread writes while open/write/accept read them from other
  * threads: a plain int there is a data race that the compiler is free to cache. */
 typedef struct {
-  volatile long v;
+  /* int, not long: the Windows LONG and the POSIX int are both 32-bit, while long is
+   * 64-bit on LP64 - a mismatch made __atomic_compare_exchange write 8 bytes into a
+   * 4-byte expected value (caught by a -Werror build). */
+  volatile int v;
 } sliver_atomic_int_t;
 
 void sliver_atomic_init(sliver_atomic_int_t *a, int value);

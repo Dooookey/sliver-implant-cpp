@@ -97,11 +97,9 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
        * pin this worker thread forever (a hand-picked command string doubled as a
        * resource-exhaustion primitive). Windows has the same 60 s budget. */
       uint64_t deadline = sliver_now_ms() + 60000;
-      int timed_out = 0;
       while (open_fds > 0) {
         int rc;
         if (sliver_now_ms() >= deadline) {
-          timed_out = 1;
           LOG_WARN("exec: capture timed out after 60 s, killing pid %ld", (long)pid);
           (void)kill(pid, SIGKILL);
           break;

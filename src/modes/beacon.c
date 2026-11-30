@@ -223,6 +223,8 @@ static size_t pending_note_failure(size_t n) {
  * replacement, -1 when the frame cannot even be decoded (caller drops it). */
 static int pending_shrink_frame(const sliver_buf_t *env, size_t limit, sliver_buf_t *out) {
   sliver_envelope_t parsed;
+
+  (void)limit; /* the replacement is always small; kept for callers that pass a budget */
   sliver_buf_t body;
 
   if (env == NULL || out == NULL) {
@@ -459,6 +461,7 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
         size_t evicted = pending_note_failure(to_send);
         LOG_WARN("beacon: check-in send failed (%u results pending, %u evicted)",
                  (unsigned)pending_count(), (unsigned)evicted);
+        (void)evicted; /* the log above may compile out; keep the value "used" */
       }
     }
     for (i = 0; i < replaced_count; ++i) {

@@ -361,8 +361,8 @@ int sliver_net_list(sliver_iface_t *out, int max) {
           getnameinfo(cur->ifa_addr, salen, host, sizeof(host), NULL, 0, NI_NUMERICHOST) == 0) {
         /* Sliver's client shows "addr/prefix" and uses the prefix to tell local
          * addresses apart (client/command/network/ifconfig.go). */
-        (void)snprintf(out[idx].ips[out[idx].ip_count], sizeof(out[idx].ips[0]), "%s/%u", host,
-                       netmask_prefix(cur));
+        (void)snprintf(out[idx].ips[out[idx].ip_count], sizeof(out[idx].ips[0]), "%.*s/%u",
+                       (int)(sizeof(out[idx].ips[0]) / 2), host, netmask_prefix(cur));
         out[idx].ip_count++;
       }
     }
@@ -424,8 +424,8 @@ static int read_net_file(const char *path, const char *proto, sliver_sock_t *out
     }
     e = &out[count];
     memset(e, 0, sizeof(*e));
-    (void)hex_addr_to_ip(local, 0, e->local_ip, sizeof(e->local_ip));
-    (void)hex_addr_to_ip(remote, 0, e->remote_ip, sizeof(e->remote_ip));
+    (void)hex_addr_to_ip(local, v6, e->local_ip, sizeof(e->local_ip));
+    (void)hex_addr_to_ip(remote, v6, e->remote_ip, sizeof(e->remote_ip));
     e->local_port = lport;
     e->remote_port = rport;
     (void)snprintf(e->state, sizeof(e->state), "%s", state);

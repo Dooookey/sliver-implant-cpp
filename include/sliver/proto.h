@@ -471,3 +471,13 @@ int sliver_reconfigure_req_decode(const void *data, size_t len, int64_t *reconne
 /* StopServiceReq / RemoveServiceReq{ServiceInfo=1(ServiceInfoReq{ServiceName=1,Hostname=2})}. */
 int sliver_service_info_req_decode(const void *data, size_t len, char *name, size_t name_cap,
                                    char *hostname, size_t host_cap);
+/* --- registry / service helpers (Windows; declared here so -Wmissing-prototypes is
+ * satisfied and the compiler checks callers against the real signature) ------------- */
+int sliver_reg_read_encode(sliver_buf_t *out, const char *value, const uint8_t *binary,
+                           size_t binary_len, uint32_t type, const char *err);
+int sliver_reg_names_encode(sliver_buf_t *out, char (*names)[256], int count, const char *err);
+int sliver_service_name_decode(const void *data, size_t len, char *name, size_t cap);
+int sliver_reg_hive_req_decode(const void *data, size_t len, char *root, size_t root_cap,
+                               char *requested, size_t req_cap);
+int sliver_reg_hive_encode(sliver_buf_t *out, const uint8_t *data, size_t len,
+                           const char *encoder, const char *err);

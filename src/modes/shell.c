@@ -471,7 +471,7 @@ int sliver_rpc_handle_shell(const sliver_envelope_t *req, sliver_buf_t *out) {
   argc = build_shell_argv(sr.path, argv, shell_path, sizeof(shell_path));
   err[0] = '\0';
   if (sliver_child_spawn(shell_path, argv, argc, &child, &pid) != 0) {
-    (void)snprintf(err, sizeof(err), "shell %s: cannot start (err %lu)", shell_path,
+    (void)snprintf(err, sizeof(err), "shell %.*s: cannot start (err %lu)", (int)(sizeof(err) / 2), shell_path,
                    sliver_child_last_error());
     return sliver_shell_encode(out, shell_path, 0, 0, 0, err);
   }
@@ -538,8 +538,6 @@ int sliver_rpc_handle_tunnel_data(const sliver_envelope_t *req, sliver_buf_t *ou
   }
   {
     uint64_t want;
-    int do_write = 0;
-    int do_close = 0;
     int is_gap = 0;
 
     /* In-order frames are written immediately and drain the cache; frames ahead of

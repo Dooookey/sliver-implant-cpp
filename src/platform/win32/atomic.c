@@ -9,7 +9,7 @@
 
 void sliver_atomic_init(sliver_atomic_int_t *a, int value) {
   if (a != NULL) {
-    a->v = (LONG)value;
+    a->v = (int)value;
   }
 }
 
@@ -19,12 +19,12 @@ int sliver_atomic_load(const sliver_atomic_int_t *a) {
   }
   /* InterlockedCompareExchange with the same comparand as the new value is the
    * portable acquire-style read: it also keeps the compiler from caching the field. */
-  return (int)InterlockedCompareExchange((volatile LONG *)&a->v, 0, 0);
+  return (int)InterlockedCompareExchange((volatile LONG *)(void *)&a->v, 0, 0);
 }
 
 void sliver_atomic_store(sliver_atomic_int_t *a, int value) {
   if (a != NULL) {
-    (void)InterlockedExchange(&a->v, (LONG)value);
+    (void)InterlockedExchange((volatile LONG *)(void *)&a->v, (LONG)value);
   }
 }
 
@@ -32,12 +32,12 @@ int sliver_atomic_exchange(sliver_atomic_int_t *a, int value) {
   if (a == NULL) {
     return 0;
   }
-  return (int)InterlockedExchange(&a->v, (LONG)value);
+  return (int)InterlockedExchange((volatile LONG *)(void *)&a->v, (LONG)value);
 }
 
 int sliver_atomic_cas(sliver_atomic_int_t *a, int expected, int desired) {
   if (a == NULL) {
     return 0;
   }
-  return (int)InterlockedCompareExchange(&a->v, (LONG)desired, (LONG)expected) == (LONG)expected;
+  return (int)InterlockedCompareExchange((volatile LONG *)(void *)&a->v, (LONG)desired, (LONG)expected) == (LONG)expected;
 }
