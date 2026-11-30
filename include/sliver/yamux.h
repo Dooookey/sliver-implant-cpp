@@ -68,8 +68,6 @@ typedef struct {
   size_t pending_count;
   /* Ids we opened ourselves: a SYN/window-update on them is not a peer stream
    * (the slot may already be released), it is the ACK of our own SYN. */
-  uint32_t local_ids[SLIVER_YAMUX_MAX_STREAMS];
-  size_t local_count;
   /* Serialises frame writes: open/write/close and the pump (ACK/window updates)
    * run on different threads, and interleaved headers corrupt the stream. */
   sliver_mutex_t *write_lock;

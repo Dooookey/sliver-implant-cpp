@@ -257,6 +257,45 @@ static void test_oversized_frame_fails_fast(void) {
   fake_pipe_free(&pipe);
 }
 
+/* A3: the local-id judgement must not depend on a bounded ring of issued ids.
+ *
+ * The old implementation kept 1024 ids and dropped the oldest; a late frame for an evicted
+ * id was then treated as a peer-initiated stream and got a client-parity slot. Opening more
+ * streams than the old ring could hold and then replaying a SYN for stream 1 reproduces
+ * exactly that: it must be recognised as ours (no pending accept, no allocation). */
+static void test_late_syn_after_many_streams(void) {
+  fake_pipe_t pipe;
+  sliver_yamux_t y;
+  uint32_t sid = 0;
+  uint32_t last = 0;
+  int i;
+
+  fake_pipe_init(&pipe);
+  (void)sliver_yamux_client(&y, fake_pipe_read, fake_pipe_write, &pipe);
+  for (i = 0; i < 1100; ++i) {
+    if (sliver_yamux_open(&y, &sid) != 0) {
+      break;
+    }
+    last = sid;
+    sliver_yamux_forget(&y, sid); /* keep the 1024-entry stream table free */
+  }
+  check(i == 1100, "opened 1100 streams (more than the old id ring could hold)");
+  check(last == 1u + 2u * 1099u, "stream ids stay monotonic");
+  check(y.next_stream_id == last + 2u, "next_stream_id keeps stepping by 2");
+
+  /* Late SYN for our very first stream: still ours, so no accept is queued. */
+  peer_push_frame(&pipe, T_WINDOW_UPDATE, F_SYN | F_ACK, 1, NULL, 0);
+  check(sliver_yamux_pump(&y) == 0, "pump accepts a late SYN for an evicted local id");
+  check(y.pending_count == 0, "a late local SYN is not queued as a peer stream");
+
+  /* An even id is the server's: it must be accepted as a peer stream. */
+  peer_push_frame(&pipe, T_WINDOW_UPDATE, F_SYN, 2, NULL, 0);
+  check(sliver_yamux_pump(&y) == 0, "pump accepts a peer SYN");
+  check(y.pending_count == 1, "an even id is queued as a peer stream");
+
+  sliver_yamux_free(&y);
+  fake_pipe_free(&pipe);
+}
 static void test_fixture_semantics(void) {
   fake_pipe_t pipe;
   unsigned char buf[32];
@@ -286,6 +325,7 @@ int main(void) {
   test_outbound();
   test_inbound();
   test_oversized_frame_fails_fast();
+  test_late_syn_after_many_streams();
   test_pump_idle();
   test_go_away();
   test_fixture_semantics();

@@ -171,13 +171,19 @@ static sliver_yamux_stream_t *find_stream(sliver_yamux_t *y, uint32_t id) {
 
 /* True when `id` is a stream we opened ourselves (monotonic: never reused). A
  * SYN frame on such an id is the peer's ACK, not a new stream. */
+/* True when `id` is a stream we opened ourselves.
+ *
+ * Client ids are odd and strictly increasing (1, 3, 5, ...), the server's are even, and
+ * an id is never reused - so parity plus "below the next id to hand out" is exact. The
+ * previous implementation kept a 1024-entry ring of issued ids and dropped the oldest one
+ * when full; a late frame for an evicted id was then mistaken for a peer-initiated stream,
+ * which allocated a slot with client parity and confused the multiplexer. The ring is gone:
+ * the O(1) test cannot be fooled by eviction and the struct shrank by 4 KiB. */
 static int is_local_id(const sliver_yamux_t *y, uint32_t id) {
-  for (size_t i = 0; i < y->local_count; ++i) {
-    if (y->local_ids[i] == id) {
-      return 1;
-    }
+  if ((id & 1u) == 0) {
+    return 0;
   }
-  return 0;
+  return id < y->next_stream_id;
 }
 
 static void pending_push(sliver_yamux_t *y, uint32_t id) {
@@ -307,13 +313,7 @@ int sliver_yamux_open(sliver_yamux_t *y, uint32_t *stream_id) {
   }
   id = y->next_stream_id;
   y->next_stream_id += 2;
-  if (y->local_count < SLIVER_YAMUX_MAX_STREAMS) {
-    y->local_ids[y->local_count++] = id;
-  } else {
-    memmove(y->local_ids, y->local_ids + 1,
-            sizeof(y->local_ids[0]) * (SLIVER_YAMUX_MAX_STREAMS - 1));
-    y->local_ids[SLIVER_YAMUX_MAX_STREAMS - 1] = id;
-  }
+
   s = alloc_stream(y, id);
   if (s == NULL) {
     if (y->streams_lock != NULL) {
