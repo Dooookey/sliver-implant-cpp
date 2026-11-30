@@ -187,6 +187,76 @@ static void test_go_away(void) {
   fake_pipe_free(&pipe);
 }
 
+/* Inbound half: the peer acknowledges, writes a payload and half-closes.
+ *
+ * A protocol detail that cost a day of confusion (and is why A1 stopped at the outbound
+ * half): a WINDOW_UPDATE carries its value in the header's 4-byte length field and has NO
+ * body. Sending the window as a 4-byte body left those bytes in the pipe, so every later
+ * frame was parsed from the wrong offset and the session stalled for 30 s inside
+ * io_read_body instead of reporting a protocol error.
+ *
+ * The acknowledgement of one of our streams is a WINDOW_UPDATE with the SYN flag set
+ * (hashicorp/yamux sends SYN|ACK); FIN travels as a WINDOW_UPDATE with the FIN flag. */
+static void test_inbound(void) {
+  fake_pipe_t pipe;
+  sliver_yamux_t y;
+  uint32_t sid = 0;
+  unsigned char buf[64];
+  long n;
+
+  fake_pipe_init(&pipe);
+  (void)sliver_yamux_client(&y, fake_pipe_read, fake_pipe_write, &pipe);
+  (void)sliver_yamux_open(&y, &sid);
+  {
+    frame_t f;
+    (void)peer_take_frame(&pipe, &f); /* the SYN we sent */
+  }
+
+  peer_push_frame(&pipe, T_WINDOW_UPDATE, F_SYN | F_ACK, sid, NULL, 0);
+  peer_push_frame(&pipe, T_DATA, 0, sid, "world", 5);
+  peer_push_frame(&pipe, T_WINDOW_UPDATE, F_FIN, sid, NULL, 0);
+
+  check(sliver_yamux_pump(&y) == 0, "pump consumes the stream acknowledgement");
+  check(y.streams[0].used == 1, "the opened stream keeps its slot");
+  check(sliver_yamux_pump(&y) == 0, "pump consumes the DATA frame");
+  check(sliver_yamux_pump(&y) == 0, "pump consumes the FIN frame");
+
+  n = sliver_yamux_read(&y, sid, buf, sizeof(buf));
+  check(n == 5 && memcmp(buf, "world", 5) == 0, "read returns the peer payload");
+  n = sliver_yamux_read(&y, sid, buf, sizeof(buf));
+  check(n == 0, "read reports clean EOF after the peer FIN");
+
+  sliver_yamux_forget(&y, sid);
+  sliver_yamux_free(&y);
+  fake_pipe_free(&pipe);
+}
+
+/* A frame whose body length cannot fit the transport must fail the session instead of
+ * spinning for the 30 s body timeout (that is what an unknown frame type with a garbage
+ * length used to do). */
+static void test_oversized_frame_fails_fast(void) {
+  fake_pipe_t pipe;
+  sliver_yamux_t y;
+  uint32_t sid = 0;
+  uint64_t started;
+  unsigned long long elapsed_ms;
+  int rc;
+
+  fake_pipe_init(&pipe);
+  (void)sliver_yamux_client(&y, fake_pipe_read, fake_pipe_write, &pipe);
+  (void)sliver_yamux_open(&y, &sid);
+  /* unknown type, length far above SLIVER_YAMUX_MAX_FRAME, no body at all */
+  peer_push_frame(&pipe, 9, 0, sid, NULL, 0x00100000u);
+  started = (uint64_t)sliver_now_ms();
+  rc = sliver_yamux_pump(&y);
+  elapsed_ms = (unsigned long long)((uint64_t)sliver_now_ms() - started);
+  check(rc == -1 && y.failed == 1, "an oversized frame body fails the session");
+  check(elapsed_ms < 2000, "the failure is immediate, not a 30 s body timeout");
+  sliver_yamux_forget(&y, sid);
+  sliver_yamux_free(&y);
+  fake_pipe_free(&pipe);
+}
+
 static void test_fixture_semantics(void) {
   fake_pipe_t pipe;
   unsigned char buf[32];
@@ -196,6 +266,7 @@ static void test_fixture_semantics(void) {
   pipe.peer_closed = 1;
   check(fake_pipe_read(&pipe, buf, sizeof(buf)) == 0, "closed pipe reads as EOF");
 
+  fake_pipe_free(&pipe); /* buffers from the previous init must not leak (LSan) */
   fake_pipe_init(&pipe);
   pipe.max_write_chunk = 4;
   check(fake_pipe_write(&pipe, "0123456789", 10) == 4, "write is capped at max_write_chunk");
@@ -203,6 +274,7 @@ static void test_fixture_semantics(void) {
   check(fake_pipe_peer_take(&pipe, buf, sizeof(buf)) == 4 && memcmp(buf, "0123", 4) == 0,
         "peer sees exactly the accepted prefix");
 
+  fake_pipe_free(&pipe);
   fake_pipe_init(&pipe);
   pipe.write_fail_after = 1;
   check(fake_pipe_write(&pipe, "a", 1) == 1, "first write succeeds");
@@ -212,6 +284,8 @@ static void test_fixture_semantics(void) {
 
 int main(void) {
   test_outbound();
+  test_inbound();
+  test_oversized_frame_fails_fast();
   test_pump_idle();
   test_go_away();
   test_fixture_semantics();

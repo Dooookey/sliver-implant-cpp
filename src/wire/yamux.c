@@ -515,6 +515,18 @@ static int yamux_pump_locked(sliver_yamux_t *y) {
   id = get_u32_be(header + 4);
   length = get_u32_be(header + 8);
 
+  /* Only DATA (and the drained unknown types) carry a body, and the transport caps a
+   * frame at 64 KiB. A length above that can only come from a peer that is speaking
+   * something else: fail the session now instead of spending the 30 s body timeout on a
+   * body that will never arrive (that used to make a framing error look like a stall). */
+  if ((type == YAMUX_TYPE_DATA || type > YAMUX_TYPE_GO_AWAY) &&
+      length > SLIVER_YAMUX_MAX_FRAME) {
+    LOG_WARN("yamux: frame type %u claims %u bytes (limit %u), failing the session",
+             (unsigned)type, (unsigned)length, (unsigned)SLIVER_YAMUX_MAX_FRAME);
+    y->failed = 1;
+    return -1;
+  }
+
   switch (type) {
     case YAMUX_TYPE_DATA:
       return yamux_handle_data(y, id, flags, length);
