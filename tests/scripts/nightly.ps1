@@ -42,13 +42,19 @@ try {
   $soakText = "skipped (use -WithSoak)"
   $soakOk = $true
   if ($WithSoak) {
+    # Capture through a file: a nested `powershell -File` run loses its stdout when this
+    # script is itself started with -File (that is why soak used to come back empty).
+    $soakLog = Join-Path (Split-Path -Parent $log) "nightly-soak.log"
+    Remove-Item -Force $soakLog -ErrorAction SilentlyContinue
     $soakArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ".\tests\scripts\soak.ps1",
                   "-All", "-Minutes", $Minutes, "-Port", $BasePort)
-    $soak = & powershell @soakArgs 2>&1
-    $soakOk = ($LASTEXITCODE -eq 0)
+    $soakProc = Start-Process -FilePath "powershell" -ArgumentList $soakArgs -NoNewWindow -Wait -PassThru `
+      -RedirectStandardOutput $soakLog -RedirectStandardError "$soakLog.err"
+    $soakOk = ($soakProc.ExitCode -eq 0)
+    $soak = Get-Content $soakLog -ErrorAction SilentlyContinue
     $results = ($soak | Select-String -Pattern "SOAK RESULT \((\w+)\): ok=(\d+) fail=(\d+)" |
       ForEach-Object { "{0}:{1}/{2}" -f $Matches[1], $Matches[2], ([int]$Matches[2] + [int]$Matches[3]) }) -join ","
-    if ($results) { $soakText = $results } else { $soakText = "no-result" }
+    if ($results) { $soakText = $results } else { $soakText = "no-result (see $soakLog)" }
   }
 
   $verdict = if ($gateOk -and $soakOk) { "PASS" } else { "FAIL" }

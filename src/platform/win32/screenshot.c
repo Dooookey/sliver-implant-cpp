@@ -67,6 +67,11 @@ int sliver_screenshot_capture(uint8_t **out, size_t *out_len) {
   int height;
   int rc = -1;
   HRESULT hr;
+  /* COM is per-thread and reference counted: CoInitializeEx only adds a reference when it
+   * succeeds, so CoUninitialize must run exactly as often. RPC_E_CHANGED_MODE means the
+   * thread was already initialised with another apartment model - unbalancing that tears
+   * COM down for whoever set it up. */
+  int com_initialised = 0;
 
   if (out == NULL || out_len == NULL) {
     return -1;
@@ -88,10 +93,13 @@ int sliver_screenshot_capture(uint8_t **out, size_t *out_len) {
   if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
     return -1;
   }
+  com_initialised = SUCCEEDED(hr);
   hr = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
                         &IID_IWICImagingFactory, (void **)&factory);
   if (FAILED(hr)) {
-    CoUninitialize();
+    if (com_initialised) {
+      CoUninitialize();
+    }
     return -1;
   }
 
@@ -153,7 +161,9 @@ cleanup:
   if (bitmap != NULL) DeleteObject(bitmap);
   if (mem_dc != NULL) DeleteDC(mem_dc);
   if (screen != NULL) ReleaseDC(NULL, screen);
-  CoUninitialize();
+  if (com_initialised) {
+    CoUninitialize();
+  }
   return rc;
 }
 
