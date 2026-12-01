@@ -12,7 +12,10 @@ param(
   [string]$Parent = "smoke.test",
   # Negative case: the stub signs nothing, so the implant must refuse the session
   # init reply (74 byte minisign check on the downstream direction).
-  [switch]$UnsignedBody
+  [switch]$UnsignedBody,
+  # Block-level retry case (v0.19): answer NXDOMAIN for the n-th downstream block request.
+  # The implant must re-ask that one block and still complete the message.
+  [int]$DropBlock = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -47,6 +50,7 @@ Remove-Item -Force $signerPub -ErrorAction SilentlyContinue
 $env:STUB_SIGNER_PUB = $signerPub
 # Queue one Ls request: Envelope{ID=42, Type=5 (LsReq), Data={Path="."}}.
 $env:STUB_TASK = "082a10051a030a012e"
+if ($DropBlock -gt 0) { $env:STUB_DROP_BLOCK = "$DropBlock" }
 $stubLog = Join-Path $build "dns-stub.log"
 $stub = Start-Process -FilePath (Join-Path $build "gzipfix.exe") -ArgumentList "dnsstub" `
   -PassThru -NoNewWindow -RedirectStandardOutput $stubLog `
@@ -136,6 +140,22 @@ $proc = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $outFile 
     Write-Host "==> negative case passed: the unsigned init reply was rejected"
   } else {
     if ($log -notmatch "STUB DNS INIT ok") { Write-Host "    MISSING: STUB DNS INIT ok"; $fail = 1 }
+    if ($DropBlock -gt 0) {
+      # The one dropped block must be visible, and the message must still complete: that is
+      # the whole point of the per-block retry.
+      if ($log -notmatch "STUB DNS DROP BLOCK: #$DropBlock") {
+        Write-Host "    MISSING: the stub never dropped block #$DropBlock"
+        $fail = 1
+      }
+      if ($log -notmatch "STUB DNS ENVELOPE ok") {
+        Write-Host "    MISSING: the message did not complete despite the retry"
+        $fail = 1
+      }
+      if ($implantLog -notmatch "block \d+/\d+ failed \(attempt") {
+        Write-Host "    MISSING: the implant did not log the block retry"
+        $fail = 1
+      }
+    }
     # Multi-resolver: the first entry is a closed port, so the answer must come from
     # the second one and the channel must say so.
     if ($implantLog -notmatch "answered by resolver") {

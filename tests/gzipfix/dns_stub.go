@@ -33,6 +33,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -44,6 +45,8 @@ type dnsStubSession struct {
 }
 
 type dnsStub struct {
+	dropBlock     int
+	downloadCount int
 	mu       sync.Mutex
 	serverID age.Identity
 	peerID   string
@@ -346,6 +349,15 @@ func (s *dnsStub) handlePoll(pkt []byte, qtype uint16, msg *dnspbMessage) []byte
 }
 
 func (s *dnsStub) handleDownload(pkt []byte, qtype uint16, msg *dnspbMessage) []byte {
+	// Block-drop fixture (v0.19 C4): STUB_DROP_BLOCK=<n> answers NXDOMAIN for the n-th
+	// block request, so the implant's per-block retry can be observed end to end.
+	if s.dropBlock > 0 {
+		s.downloadCount++
+		if s.downloadCount == s.dropBlock {
+			fmt.Printf("STUB DNS DROP BLOCK: #%d start=%d (nxdomain)\n", s.downloadCount, msg.Start)
+			return dnsBuildAnswer(pkt, 3, qtype, nil)
+		}
+	}
 	blob, ok := s.outgoing[msg.ID]
 	if !ok {
 		return dnsBuildAnswer(pkt, 3, qtype, nil)
@@ -395,8 +407,15 @@ func runDNSStub() {
 			os.Exit(2)
 		}
 	}
+	dropBlock := 0
+	if v := os.Getenv("STUB_DROP_BLOCK"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			dropBlock = n
+		}
+	}
 	stub := &dnsStub{
-		serverID: identity,
+		dropBlock: dropBlock,
+		serverID:  identity,
 		peerID:   peerID,
 		parent:   parent,
 		signer:   signer,

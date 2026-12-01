@@ -501,8 +501,23 @@ static int dns_one_message(dns_chan_t *d, uint32_t type, uint32_t id, const unsi
     chunks++;
     if (stop >= data_len) {
       /* Last chunk: the only one that needs the server's answer. */
+      int attempt;
+      int acked = 0;
+
       dns_drain_acks(d);
-      if (dns_ask(d, qname, qtype, want_payload, last_resp, last_cap, last_len) != 0) {
+      for (attempt = 1; attempt <= 2; ++attempt) {
+        if (dns_ask(d, qname, qtype, want_payload, last_resp, last_cap, last_len) == 0) {
+          acked = 1;
+          break;
+        }
+        /* Only the final block needs an acknowledgement; every other block was
+         * fire-and-forget and the server tolerates duplicates (it reassembles by
+         * start/stop/size). So re-ask just this block before falling back to a
+         * whole-message resend: one lost block used to cost 300+ queries. */
+        LOG_WARN("dns: final chunk not acknowledged (attempt %d/2), re-asking it",
+                 attempt);
+      }
+      if (!acked) {
         return -1;
       }
       LOG_DEBUG("dns: message type %u sent in %u chunk(s)", (unsigned)type, (unsigned)chunks);
@@ -748,11 +763,43 @@ static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out) {
       (void)snprintf(qname2, sizeof(qname2), "%.*s%s", (int)enc2_len, (const char *)enc2,
                      d->parent);
       free(enc2);
-      if (dns_ask(d, qname2, 16, 1, chunk_resp, sizeof(chunk_resp), &chunk_resp_len) != 0 ||
-          sliver_dns_msg_decode(chunk_resp, chunk_resp_len, &chunk) != 0) {
-        LOG_WARN("dns: chunk %u failed", (unsigned)start);
-        free(blob);
-        return -1;
+      {
+        /* Per-block retry (v0.19): one lost query used to cost the whole message. The
+         * server serves any [start, stop) range (DNSSession.OutgoingRead) and its
+         * reassembly is idempotent (PendingEnvelope.Insert keys by Start), so re-asking a
+         * single block is both safe and cheap - it turns "message lost" into "one more
+         * query". The 30 s budget above still bounds the whole payload. */
+        int attempt;
+        int got_chunk = 0;
+
+        for (attempt = 1; attempt <= 3; ++attempt) {
+          chunk_resp_len = 0;
+          if (dns_ask(d, qname2, 16, 1, chunk_resp, sizeof(chunk_resp), &chunk_resp_len) == 0 &&
+              chunk_resp_len != 0 &&
+              sliver_dns_msg_decode(chunk_resp, chunk_resp_len, &chunk) == 0 &&
+              chunk.start == (uint32_t)start && chunk.stop == (uint32_t)stop &&
+              chunk.id == manifest.id && chunk.data_len == (size_t)(stop - start)) {
+            got_chunk = 1;
+            break;
+          }
+          /* An NXDOMAIN answer carries no TXT record, and decoding an empty payload
+           * "succeeds" into a zero-valued message - that used to look like a zero-length
+           * block and silently zero-filled the message. Every attempt now has to echo the
+           * range we asked for and deliver exactly that many bytes. */
+          LOG_WARN("dns: block %u/%u failed (attempt %d/3), retrying", (unsigned)start,
+                   (unsigned)manifest.size, attempt);
+          if (sliver_now_ms() >= fetch_deadline) {
+            break;
+          }
+          sliver_sleep_ms((uint32_t)(50 * attempt));
+        }
+        if (!got_chunk) {
+          LOG_WARN("dns: block %u/%u failed after retries, dropping the message "
+                   "(session stays up)",
+                   (unsigned)start, (unsigned)manifest.size);
+          free(blob);
+          return 1; /* idle: the session survives, this message is lost */
+        }
       }
       chunk_len = chunk.data_len;
       if (chunk_len > stop - start) {
