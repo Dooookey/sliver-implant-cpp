@@ -714,6 +714,9 @@ static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out) {
     if (blob == NULL) {
       return -1;
     }
+    LOG_INFO("dns: fetching %u block(s) of %u bytes (msg id %u)",
+             (unsigned)((manifest.size + DNS_TXT_CHUNK_BYTES - 1) / DNS_TXT_CHUNK_BYTES),
+             (unsigned)manifest.size, (unsigned)manifest.id);
     /* Total budget for the whole downstream payload: chunks are fetched one query at a
      * time, so a 4 MiB message used to hold the session for ~23k round trips. On expiry
      * the message is dropped (the session stays alive; the caller polls again). */
@@ -774,6 +777,8 @@ static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out) {
 
         for (attempt = 1; attempt <= 3; ++attempt) {
           chunk_resp_len = 0;
+          LOG_DEBUG("dns: asking block start=%u stop=%u (attempt %d/3)", (unsigned)start,
+                    (unsigned)stop, attempt);
           if (dns_ask(d, qname2, 16, 1, chunk_resp, sizeof(chunk_resp), &chunk_resp_len) == 0 &&
               chunk_resp_len != 0 &&
               sliver_dns_msg_decode(chunk_resp, chunk_resp_len, &chunk) == 0 &&
