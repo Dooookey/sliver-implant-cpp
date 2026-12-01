@@ -757,6 +757,14 @@ static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out) {
         free(blob);
         return -1;
       }
+      {
+        sliver_dns_msg_t echo;
+        if (sliver_dns_msg_decode(raw2.data, raw2.len, &echo) == 0) {
+          LOG_DEBUG("dns: encoded block req type=%u start=%u stop=%u size=%u len=%u",
+                    (unsigned)echo.type, (unsigned)echo.start, (unsigned)echo.stop,
+                    (unsigned)echo.size, (unsigned)raw2.len);
+        }
+      }
       sliver_buf_free(&raw2);
       if (enc2_len + strlen(d->parent) + 2 > sizeof(qname2) || enc2_len > 63) {
         free(enc2);
