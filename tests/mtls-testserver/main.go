@@ -940,12 +940,12 @@ closeEnv := makeEnvelope(54, 23, appendUvarint(appendUvarint(nil, 8<<3), tunnel)
 	 * the first round (full RPC script + shell) keeps its coverage. */
 	p0Checks(sess, serverPriv, serverPub, clientPub, round)
 	p2Checks(sess, serverPriv, serverPub, clientPub, round)
-	execwConcurrencyCheck(sess, serverPriv, serverPub, clientPub, round)
-	if round >= 2 && os.Getenv("STUB_CONCURRENCY") == "1" {
-		// Opt-in: two concurrent long commands currently leave the five pings unanswered
-		// (see docs/refactor/31-code-audit.md 4.49), so this must not gate the harness
-		// until that is understood.
-		concurrencyCheck(sess, serverPriv, serverPub, clientPub, round)
+	dsp := newRouter(sess)
+	execwConcurrencyCheck(dsp, sess, serverPriv, serverPub, clientPub, round)
+	if round >= 2 {
+		// Tail-only: the serial parts above are finished, so the router can own AcceptStream
+		// without orphaning an accept goroutine (docs/refactor/31-code-audit.md 4.51).
+		concurrencyCheck(dsp, sess, serverPriv, serverPub, clientPub, round)
 	}
 	if round >= 2 {
 		killEnv := makeEnvelope(600, 4, appendUvarint(appendUvarint(nil, 1<<3), 1))
@@ -1114,11 +1114,9 @@ func runChild(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 // and requires every ping to come back with its own nonce. It runs on the second round so the
 // first round keeps its coverage unchanged. This is the case the old code failed: two readers
 // raced AcceptStream(), the replies were swapped and the session died with a yamux reset.
-func concurrencyCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
+func concurrencyCheck(dsp *router, sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
 	round int32) {
 	const pings = 5
-	router := newRouter(sess)
-	defer router.Close()
 
 	mkExec := func(id uint64) {
 		body := protoStr(1, "cmd.exe")
@@ -1148,20 +1146,13 @@ func concurrencyCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientP
 	}
 	results := make(chan result, pings)
 	nonces := make([]uint64, pings)
+	waiters := make([]chan []byte, pings)
 	start := time.Now()
+	// Register every slot BEFORE sending; a reply that arrives first is queued as
+	// "unsolicited" and the wait would time out on a request the implant answered.
 	for i := 0; i < pings; i++ {
-		id := uint64(990 + i)
 		nonces[i] = uint64(7000 + round*10 + int32(i))
-		go func(i int, id uint64) {
-			reply, err := router.Await(id, 5*time.Second)
-			if err != nil {
-				results <- result{index: i, err: err}
-				return
-			}
-			_, envBody := envelopeFields(reply)
-			inner, _ := envelopeFields(envBody[3])
-			results <- result{index: i, nonce: inner[1], latency: time.Since(start), err: nil}
-		}(i, id)
+		waiters[i] = dsp.Register(uint64(990 + i))
 	}
 	for i := 0; i < pings; i++ {
 		id := uint64(990 + i)
@@ -1170,6 +1161,20 @@ func concurrencyCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientP
 		if st, err := sess.OpenStream(); err == nil {
 			_ = writeFrame(st, rawSignature(priv, pub, env), env)
 		}
+	}
+	for i := 0; i < pings; i++ {
+		id := uint64(990 + i)
+		go func(i int, id uint64) {
+			reply, err := dsp.Wait(waiters[i], id, 5*time.Second)
+			dsp.Unregister(id)
+			if err != nil {
+				results <- result{index: i, err: err}
+				return
+			}
+			_, envBody := envelopeFields(reply)
+			inner, _ := envelopeFields(envBody[3])
+			results <- result{index: i, nonce: inner[1], latency: time.Since(start), err: nil}
+		}(i, id)
 	}
 
 	got := 0
@@ -1202,7 +1207,7 @@ func concurrencyCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientP
 		got, pings, worst.Round(time.Millisecond))
 }
 
-func execwConcurrencyCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
+func execwConcurrencyCheck(dsp *router, sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
 	round int32) {
 	const pingID = 971
 	body := protoStr(1, "cmd.exe")
@@ -1216,9 +1221,8 @@ func execwConcurrencyCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, cl
 
 	// One reader for every server-opened stream, routed by envelope id (see dispatch.go):
 	// two concurrent requests used to race AcceptStream() and steal each other's reply.
-	router := newRouter(sess)
-	defer router.Close()
-
+	// The router is owned by the caller: closing one here would leave its accept goroutine
+	// parked and that orphan then swallows the next test's replies.
 	execBody := makeEnvelope(970, 70, body)
 	if st, err := sess.OpenStream(); err == nil {
 		_ = writeFrame(st, rawSignature(priv, pub, execBody), execBody)
@@ -1236,7 +1240,7 @@ func execwConcurrencyCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, cl
 		return
 	}
 
-	reply, err := router.Await(pingID, 3*time.Second)
+	reply, err := dsp.Await(pingID, 3*time.Second)
 	if err != nil {
 		fmt.Printf("P2 EXECW FAIL: ping not answered within 3s while execute-windows ran\n")
 		return

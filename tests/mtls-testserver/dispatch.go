@@ -45,23 +45,39 @@ func (r *router) Close() {
 	r.once.Do(func() { close(r.stop) })
 }
 
-// Await returns the reply envelope whose id matches, or an error on timeout.
-func (r *router) Await(id uint64, timeout time.Duration) ([]byte, error) {
+// Register reserves the slot for a request id. Call it BEFORE writing the request: a reply
+// that arrives first is queued as "unsolicited" and the wait would time out on a request the
+// implant already answered.
+func (r *router) Register(id uint64) chan []byte {
 	ch := make(chan []byte, 1)
 	r.mu.Lock()
 	r.waiters[id] = ch
 	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		delete(r.waiters, id)
-		r.mu.Unlock()
-	}()
+	return ch
+}
+
+// Unregister drops the slot (safe to call twice).
+func (r *router) Unregister(id uint64) {
+	r.mu.Lock()
+	delete(r.waiters, id)
+	r.mu.Unlock()
+}
+
+// Wait blocks on a channel returned by Register.
+func (r *router) Wait(ch chan []byte, id uint64, timeout time.Duration) ([]byte, error) {
 	select {
 	case env := <-ch:
 		return env, nil
 	case <-time.After(timeout):
 		return nil, fmt.Errorf("no reply for id %d within %v", id, timeout)
 	}
+}
+
+// Await registers, waits and unregisters in one step (callers that already sent).
+func (r *router) Await(id uint64, timeout time.Duration) ([]byte, error) {
+	ch := r.Register(id)
+	defer r.Unregister(id)
+	return r.Wait(ch, id, timeout)
 }
 
 // Next returns the next frame nobody was waiting for (tunnel data, stray replies).
