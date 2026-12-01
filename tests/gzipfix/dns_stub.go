@@ -351,16 +351,16 @@ func (s *dnsStub) handlePoll(pkt []byte, qtype uint16, msg *dnspbMessage) []byte
 func (s *dnsStub) handleDownload(pkt []byte, qtype uint16, msg *dnspbMessage) []byte {
 	// Observation point: proves whether a type=7 query reached the stub at all. A block
 	// fetch that never shows up here means the implant never managed to send it.
-	fmt.Printf("STUB DNS BLOCK req: id=%d start=%d stop=%d size=%d #%d\n", msg.ID, msg.Start,
-		msg.Stop, msg.Size, s.downloadCount+1)
-	// Block-drop fixture (v0.19 C4): STUB_DROP_BLOCK=<n> answers NXDOMAIN for the n-th
-	// block request, so the implant's per-block retry can be observed end to end.
-	if s.dropBlock > 0 {
+	fmt.Printf("STUB DNS BLOCK req: id=%d start=%d stop=%d size=%d #%d drop=%d\n", msg.ID, msg.Start,
+		msg.Stop, msg.Size, s.downloadCount+1, s.dropBlock)
+	// Block-drop fixture (v0.19 C4): STUB_DROP_BLOCK=<k> answers NXDOMAIN to the first k
+	// requests for the block at start 0. A healthy fetch asks exactly once, so "drop the
+	// n-th request" can never fire; dropping a *block* k times is what walks the implant
+	// through dns_ask()'s 3 internal attempts and then the outer per-block retry.
+	if s.dropBlock > 0 && msg.Start == 0 && s.downloadCount < s.dropBlock {
 		s.downloadCount++
-		if s.downloadCount == s.dropBlock {
-			fmt.Printf("STUB DNS DROP BLOCK: #%d start=%d (nxdomain)\n", s.downloadCount, msg.Start)
-			return dnsBuildAnswer(pkt, 3, qtype, nil)
-		}
+		fmt.Printf("STUB DNS DROP BLOCK: #%d start=%d (nxdomain)\n", s.downloadCount, msg.Start)
+		return dnsBuildAnswer(pkt, 3, qtype, nil)
 	}
 	blob, ok := s.outgoing[msg.ID]
 	if !ok {
@@ -435,7 +435,8 @@ func runDNSStub() {
 		fmt.Println("dns stub:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("STUB DNS listening on %s (parent %s, signing=%v)\n", addr, parent, sign)
+	fmt.Printf("STUB DNS listening on %s (parent %s, signing=%v, drop_block=%d)\n", addr, parent,
+		sign, dropBlock)
 	buf := make([]byte, 4096)
 	for {
 		n, peer, rerr := conn.ReadFrom(buf)

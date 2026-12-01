@@ -151,14 +151,25 @@ $proc = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $outFile 
         Write-Host "    MISSING: the message did not complete despite the retry"
         $fail = 1
       }
-      # A single dropped block is absorbed by dns_ask()'s own retries (3 attempts), so what
-      # this case proves is "one lost block does not cost the message and never drops the
-      # link". Forcing the outer per-block retry needs k consecutive drops of the same
-      # block, which the stub cannot express yet (its view of msg.Start does not match what
-      # the implant sends - see docs/refactor/31-code-audit.md 4.53).
       if ($implantLog -notmatch "fetching \d+ block") {
         Write-Host "    MISSING: the implant never fetched the message in blocks"
         $fail = 1
+      }
+      # k >= 3 walks dns_ask() through its three internal attempts, so the *outer*
+      # per-block retry must fire and then succeed: that is the whole point of C2.
+      if ($DropBlock -ge 3) {
+        if ($implantLog -notmatch "block \d+/\d+ failed \(attempt 1/3\)") {
+          Write-Host "    MISSING: the outer per-block retry never fired"
+          $fail = 1
+        }
+        if ($implantLog -notmatch "asking block start=0 stop=\d+ \(attempt 2/3\)") {
+          Write-Host "    MISSING: the retry did not re-ask the same block"
+          $fail = 1
+        }
+        if ($log -notmatch "STUB DNS DROP BLOCK: #$DropBlock") {
+          Write-Host "    MISSING: the stub dropped fewer than $DropBlock block requests"
+          $fail = 1
+        }
       }
       if ($implantLog -match "reconnect in|connection closed") {
         Write-Host "    UNEXPECTED: the link dropped over one lost block"
