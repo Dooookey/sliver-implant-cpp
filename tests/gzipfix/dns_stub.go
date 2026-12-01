@@ -349,6 +349,10 @@ func (s *dnsStub) handlePoll(pkt []byte, qtype uint16, msg *dnspbMessage) []byte
 }
 
 func (s *dnsStub) handleDownload(pkt []byte, qtype uint16, msg *dnspbMessage) []byte {
+	// Observation point: proves whether a type=7 query reached the stub at all. A block
+	// fetch that never shows up here means the implant never managed to send it.
+	fmt.Printf("STUB DNS BLOCK req: id=%d start=%d stop=%d size=%d #%d\n", msg.ID, msg.Start,
+		msg.Stop, msg.Size, s.downloadCount+1)
 	// Block-drop fixture (v0.19 C4): STUB_DROP_BLOCK=<n> answers NXDOMAIN for the n-th
 	// block request, so the implant's per-block retry can be observed end to end.
 	if s.dropBlock > 0 {
