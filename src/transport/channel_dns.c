@@ -787,11 +787,18 @@ static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out) {
           chunk_resp_len = 0;
           LOG_DEBUG("dns: asking block start=%u stop=%u (attempt %d/3)", (unsigned)start,
                     (unsigned)stop, attempt);
+          /* The server's DATA_TO_IMPLANT answer carries only Start and Data
+           * (server/c2/dns.go builds DNSMessage{Start: msg.Start, Data: data}): do NOT
+           * require ID/Stop to be echoed - the stub used to echo them, which hid this.
+           * What must hold is that the payload is exactly the range we asked for, and that
+           * any field the peer *did* fill in agrees with the request. */
           if (dns_ask(d, qname2, 16, 1, chunk_resp, sizeof(chunk_resp), &chunk_resp_len) == 0 &&
               chunk_resp_len != 0 &&
               sliver_dns_msg_decode(chunk_resp, chunk_resp_len, &chunk) == 0 &&
-              chunk.start == (uint32_t)start && chunk.stop == (uint32_t)stop &&
-              chunk.id == manifest.id && chunk.data_len == (size_t)(stop - start)) {
+              chunk.data_len == (size_t)(stop - start) &&
+              (chunk.start == 0 || chunk.start == (uint32_t)start) &&
+              (chunk.stop == 0 || chunk.stop == (uint32_t)stop) &&
+              (chunk.id == 0 || chunk.id == manifest.id)) {
             got_chunk = 1;
             break;
           }

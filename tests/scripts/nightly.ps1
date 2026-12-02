@@ -52,8 +52,16 @@ try {
       -RedirectStandardOutput $soakLog -RedirectStandardError "$soakLog.err"
     $soakOk = ($soakProc.ExitCode -eq 0)
     $soak = Get-Content $soakLog -ErrorAction SilentlyContinue
-    $results = ($soak | Select-String -Pattern "SOAK RESULT \((\w+)\): ok=(\d+) fail=(\d+)" |
-      ForEach-Object { "{0}:{1}/{2}" -f $Matches[1], $Matches[2], ([int]$Matches[2] + [int]$Matches[3]) }) -join ","
+    # $Matches is only set by -match on a single string; Select-String returns MatchInfo
+    # objects, so indexing $Matches here threw "Cannot index into a null array" and the
+    # script died before writing its log line (silently, with exit 0).
+    $results = ($soak |
+      Select-String -Pattern "SOAK RESULT \((\w+)\): ok=(\d+) fail=(\d+)" |
+      ForEach-Object {
+        $m = $_.Matches[0]
+        "{0}:{1}/{2}" -f $m.Groups[1].Value, $m.Groups[2].Value,
+          ([int]$m.Groups[2].Value + [int]$m.Groups[3].Value)
+      }) -join ","
     if ($results) { $soakText = $results } else { $soakText = "no-result (see $soakLog)" }
   }
 
@@ -64,6 +72,14 @@ try {
   Write-Host $line
   if ($verdict -eq "FAIL") { exit 1 }
   exit 0
+} catch {
+  # An exception must never look like a successful run: record it and fail loudly. This is
+  # what hid a bug in the soak-result parser (it threw, the finally block ran, and the
+  # script exited 0 without ever writing a log line).
+  $line = "{0}  FAIL  exception: {1}" -f $stamp, $_.Exception.Message
+  Add-Content -Path $log -Value $line
+  Write-Host $line
+  exit 1
 } finally {
   Get-Process sliver-server, gzipfix, mockdns, mtls-testserver -ErrorAction SilentlyContinue |
     Stop-Process -Force -ErrorAction SilentlyContinue

@@ -369,11 +369,12 @@ func (s *dnsStub) handleDownload(pkt []byte, qtype uint16, msg *dnspbMessage) []
 	if msg.Stop > uint32(len(blob)) {
 		return dnsBuildAnswer(pkt, 3, qtype, nil)
 	}
+	// Mirror the real listener exactly: server/c2/dns.go answers DATA_TO_IMPLANT with
+	// DNSMessage{Start: msg.Start, Data: data} and nothing else. An earlier stub also echoed
+	// Type/ID/Stop, which let an over-strict implant check pass here while failing against
+	// the real server (that is exactly what broke the DNS soak in nightly).
 	var chunk dnspbMessage
-	chunk.Type = dnsTypeDataToImplant
-	chunk.ID = msg.ID
 	chunk.Start = msg.Start
-	chunk.Stop = msg.Stop
 	chunk.Data = blob[msg.Start:msg.Stop]
 	body := chunk.marshal()
 	enc, err := s.base64.Encode(body)
