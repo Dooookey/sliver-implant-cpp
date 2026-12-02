@@ -56,6 +56,10 @@ typedef struct {
   void *ctx;
   sliver_yamux_stream_t streams[SLIVER_YAMUX_MAX_STREAMS];
   uint32_t next_stream_id;
+  /* Observability (v0.20): how many streams were allocated and how many were refused
+   * because the table was exhausted. Logged every 512 allocations. */
+  uint32_t alloc_total;
+  uint32_t alloc_refused;
   /* Session-level flags: written by the reader thread inside pump(), read by
    * open/write/accept on other threads. Atomic, not plain int (data race otherwise). */
   sliver_atomic_int_t failed;

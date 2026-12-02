@@ -242,12 +242,27 @@ static sliver_yamux_stream_t *alloc_stream(sliver_yamux_t *y, uint32_t id) {
        * away buffered data the reader had not seen yet; recycling is now strict and an
        * exhausted table is reported instead. */
       if (victim == NULL) {
+        y->alloc_refused++;
         LOG_WARN("yamux: stream table full (%u slots) and nothing is finished; refusing id %u",
                  (unsigned)SLIVER_YAMUX_MAX_STREAMS, (unsigned)id);
         return NULL;
       }
       release_stream(victim);
     }
+  }
+  y->alloc_total++;
+  /* Every 512 allocations report the table occupancy: a slow leak shows up here long
+   * before the 1024 limit turns into a hard refusal. */
+  if ((y->alloc_total & 511u) == 0) {
+    unsigned used = 0;
+    for (size_t k = 0; k < SLIVER_YAMUX_MAX_STREAMS; ++k) {
+      if (y->streams[k].used) {
+        used++;
+      }
+    }
+    LOG_DEBUG("yamux: %u streams allocated, %u/%u slots in use, %u refused",
+              (unsigned)y->alloc_total, used, (unsigned)SLIVER_YAMUX_MAX_STREAMS,
+              (unsigned)y->alloc_refused);
   }
   for (size_t i = 0; i < SLIVER_YAMUX_MAX_STREAMS; ++i) {
     if (!y->streams[i].used) {

@@ -719,6 +719,9 @@ static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out) {
     unsigned char *blob = (unsigned char *)malloc(manifest.size);
     size_t got = 0;
     size_t start;
+    /* Observability (v0.20): how much this payload cost in queries and retries. */
+    unsigned block_retries = 0;
+    uint64_t fetch_started = sliver_now_ms();
     if (blob == NULL) {
       return -1;
     }
@@ -814,6 +817,7 @@ static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out) {
            * "succeeds" into a zero-valued message - that used to look like a zero-length
            * block and silently zero-filled the message. Every attempt now has to echo the
            * range we asked for and deliver exactly that many bytes. */
+          block_retries++;
           LOG_WARN("dns: block %u/%u failed (attempt %d/3), retrying", (unsigned)start,
                    (unsigned)manifest.size, attempt);
           if (sliver_now_ms() >= fetch_deadline) {
@@ -839,6 +843,13 @@ static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out) {
       got += chunk_len;
       }
     } /* end of the fetch budget block */
+    if (got == manifest.size) {
+      LOG_DEBUG("dns: payload %u bytes in %u block(s), %u retries, %llu ms",
+                (unsigned)manifest.size,
+                (unsigned)((manifest.size + DNS_TXT_CHUNK_BYTES - 1) / DNS_TXT_CHUNK_BYTES),
+                block_retries,
+                (unsigned long long)((uint64_t)sliver_now_ms() - fetch_started));
+    }
     if (got != manifest.size) {
       LOG_WARN("dns: reassembled %u of %u bytes", (unsigned)got, (unsigned)manifest.size);
       free(blob);

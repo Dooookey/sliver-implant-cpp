@@ -331,6 +331,8 @@ static void test_stream_table_exhaustion(void) {
 
   /* No slot is finished in both directions, so a new stream must be refused. */
   check(sliver_yamux_open(&y, &sid) == -1, "opening a stream on a full table fails");
+  check(y.alloc_refused == 1, "the refusal counter reflects the exhausted table");
+  check(y.alloc_total == SLIVER_YAMUX_MAX_STREAMS, "the allocation counter counts every slot");
 
   /* Let one stream finish completely: it becomes a legitimate victim. */
   peer_push_frame(&pipe, T_WINDOW_UPDATE, F_FIN, first, NULL, 0);
