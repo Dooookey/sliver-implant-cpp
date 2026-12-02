@@ -522,7 +522,15 @@ static int dns_one_message(dns_chan_t *d, uint32_t type, uint32_t id, const unsi
       }
       LOG_DEBUG("dns: message type %u sent in %u chunk(s)", (unsigned)type, (unsigned)chunks);
     } else if (dns_send_chunk(d, qname, qtype) != 0) {
-      return -1;
+      /* Block-level resend (v0.20): the server reassembles by start/stop/size and keys
+       * chunks by Start, so re-sending one block is idempotent. Re-sending only this block
+       * keeps the cost at one extra query instead of the whole message (~300 queries for a
+       * 48 KiB payload). */
+      LOG_WARN("dns: block start=%u could not be sent, re-sending it once", (unsigned)start);
+      if (dns_send_chunk(d, qname, qtype) != 0) {
+        LOG_WARN("dns: block start=%u still failing, giving up on this message", (unsigned)start);
+        return -1;
+      }
     }
     start = stop;
   }

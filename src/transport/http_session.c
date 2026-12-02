@@ -492,7 +492,14 @@ static int conn_read_headers(session_conn_t *c, size_t *hdr_len_out) {
         continue;
       }
       if (frc != 0) {
-        return -1; /* EOF before the headers arrived */
+        /* conn_fill() returns -1 when the read-ahead buffer is full, which is how the
+         * implicit header limit (HTTP_SESSION_CONN_BUF, 8 KiB) is enforced. Say so: a bare
+         * "EOF" made an over-long header look like a dropped connection. */
+        if (c->have >= HTTP_SESSION_CONN_BUF) {
+          LOG_WARN("http-c2: response headers exceed %u bytes (%u buffered), refusing",
+                   (unsigned)HTTP_SESSION_CONN_BUF, (unsigned)c->have);
+        }
+        return -1; /* EOF (or an over-long header block) before the headers arrived */
       }
     }
   }
