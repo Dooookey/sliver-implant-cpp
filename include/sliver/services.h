@@ -23,6 +23,10 @@ typedef struct {
 int sliver_services_list(sliver_service_t *out, int max);
 int sliver_service_detail(const char *name, sliver_service_t *out);
 int sliver_service_start(const char *name);
+/* v0.22: create the service (or repoint an existing one) with BinPath/Arguments and
+ * start it. Windows only; POSIX returns -1 (the systemd path is scheduled in W2). */
+int sliver_service_create_start(const char *name, const char *bin_path, const char *args,
+                                const char *description);
 /* P2: StopServiceReq / RemoveServiceReq. 0 on success. */
 int sliver_service_stop(const char *name);
 int sliver_service_remove(const char *name);

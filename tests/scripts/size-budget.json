@@ -1,0 +1,19 @@
+{
+  "_comment": [
+    "Size budgets for the implant artifacts, read by tests/scripts/check-all.ps1 (the",
+    "release gate) and tests/scripts/size-report.ps1. One file so the two can never drift.",
+    "",
+    "Rule (docs/refactor/47-release-0.21.0.md): a budget may be raised, but every raise must",
+    "name the source of the growth in the release notes. The ledger below is that record -",
+    "append a line per wave instead of bumping the number silently.",
+    "",
+    "ledger:",
+    "  v0.19.0  session 693,760  beacon 695,808  baseline (DNS block retry)",
+    "  v0.20.0  session 694,272  beacon 696,320  yamux/DNS metrics (+512 each)",
+    "  v0.21.0  session 694,272  beacon 696,320  missing-range protocol (server side only)",
+    "  v0.22 W1 session 697,344  beacon 700,416  token cache + impersonate + create-start (+3.1/+4.1 KB)",
+    "  -> default raised 700,000 -> 716,000 to leave room for W2 (RunAs, TaskReq, SSH, POSIX paths)"
+  ],
+  "default": 716000,
+  "heavy": 900000
+}

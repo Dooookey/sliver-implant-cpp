@@ -375,6 +375,13 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
  * Several services answer on the request type id (no distinct response constant in
  * constants.go), so those macros repeat the value intentionally. */
 #define SLIVER_MSG_REV_TO_SELF_REQ 31u
+/* v0.22 capability work (docs/refactor/48-plan-capabilities.md):
+ * numbers come from protobuf/sliverpb/constants.go (iota order), verified against the
+ * neighbouring values already defined here (MAKE_TOKEN_REQ 64, SERVICES_REQ 130). */
+#define SLIVER_MSG_IMPERSONATE_REQ 26u
+#define SLIVER_MSG_IMPERSONATE 27u
+#define SLIVER_MSG_START_SERVICE_REQ 60u
+#define SLIVER_MSG_START_SERVICE 61u
 #define SLIVER_MSG_INVOKE_GETSYSTEM_REQ 32u
 #define SLIVER_MSG_GETSYSTEM 33u
 #define SLIVER_MSG_SPAWN_DLL_REQ 40u

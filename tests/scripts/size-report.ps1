@@ -29,6 +29,9 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 
 $base = Get-Content $Config -Raw | ConvertFrom-Json
 
+# Budgets live in size-budget.json so the gate and this report cannot drift.
+$budget = Get-Content (Join-Path $PSScriptRoot "size-budget.json") -Raw | ConvertFrom-Json
+
 function Build-Mode([string]$mode, [bool]$beacon) {
   $cfg = $base | ConvertTo-Json -Depth 20 | ConvertFrom-Json
   $cfg.beacon = $beacon
@@ -79,7 +82,8 @@ if ($delta -gt 0) {
 
 # Per-variant budget: a build carrying the wasm runtime is allowed to exceed the default
 # 700,000 gate, but only up to the number documented in 48-plan-capabilities.md.
-if ($MaxBytes -le 0 -and ($EnableWasm -or $EnableClr)) { $MaxBytes = 900000 }
+if ($MaxBytes -le 0) { $MaxBytes = [int]$budget.default }
+if ($EnableWasm -or $EnableClr) { $MaxBytes = [int]$budget.heavy }
 if ($MaxBytes -gt 0) {
   if ($sessionBytes -gt $MaxBytes -or $beaconBytes -gt $MaxBytes) {
     throw "size budget exceeded (gates: $gateText, max $MaxBytes bytes)"

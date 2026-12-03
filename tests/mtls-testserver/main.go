@@ -1366,6 +1366,29 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fmt.Printf("P2 FAIL: "+format+"\n", a...)
 	}
 
+	// --- v0.22 impersonate (26 -> 27) --------------------------------------
+	// The privileged path needs a real account, so the harness asserts the contract that is
+	// reachable everywhere: a username nobody made a token for must be answered with the
+	// specific "no cached token" error rather than a timeout or a generic failure. That still
+	// proves routing, the field-1 decode and the token table lookup.
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 940, 26, protoSub(1, []byte("sliver-no-such-user")), 27); err != nil {
+		fail("impersonate: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "no cached token") {
+		fail("impersonate: expected a 'no cached token' error, got %q", e)
+	} else {
+		fmt.Printf("P2 IMPERSONATE ok: unknown user refused with %q\n", e)
+	}
+
+	// --- v0.22 start-service (60 -> 61) -------------------------------------
+	// Same idea: an empty request must be rejected by the decoder with the documented message.
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 941, 60, nil, 61); err != nil {
+		fail("start-service: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "ServiceName and BinPath are required") {
+		fail("start-service: expected a field validation error, got %q", e)
+	} else {
+		fmt.Printf("P2 STARTSERVICE ok: empty request refused with %q\n", e)
+	}
+
 	// --- env set (68 -> 69), verified through a child process --------------
 	// The Env listing (14) is not a reliable oracle here, but a child inheriting the
 	// variable is exactly the documented behaviour, so assert on that instead.

@@ -11,7 +11,9 @@ param(
   [switch]$Build,
   [switch]$WithSoak,
   [int]$SoakMinutes = 2,
-  [int]$MaxBytes = 700000,
+  # Budget comes from size-budget.json (one source for check-all and size-report);
+  # see that file's ledger before raising it - every raise needs a documented source.
+  [int]$MaxBytes = 0,
   [int]$BasePort = 15000,
   [switch]$SkipMalformed,
   [switch]$SkipPosix
@@ -84,6 +86,9 @@ Step "dns block retry (drop 3)" {
 }
 
 Step "size gate" {
+  if ($MaxBytes -le 0) {
+    $MaxBytes = [int](Get-Content (Join-Path $PSScriptRoot "size-budget.json") -Raw | ConvertFrom-Json).default
+  }
   $report = & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\size-report.ps1 2>&1
   $report | Select-String -Pattern "session :|beacon  :" | ForEach-Object { Write-Host $_.Line }
   $bad = $report | Select-String -Pattern "(\d{1,3}(,\d{3})*|\d+) bytes" | ForEach-Object {

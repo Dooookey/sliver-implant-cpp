@@ -222,7 +222,7 @@ Get-Content (Join-Path $root "build\inject-server.err") -ErrorAction SilentlyCon
 # procdump, and reports one "P2 ... ok" line per command. Session mode only.
 $log = Get-Content $serverLog -Raw -ErrorAction SilentlyContinue
 if (-not $Beacon) {
-  foreach ($marker in @("P0 PING ok", "P0 RPCERR ok", "P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok", "P2 SHELL order ok", "P2 EXECW ok", "P2 CONCURRENCY ok")) {
+  foreach ($marker in @("P0 PING ok", "P0 RPCERR ok", "P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok", "P2 SHELL order ok", "P2 EXECW ok", "P2 CONCURRENCY ok", "P2 IMPERSONATE ok", "P2 STARTSERVICE ok")) {
     if ($log -match [regex]::Escape($marker)) {
       Write-Host "    $marker"
     } else {
