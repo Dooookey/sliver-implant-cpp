@@ -53,6 +53,11 @@ static void smoke_worker(void *arg) {
 static void print_banner(void) {
   LOG_INFO("sliver-cpp implant %s (build %s)\n", sliver_config_name(),
                sliver_config_build_id());
+  /* v0.22 capability gates: state which optional features this artifact actually carries.
+   * Without this line "the option was set" can only be read from the CMake cache, which says
+   * nothing about the binary that is running. */
+  LOG_INFO("  capabilities     : inproc-clr=%d wasm-ext=%d\n",
+               (int)SLIVER_ENABLE_INPROC_CLR, (int)SLIVER_ENABLE_WASM_EXT);
 }
 
 static void print_config(void) {

@@ -9,6 +9,12 @@
 param(
   [string]$Config = "",
   [int]$MaxBytes = 0,
+  # v0.22 capability gates (docs/refactor/48). The heavy features are compiled in only when
+  # asked for, and a build that carries them gets its own budget: the default artifact must
+  # stay under the 700,000 size gate, while a wasm-enabled one is measured against a larger
+  # number that is written down here instead of being discovered by a red gate.
+  [switch]$EnableWasm,
+  [switch]$EnableClr,
   [switch]$KeepWork
 )
 
@@ -39,9 +45,12 @@ function Build-Mode([string]$mode, [bool]$beacon) {
   $json = $cfg | ConvertTo-Json -Depth 20
   [IO.File]::WriteAllText($cfgPath, $json, (New-Object Text.UTF8Encoding($false)))
   $dir = Join-Path $work $mode
+  $gateArgs = @()
+  if ($EnableWasm) { $gateArgs += "-DSLIVER_ENABLE_WASM_EXT=ON" }
+  if ($EnableClr)  { $gateArgs += "-DSLIVER_ENABLE_INPROC_CLR=ON" }
   & cmake -S $root -B $dir -G "Visual Studio 17 2022" -A x64 `
-      "-DSLIVER_CONFIG_JSON=$cfgPath" -DIMPLANT_FORMAT=exe -DBUILD_TESTING=OFF 2>&1 |
-    Select-String -Pattern "build mode" | ForEach-Object { Write-Host "    $($_.Line.Trim())" }
+      "-DSLIVER_CONFIG_JSON=$cfgPath" -DIMPLANT_FORMAT=exe -DBUILD_TESTING=OFF @gateArgs 2>&1 |
+    Select-String -Pattern "build mode|capability gates" | ForEach-Object { Write-Host "    $($_.Line.Trim())" }
   if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($mode)" }
   & cmake --build $dir --config Release 2>&1 | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "cmake build failed ($mode)" }
@@ -50,7 +59,10 @@ function Build-Mode([string]$mode, [bool]$beacon) {
   return (Get-Item $exe).Length
 }
 
-Write-Host "==> building session and beacon artifacts (config: $Config)"
+$gateText = "none"
+if ($EnableWasm) { $gateText = "wasm-ext" }
+if ($EnableClr) { $gateText = if ($EnableWasm) { "wasm-ext, inproc-clr" } else { "inproc-clr" } }
+Write-Host "==> building session and beacon artifacts (config: $Config, gates: $gateText)"
 $sessionBytes = Build-Mode "session" $false
 $beaconBytes = Build-Mode "beacon" $true
 
@@ -65,10 +77,13 @@ if ($delta -gt 0) {
   Write-Host ("    beacon is {0:N0} bytes larger (unexpected: the session scheduler should be pruned)" -f (-$delta))
 }
 
+# Per-variant budget: a build carrying the wasm runtime is allowed to exceed the default
+# 700,000 gate, but only up to the number documented in 48-plan-capabilities.md.
+if ($MaxBytes -le 0 -and ($EnableWasm -or $EnableClr)) { $MaxBytes = 900000 }
 if ($MaxBytes -gt 0) {
   if ($sessionBytes -gt $MaxBytes -or $beaconBytes -gt $MaxBytes) {
-    throw "size budget exceeded (max $MaxBytes bytes)"
+    throw "size budget exceeded (gates: $gateText, max $MaxBytes bytes)"
   }
-  Write-Host "    size budget ok (<= $MaxBytes bytes)"
+  Write-Host "    size budget ok (gates: $gateText, <= $MaxBytes bytes)"
 }
 if (-not $KeepWork) { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }

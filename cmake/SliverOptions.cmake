@@ -14,6 +14,17 @@ option(IMPLANT_WERROR      "Treat warnings as errors"                           
 # never connect (no transport symbols). Size is not worth that failure mode;
 # enable it explicitly only after re-running the full harness.
 option(IMPLANT_LTO         "Enable link time optimisation (size)"                   OFF)
+# Capability gates (v0.22). These do not change behaviour on their own: they exist so the
+# heavy features scheduled in docs/refactor/48-plan-capabilities.md can be compiled in
+# without pushing the default artifact over its size budget.
+#
+#   SLIVER_ENABLE_INPROC_CLR  in-process .NET execution (ICorRuntimeHost)
+#   SLIVER_ENABLE_WASM_EXT    WASM runtime for Sliver extensions
+#
+# Both default OFF: the default build must keep fitting 700,000 bytes (size gate), while a
+# build with either enabled is measured and budgeted separately by tests/scripts/size-report.ps1.
+option(SLIVER_ENABLE_INPROC_CLR "In-process .NET execution (ICorRuntimeHost)" OFF)
+option(SLIVER_ENABLE_WASM_EXT   "WASM runtime for Sliver extensions"          OFF)
 option(IMPLANT_STRIP       "Strip symbols and section garbage (size)"               ON)
 option(IMPLANT_STATIC_CRT  "Link the C runtime statically (/MT, -static-libgcc)"    ON)
 option(IMPLANT_STATIC_LINK "Fully static ELF link (-static); exe only"              ON)

@@ -257,6 +257,22 @@ if(WIN32)
 endif()
 sliver_apply_warnings(sliver_core)
 sliver_apply_werror(sliver_core)
+# v0.22 capability gates: always defined (0/1) so code can use #if uniformly and so the
+# built artifact states which features it carries.
+if(SLIVER_ENABLE_INPROC_CLR)
+  set(_sliver_clr_def 1)
+else()
+  set(_sliver_clr_def 0)
+endif()
+if(SLIVER_ENABLE_WASM_EXT)
+  set(_sliver_wasm_def 1)
+else()
+  set(_sliver_wasm_def 0)
+endif()
+target_compile_definitions(sliver_core PUBLIC
+  SLIVER_ENABLE_INPROC_CLR=${_sliver_clr_def}
+  SLIVER_ENABLE_WASM_EXT=${_sliver_wasm_def})
+message(STATUS "capability gates: INPROC_CLR=${_sliver_clr_def} WASM_EXT=${_sliver_wasm_def}")
 target_compile_definitions(sliver_core PRIVATE _CRT_SECURE_NO_WARNINGS
   SLIVER_BUILD_SEED="${SLIVER_BUILD_SEED}"
   SLIVER_HTTP_SESSION_ENCODER=${SLIVER_HTTP_SESSION_ENCODER_DEF}
