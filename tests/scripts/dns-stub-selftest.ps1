@@ -15,7 +15,8 @@ param(
   [switch]$UnsignedBody,
   # Block-level retry case (v0.19): answer NXDOMAIN for the n-th downstream block request.
   # The implant must re-ask that one block and still complete the message.
-  [int]$DropBlock = 0
+  [int]$DropBlock = 0,
+  [string]$DropUpstreamBlock = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,7 +51,9 @@ Remove-Item -Force $signerPub -ErrorAction SilentlyContinue
 $env:STUB_SIGNER_PUB = $signerPub
 # Queue one Ls request: Envelope{ID=42, Type=5 (LsReq), Data={Path="."}}.
 $env:STUB_TASK = "082a10051a030a012e"
+# v0.21: block-drop and upstream-drop are independent fixtures.
 if ($DropBlock -gt 0) { $env:STUB_DROP_BLOCK = "$DropBlock" }
+if ($DropUpstreamBlock) { $env:STUB_DROP_UPSTREAM_BLOCK = $DropUpstreamBlock }
 $stubLog = Join-Path $build "dns-stub.log"
 $stub = Start-Process -FilePath (Join-Path $build "gzipfix.exe") -ArgumentList "dnsstub" `
   -PassThru -NoNewWindow -RedirectStandardOutput $stubLog `
@@ -140,6 +143,30 @@ $proc = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $outFile 
     Write-Host "==> negative case passed: the unsigned init reply was rejected"
   } else {
     if ($log -notmatch "STUB DNS INIT ok") { Write-Host "    MISSING: STUB DNS INIT ok"; $fail = 1 }
+    # v0.21: an in-transit loss of the first upstream chunk must be reported by the server
+    # and repaired with a targeted resend - not by resending the whole envelope.
+    if ($DropUpstreamBlock) {
+      if ($log -notmatch "STUB DNS DROP UPSTREAM: start=0") {
+        Write-Host "    MISSING: the stub never swallowed the first upstream chunk"
+        $fail = 1
+      }
+      if ($log -notmatch "STUB DNS MISSING:") {
+        Write-Host "    MISSING: the stub never reported missing ranges"
+        $fail = 1
+      }
+      if ($implantLog -notmatch "server reports 1 missing range\(s\)".Replace('\\', '')) {
+        Write-Host "    MISSING: the implant never acted on the missing-range report"
+        $fail = 1
+      }
+      if ($implantLog -match "failed, resending the whole envelope") {
+        Write-Host "    UNEXPECTED: fell back to a whole-envelope resend"
+        $fail = 1
+      }
+      if ($log -notmatch "STUB DNS RESULT ok") {
+        Write-Host "    MISSING: the task result never arrived after the repair"
+        $fail = 1
+      }
+    }
     if ($DropBlock -gt 0) {
       # The one dropped block must be visible, and the message must still complete: that is
       # the whole point of the per-block retry.

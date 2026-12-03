@@ -21,6 +21,12 @@ const (
 	dnsTypeClear          = 9
 )
 
+// stubMissingRange mirrors dnspb.MissingRange (v0.21).
+type stubMissingRange struct {
+	Start uint32
+	Stop  uint32
+}
+
 type dnspbMessage struct {
 	Type  uint32
 	ID    uint32
@@ -28,6 +34,8 @@ type dnspbMessage struct {
 	Stop  uint32
 	Size  uint32
 	Data  []byte
+	// v0.21: field 7, only ever set on the answer to the implant's last upstream chunk.
+	Missing []stubMissingRange
 }
 
 func (m *dnspbMessage) marshal() []byte {
@@ -39,6 +47,12 @@ func (m *dnspbMessage) marshal() []byte {
 	b = stubFieldVarint(b, 5, uint64(m.Size))
 	if len(m.Data) != 0 {
 		b = stubFieldBytes(b, 6, m.Data)
+	}
+	for _, r := range m.Missing {
+		var sub []byte
+		sub = stubFieldVarint(sub, 1, uint64(r.Start))
+		sub = stubFieldVarint(sub, 2, uint64(r.Stop))
+		b = stubFieldBytes(b, 7, sub)
 	}
 	return b
 }

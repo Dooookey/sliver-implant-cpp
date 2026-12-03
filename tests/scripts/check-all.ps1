@@ -76,6 +76,9 @@ Step "dns-stub-selftest" {
   & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\dns-stub-selftest.ps1 -Port ($BasePort + 20)
 }
 Assert-PortFree ($BasePort + 22) "udp"
+Step "dns upstream missing-range repair" {
+  & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\dns-stub-selftest.ps1 -Port ($BasePort + 24) -DropUpstreamBlock "0"
+}
 Step "dns block retry (drop 3)" {
   & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\dns-stub-selftest.ps1 -Port ($BasePort + 22) -DropBlock 3
 }

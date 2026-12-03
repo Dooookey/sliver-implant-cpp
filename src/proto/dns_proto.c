@@ -55,6 +55,45 @@ int sliver_dns_msg_decode(const void *data, size_t len, sliver_dns_msg_t *out) {
       out->data_len = n;
       continue;
     }
+    /* v0.21: repeated MissingRange Missing = 7, one embedded message per range. Older
+     * servers never send it; older implants skip it. Decoding is bounded so a hostile
+     * answer cannot make us write past the array. */
+    if (field == 7 && wire == 2) {
+      size_t n = 0;
+      const uint8_t *bytes = NULL;
+      sliver_reader_t sub;
+      uint32_t sub_field;
+      uint32_t sub_wire;
+      uint32_t range_start = 0;
+      uint32_t range_stop = 0;
+      if (sliver_reader_bytes(&r, &bytes, &n) != 0) {
+        return -1;
+      }
+      sliver_reader_init(&sub, bytes, n);
+      while (sliver_reader_next(&sub, &sub_field, &sub_wire) == 0) {
+        uint64_t sv = 0;
+        if (sub_wire != 0) {
+          if (sliver_reader_skip(&sub, sub_wire) != 0) {
+            break;
+          }
+          continue;
+        }
+        if (sliver_reader_varint(&sub, &sv) != 0) {
+          break;
+        }
+        if (sub_field == 1) {
+          range_start = (uint32_t)sv;
+        } else if (sub_field == 2) {
+          range_stop = (uint32_t)sv;
+        }
+      }
+      if (out->missing_count < SLIVER_DNS_MAX_MISSING && range_stop > range_start) {
+        out->missing[out->missing_count].start = range_start;
+        out->missing[out->missing_count].stop = range_stop;
+        out->missing_count++;
+      }
+      continue;
+    }
     if (wire != 0) {
       if (sliver_reader_skip(&r, wire) != 0) {
         return -1;

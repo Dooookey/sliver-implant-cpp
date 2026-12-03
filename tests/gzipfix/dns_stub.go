@@ -33,6 +33,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +48,9 @@ type dnsStubSession struct {
 type dnsStub struct {
 	dropBlock     int
 	downloadCount int
+	// v0.21: Starts whose first upload is swallowed (simulated in-transit loss).
+	dropUpstream map[uint32]bool
+	droppedOnce  map[uint32]bool
 	mu       sync.Mutex
 	serverID age.Identity
 	peerID   string
@@ -70,6 +74,13 @@ type pendingDNSInit struct {
 	got   uint32
 	saw   int
 	owned bool
+	// v0.21: received ranges, so the stub can report what never arrived. A byte counter
+	// would be fooled by duplicates, exactly like the server was before A2.
+	parts map[uint32][]byte
+	// done marks an envelope the stub already forwarded. Keeping the state (instead of
+	// deleting it) matters: the implant re-asks the last chunk to confirm, and a freshly
+	// created pending would report the whole envelope as missing.
+	done bool
 }
 
 /* --- DNS wire helpers ---------------------------------------------------- */
@@ -274,6 +285,63 @@ func (s *dnsStub) handleInit(pkt []byte, qtype uint16, msg *dnspbMessage) []byte
 	return dnsBuildAnswer(pkt, 0, 16, dnsTXT(enc))
 }
 
+
+// stubMissingRanges mirrors the server's range arithmetic: gaps in [0, size) given the
+// chunks received so far, at most max entries (more than max collapses to [0, size)).
+func stubMissingRanges(parts map[uint32][]byte, size uint32, max int) []stubMissingRange {
+	type rng struct{ start, stop uint32 }
+	ranges := make([]rng, 0, len(parts))
+	for start, data := range parts {
+		if len(data) == 0 || start >= size {
+			continue
+		}
+		stop := start + uint32(len(data))
+		if stop > size {
+			stop = size
+		}
+		ranges = append(ranges, rng{start, stop})
+	}
+	sort.Slice(ranges, func(i, j int) bool { return ranges[i].start < ranges[j].start })
+	merged := make([]rng, 0, len(ranges))
+	for _, r := range ranges {
+		if n := len(merged); n > 0 && r.start <= merged[n-1].stop {
+			if r.stop > merged[n-1].stop {
+				merged[n-1].stop = r.stop
+			}
+			continue
+		}
+		merged = append(merged, r)
+	}
+	var gaps []stubMissingRange
+	cursor := uint32(0)
+	for _, r := range merged {
+		if r.start > cursor {
+			gaps = append(gaps, stubMissingRange{cursor, r.start})
+		}
+		if r.stop > cursor {
+			cursor = r.stop
+		}
+	}
+	if cursor < size {
+		gaps = append(gaps, stubMissingRange{cursor, size})
+	}
+	if len(gaps) > max {
+		return []stubMissingRange{{0, size}}
+	}
+	return gaps
+}
+
+// shouldDropUpstream reports whether this Start's upload must be swallowed this time.
+// Only the FIRST request per Start is dropped: the resend has to be accepted, otherwise the
+// fixture would model a permanently broken link instead of a lost packet.
+func (s *dnsStub) shouldDropUpstream(start uint32) bool {
+	if s.dropUpstream == nil || !s.dropUpstream[start] || s.droppedOnce[start] {
+		return false
+	}
+	s.droppedOnce[start] = true
+	return true
+}
+
 func (s *dnsStub) handleUpload(pkt []byte, qtype uint16, msg *dnspbMessage, checksum uint32) []byte {
 	sessID := msg.ID & 0x00ffffff
 	sess, ok := s.sessions[sessID]
@@ -282,13 +350,25 @@ func (s *dnsStub) handleUpload(pkt []byte, qtype uint16, msg *dnspbMessage, chec
 	}
 	pending, exists := s.incoming[msg.ID]
 	if !exists {
-		pending = &pendingDNSInit{size: msg.Size, data: make([]byte, msg.Size)}
+		pending = &pendingDNSInit{size: msg.Size, data: make([]byte, msg.Size),
+			parts: map[uint32][]byte{}}
 		s.incoming[msg.ID] = pending
 	}
+	/* STUB_DROP_UPSTREAM_BLOCK=<start,...>: swallow the FIRST request for these Starts so
+	 * they never arrive, then accept the implant's resend. That is an in-transit loss, the
+	 * only failure the old protocol could not see (docs/refactor/46). */
+	if s.shouldDropUpstream(msg.Start) {
+		fmt.Printf("STUB DNS DROP UPSTREAM: start=%d (ignored, not stored)\n", msg.Start)
+		return dnsBuildAnswer(pkt, 0, 1, make([]byte, 4))
+	}
 	copy(pending.data[msg.Start:], msg.Data)
-	pending.got += uint32(len(msg.Data))
+	pending.parts[msg.Start] = append([]byte(nil), msg.Data...)
+	pending.got = 0
+	for _, part := range pending.parts {
+		pending.got += uint32(len(part))
+	}
 	if pending.got >= pending.size {
-		delete(s.incoming, msg.ID)
+		pending.done = true
 		plaintext, err := stubDecrypt(sess.key, pending.data)
 		if err != nil {
 			fmt.Printf("STUB DNS UPLOAD fail: decrypt %v\n", err)
@@ -309,6 +389,27 @@ func (s *dnsStub) handleUpload(pkt []byte, qtype uint16, msg *dnspbMessage, chec
 				}
 			}
 		}
+	}
+	if qtype == 16 {
+		/* v0.21: the implant asks its last chunk over TXT to learn what never arrived. */
+		var missing []stubMissingRange
+		if !pending.done {
+			missing = stubMissingRanges(pending.parts, pending.size, 4)
+		}
+		answer := dnspbMessage{
+			Type:    dnsTypeManifest,
+			ID:      msg.ID,
+			Size:    pending.size,
+			Missing: missing,
+		}
+		encoded, err := s.base64.Encode(answer.marshal())
+		if err != nil {
+			return dnsBuildAnswer(pkt, 3, qtype, nil)
+		}
+		if len(answer.Missing) != 0 {
+			fmt.Printf("STUB DNS MISSING: id=%d ranges=%v\n", msg.ID, answer.Missing)
+		}
+		return dnsBuildAnswer(pkt, 0, 16, dnsTXT(encoded))
 	}
 	ack := make([]byte, 4)
 	binary.LittleEndian.PutUint32(ack, checksum)
@@ -418,8 +519,18 @@ func runDNSStub() {
 			dropBlock = n
 		}
 	}
+	dropUpstream := map[uint32]bool{}
+	if v := os.Getenv("STUB_DROP_UPSTREAM_BLOCK"); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			if n, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && n >= 0 {
+				dropUpstream[uint32(n)] = true
+			}
+		}
+	}
 	stub := &dnsStub{
-		dropBlock: dropBlock,
+		dropBlock:    dropBlock,
+		dropUpstream: dropUpstream,
+		droppedOnce:  map[uint32]bool{},
 		serverID:  identity,
 		peerID:   peerID,
 		parent:   parent,
@@ -436,8 +547,8 @@ func runDNSStub() {
 		fmt.Println("dns stub:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("STUB DNS listening on %s (parent %s, signing=%v, drop_block=%d)\n", addr, parent,
-		sign, dropBlock)
+	fmt.Printf("STUB DNS listening on %s (parent %s, signing=%v, drop_block=%d, drop_upstream=%d)\n",
+		addr, parent, sign, dropBlock, len(dropUpstream))
 	buf := make([]byte, 4096)
 	for {
 		n, peer, rerr := conn.ReadFrom(buf)
