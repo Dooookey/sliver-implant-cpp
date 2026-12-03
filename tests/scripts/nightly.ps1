@@ -22,6 +22,30 @@ param(
 $ErrorActionPreference = "Continue"
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $log = Join-Path $repo "build\nightly.log"
+
+# Single-instance guard. The future 03:00 task must never overlap with an interactive run:
+# two nightlies share ports and servers, and the loser writes a FAIL that looks like a
+# product defect (that is exactly what happened on the first scheduled attempt). The lock
+# records the owning PID; a lock whose process is gone, or that is older than 30 minutes, is
+# taken over. It is deliberately never deleted - staleness covers a crashed run, and this
+# keeps the guard out of every exit path.
+$lock = Join-Path $repo "build\nightly.lock"
+if (Test-Path $lock) {
+  $ownerText = (Get-Content $lock -ErrorAction SilentlyContinue | Select-Object -First 1)
+  $lockAge = (Get-Date) - (Get-Item $lock).LastWriteTime
+  $ownerAlive = $false
+  if ($ownerText -match '^\d+$') {
+    $ownerAlive = $null -ne (Get-Process -Id ([int]$ownerText) -ErrorAction SilentlyContinue)
+  }
+  if ($ownerAlive -and $lockAge.TotalMinutes -lt 30) {
+    Write-Host "nightly: another run is in progress (pid $ownerText), refusing to start"
+    exit 2
+  }
+  Write-Host "nightly: taking over a stale lock (pid '$ownerText', age $([int]$lockAge.TotalMinutes)m)"
+}
+$lockDir = Split-Path -Parent $lock
+if (-not (Test-Path $lockDir)) { New-Item -ItemType Directory -Force -Path $lockDir | Out-Null }
+Set-Content -Path $lock -Value $PID -Encoding ASCII
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $log) | Out-Null
 
 if ($BasePort -le 0) {
