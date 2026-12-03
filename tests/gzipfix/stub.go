@@ -545,6 +545,14 @@ func writeMalformed(w http.ResponseWriter, mode string) {
 		_, _ = conn.Write([]byte("HTTP/1.1 2x0 OK\r\nContent-Length: 0\r\n\r\n"))
 	case "huge-header":
 		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nX-Junk: " + strings.Repeat("A", 32*1024) + "\r\nContent-Length: 0\r\n\r\n"))
+	case "near-limit":
+		/* Boundary, just inside the implant's 8 KiB read-ahead buffer: the whole header
+		 * block is 8148 bytes (17 + 8 + 8100 + 2 + 19 + 2), so it MUST be accepted. */
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nX-Junk: " + strings.Repeat("A", 8100) + "\r\nContent-Length: 0\r\n\r\n"))
+	case "over-limit":
+		/* Boundary, just outside: 8248 bytes, which does not fit the buffer, so the implant
+		 * must refuse it and say so instead of pretending the link dropped. */
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nX-Junk: " + strings.Repeat("A", 8200) + "\r\nContent-Length: 0\r\n\r\n"))
 	case "short-body":
 		// Claims 100 bytes, sends 10 then closes: a truncated Content-Length body.
 		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789"))

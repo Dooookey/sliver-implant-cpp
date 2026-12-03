@@ -99,7 +99,7 @@ Step "size gate" {
 
 if (-not $SkipMalformed) {
   # Five broken HTTP responses in a row: each must be reported and must not dispatch a task.
-  foreach ($mode in @("bad-chunked", "bad-status", "short-body", "garbage", "huge-header")) {
+  foreach ($mode in @("bad-chunked", "bad-status", "short-body", "garbage", "huge-header", "near-limit", "over-limit")) {
     Step "http-stub -Malformed $mode" {
       & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\http-stub-selftest.ps1 -Port ($BasePort + 30) -Malformed $mode
     }

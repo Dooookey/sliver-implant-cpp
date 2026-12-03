@@ -260,6 +260,42 @@ try {
     }
     if ($fail -ne 0) { throw "http stub selftest failed (burst case)" }
     Write-Host "==> burst case passed: tunnel frames were batched into few writes"
+  } elseif ($Malformed -eq "near-limit") {
+    # v0.21 boundary: a header block that fits the implant's 8 KiB read-ahead buffer must be
+    # ACCEPTED. The stub deliberately sends no signed body here, so no task can run - what
+    # matters is that the headers were not refused and the link survived.
+    if ($log -notmatch "STUB POLL malformed: near-limit") {
+      Write-Host "    MISSING: the stub never served the near-limit response"
+      $fail = 1
+    }
+    if ($implantLog -match "response headers exceed") {
+      Write-Host "    UNEXPECTED: a header block inside the limit was refused"
+      $fail = 1
+    }
+    # The stub answers once and closes (like every malformed mode), so the link does drop -
+    # what proves acceptance is that the implant parsed the status line and the response.
+    if ($implantLog -notmatch "poll status 200") {
+      Write-Host "    MISSING: the implant never accepted the near-limit response"
+      $fail = 1
+    }
+    if ($fail -ne 0) { throw "http stub selftest failed (near-limit was not accepted)" }
+    Write-Host "==> boundary case passed: 'near-limit' (8148 byte header block) was accepted (poll status 200)"
+  } elseif ($Malformed -eq "over-limit") {
+    # v0.21 boundary: one step over the buffer, and the implant must say WHY it refused.
+    if ($log -notmatch "STUB POLL malformed: over-limit") {
+      Write-Host "    MISSING: the stub never served the over-limit response"
+      $fail = 1
+    }
+    if ($log -match "STUB RESULT ok") {
+      Write-Host "    UNEXPECTED: a task was dispatched from an over-limit response"
+      $fail = 1
+    }
+    if ($implantLog -notmatch "response headers exceed") {
+      Write-Host "    MISSING: the implant did not report the header limit"
+      $fail = 1
+    }
+    if ($fail -ne 0) { throw "http stub selftest failed (over-limit was not reported)" }
+    Write-Host "==> boundary case passed: 'over-limit' (8248 byte header block) was refused with a warning"
   } elseif ($Malformed -ne "") {
     # B1: a broken HTTP response must produce an error the operator can see, and the
     # implant must keep running (before the v0.17 parsing fixes these stalled for 30 s or
