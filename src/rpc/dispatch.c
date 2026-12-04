@@ -19,6 +19,12 @@
 #include "sliver/runas.h"
 #include "sliver/inject.h"
 #include "sliver/crypto.h"
+#if defined(_WIN32)
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
 #include "sliver/proc.h"
 
 /* Forward declaration: the handler table lives above the implementations. */
@@ -2107,6 +2113,221 @@ static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
 #endif
 }
 
+
+/* --- v0.22 W5: extension registry (G4.1) and call stub (G4.2) -----------
+ *
+ * The registry is deliberately boring: one file per extension plus a plain-text index, both
+ * under a directory next to the temp files. That keeps it portable (stdio only - no opendir
+ * vs FindFirstFile split) and lets the operator see what is installed. Executing an
+ * extension needs the WASM runtime, which is the SLIVER_ENABLE_WASM_EXT build (W5b); with
+ * the gate off the call is answered with a clear "not enabled" instead of hanging.
+ */
+static int ext_dir(char *out, size_t cap) {
+  const char *base = NULL;
+#if defined(_WIN32)
+  base = getenv("TEMP");
+  if (base == NULL || base[0] == 0) {
+    base = getenv("TMP");
+  }
+#else
+  base = getenv("TMPDIR");
+#endif
+  if (base == NULL || base[0] == 0) {
+    base = "/tmp";
+  }
+  if (snprintf(out, cap, "%s/sliver-ext", base) >= (int)cap) {
+    return -1;
+  }
+#if defined(_WIN32)
+  (void)_mkdir(out); /* the ISO name; plain mkdir is deprecated by MSVC */
+#else
+  (void)mkdir(out, 0700);
+#endif
+  return 0;
+}
+
+/* A name becomes a file name, so anything that can escape the directory is refused. */
+static int ext_name_ok(const char *name) {
+  size_t i;
+  if (name == NULL || name[0] == 0 || strlen(name) > 96) {
+    return 0;
+  }
+  for (i = 0; name[i] != 0; ++i) {
+    char c = name[i];
+    if (c == '/' || c == '\\' || c == ':' || c == '.' || c == ' ') {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int ext_index_contains(const char *index_path, const char *name) {
+  char line[128];
+  FILE *f = fopen(index_path, "r");
+  if (f == NULL) {
+    return 0;
+  }
+  while (fgets(line, sizeof(line), f) != NULL) {
+    size_t n = strlen(line);
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) {
+      line[--n] = 0;
+    }
+    if (strcmp(line, name) == 0) {
+      (void)fclose(f);
+      return 1;
+    }
+  }
+  (void)fclose(f);
+  return 0;
+}
+
+static int handle_register_extension(const sliver_envelope_t *req, sliver_buf_t *out) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  char name[128];
+  const unsigned char *data = NULL;
+  size_t data_len = 0;
+  char dir[512];
+  char path[640];
+  char index_path[640];
+
+  name[0] = 0;
+  sliver_reader_init(&r, req->data, req->data_len);
+  while (sliver_reader_next(&r, &field, &wire) == 0) {
+    if (wire == 2 && field == 1) {
+      size_t n = 0;
+      const uint8_t *bytes = NULL;
+      if (sliver_reader_bytes(&r, &bytes, &n) != 0) {
+        return sliver_empty_response_encode(out, "register-extension: malformed Name");
+      }
+      if (n >= sizeof(name)) {
+        n = sizeof(name) - 1;
+      }
+      memcpy(name, bytes, n);
+      name[n] = 0;
+      continue;
+    }
+    if (wire == 2 && field == 2) {
+      if (sliver_reader_bytes(&r, &data, &data_len) != 0) {
+        return sliver_empty_response_encode(out, "register-extension: malformed Data");
+      }
+      continue;
+    }
+    if (sliver_reader_skip(&r, wire) != 0) {
+      return sliver_empty_response_encode(out, "register-extension: malformed request");
+    }
+  }
+  if (!ext_name_ok(name)) {
+    return sliver_empty_response_encode(
+        out, "register-extension: Name is required (letters, digits, _ and -, no dots)");
+  }
+  if (data == NULL || data_len == 0) {
+    return sliver_empty_response_encode(out, "register-extension: Data is required");
+  }
+  if (ext_dir(dir, sizeof(dir)) != 0) {
+    return sliver_empty_response_encode(out, "register-extension: no usable temp directory");
+  }
+  if (snprintf(path, sizeof(path), "%s/%s.wasm", dir, name) >= (int)sizeof(path) ||
+      snprintf(index_path, sizeof(index_path), "%s/index.txt", dir) >= (int)sizeof(index_path)) {
+    return sliver_empty_response_encode(out, "register-extension: path too long");
+  }
+  {
+    FILE *f = fopen(path, "wb");
+    size_t written;
+    if (f == NULL) {
+      return sliver_empty_response_encode(out, "register-extension: cannot write the module");
+    }
+    written = fwrite(data, 1, data_len, f);
+    (void)fclose(f);
+    if (written != data_len) {
+      return sliver_empty_response_encode(out, "register-extension: short write");
+    }
+  }
+  if (!ext_index_contains(index_path, name)) {
+    FILE *idx = fopen(index_path, "a");
+    if (idx != NULL) {
+      (void)fprintf(idx, "%s\n", name);
+      (void)fclose(idx);
+    }
+  }
+  LOG_DEBUG("rpc: register-extension %s (%u bytes)", name, (unsigned)data_len);
+  return sliver_empty_response_encode(out, NULL);
+}
+
+static int handle_list_extensions(const sliver_envelope_t *req, sliver_buf_t *out) {
+  char dir[512];
+  char index_path[640];
+  char line[128];
+  FILE *f;
+  unsigned count = 0;
+
+  (void)req;
+  if (ext_dir(dir, sizeof(dir)) != 0 ||
+      snprintf(index_path, sizeof(index_path), "%s/index.txt", dir) >= (int)sizeof(index_path)) {
+    return sliver_empty_response_encode(out, "list-extensions: no usable temp directory");
+  }
+  f = fopen(index_path, "r");
+  if (f == NULL) {
+    return sliver_empty_response_encode(out, NULL); /* empty registry is not an error */
+  }
+  while (fgets(line, sizeof(line), f) != NULL) {
+    size_t n = strlen(line);
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) {
+      line[--n] = 0;
+    }
+    if (n == 0) {
+      continue;
+    }
+    if (sliver_buf_put_string(out, 1, line) != 0) {
+      (void)fclose(f);
+      return -1;
+    }
+    count++;
+  }
+  (void)fclose(f);
+  LOG_DEBUG("rpc: list-extensions returned %u name(s)", count);
+  return 0;
+}
+
+static int handle_call_extension(const sliver_envelope_t *req, sliver_buf_t *out) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  char name[128];
+
+  name[0] = 0;
+  sliver_reader_init(&r, req->data, req->data_len);
+  while (sliver_reader_next(&r, &field, &wire) == 0) {
+    if (wire == 2 && field == 1) {
+      size_t n = 0;
+      const uint8_t *bytes = NULL;
+      if (sliver_reader_bytes(&r, &bytes, &n) != 0) {
+        return sliver_empty_response_encode(out, "call-extension: malformed Name");
+      }
+      if (n >= sizeof(name)) {
+        n = sizeof(name) - 1;
+      }
+      memcpy(name, bytes, n);
+      name[n] = 0;
+      continue;
+    }
+    if (sliver_reader_skip(&r, wire) != 0) {
+      return sliver_empty_response_encode(out, "call-extension: malformed request");
+    }
+  }
+  if (name[0] == 0) {
+    return sliver_empty_response_encode(out, "call-extension: Name is required");
+  }
+  /* G4.3 lands the runtime behind the gate; until then say exactly why nothing ran. */
+#if defined(SLIVER_ENABLE_WASM_EXT) && (SLIVER_ENABLE_WASM_EXT)
+  return sliver_empty_response_encode(
+      out, "call-extension: built with wasm support but the runtime is not wired up yet (W5b)");
+#else
+  (void)name;
+  return sliver_empty_response_encode(
+      out, "call-extension: this build has no extension runtime (SLIVER_ENABLE_WASM_EXT=OFF)");
+#endif
+}
+
 static const rpc_entry_t g_handlers[] = {
     /* PING is platform agnostic; it used to live inside the _WIN32 block, so a
      * POSIX build answered no liveness probe at all (the server then declared the
@@ -2149,6 +2370,10 @@ static const rpc_entry_t g_handlers[] = {
      handle_execute_assembly},
     {SLIVER_MSG_SIDELOAD_REQ, SLIVER_MSG_SIDELOAD, handle_sideload},
     {SLIVER_MSG_INVOKE_MIGRATE_REQ, SLIVER_MSG_INVOKE_MIGRATE_REQ, handle_migrate},
+    {SLIVER_MSG_REGISTER_EXTENSION_REQ, SLIVER_MSG_REGISTER_EXTENSION_REQ,
+     handle_register_extension},
+    {SLIVER_MSG_LIST_EXTENSIONS_REQ, SLIVER_MSG_LIST_EXTENSIONS_REQ, handle_list_extensions},
+    {SLIVER_MSG_CALL_EXTENSION_REQ, SLIVER_MSG_CALL_EXTENSION_REQ, handle_call_extension},
     {SLIVER_MSG_INVOKE_GETSYSTEM_REQ, SLIVER_MSG_GETSYSTEM, handle_getsystem},
     {SLIVER_MSG_REGISTRY_READ_HIVE_REQ, SLIVER_MSG_REGISTRY_READ_HIVE_REQ,
      handle_reg_read_hive},
@@ -2185,6 +2410,10 @@ static const rpc_entry_t g_handlers[] = {
      handle_execute_assembly},
     {SLIVER_MSG_SIDELOAD_REQ, SLIVER_MSG_SIDELOAD, handle_sideload},
     {SLIVER_MSG_INVOKE_MIGRATE_REQ, SLIVER_MSG_INVOKE_MIGRATE_REQ, handle_migrate},
+    {SLIVER_MSG_REGISTER_EXTENSION_REQ, SLIVER_MSG_REGISTER_EXTENSION_REQ,
+     handle_register_extension},
+    {SLIVER_MSG_LIST_EXTENSIONS_REQ, SLIVER_MSG_LIST_EXTENSIONS_REQ, handle_list_extensions},
+    {SLIVER_MSG_CALL_EXTENSION_REQ, SLIVER_MSG_CALL_EXTENSION_REQ, handle_call_extension},
     {SLIVER_MSG_MEMFILES_LIST_REQ, SLIVER_MSG_LS, handle_memfiles_unsupported_posix},
     {SLIVER_MSG_MEMFILES_ADD_REQ, SLIVER_MSG_MEMFILES_ADD, handle_memfiles_unsupported_posix},
     {SLIVER_MSG_MEMFILES_RM_REQ, SLIVER_MSG_MEMFILES_RM, handle_memfiles_unsupported_posix},

@@ -1366,6 +1366,32 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fmt.Printf("P2 FAIL: "+format+"\n", a...)
 	}
 
+	// --- v0.22 extension registry (90/91/92) --------------------------------
+	// Register with no name must be refused, list must work on an empty registry, and call
+	// must say why nothing ran instead of hanging (the runtime is a gated build).
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 947, 90, nil, 90); err != nil {
+		fail("register-extension: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "Name is required") {
+		fail("register-extension: expected a name validation error, got %q", e)
+	} else {
+		fmt.Printf("P2 EXTENSIONS ok: register refused with %q\n", e)
+	}
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 948, 92, nil, 92); err != nil {
+		fail("list-extensions: %v", err)
+	} else if e := responseErr(body); e != "" {
+		fail("list-extensions: peer refused: %s", e)
+	} else {
+		fmt.Printf("P2 EXTENSIONS ok: list answered (%d bytes)\n", len(body))
+	}
+	callReq := protoSub(1, []byte("notinstalled"))
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 949, 91, callReq, 91); err != nil {
+		fail("call-extension: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "extension runtime") {
+		fail("call-extension: expected an explicit 'no runtime' error, got %q", e)
+	} else {
+		fmt.Printf("P2 EXTENSIONS ok: call answered with %q\n", e)
+	}
+
 	// --- v0.22 migrate (37 -> 37) -------------------------------------------
 	// The injection itself needs a real target process and a payload, so CI checks the
 	// contract: an empty request must be rejected, not silently accepted.

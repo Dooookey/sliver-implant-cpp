@@ -396,6 +396,11 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 
 /* v0.22 W4: migrate (37 -> 37, the reference answers with the same number). */
 #define SLIVER_MSG_INVOKE_MIGRATE_REQ 37u
+
+/* v0.22 W5: extensions (90/91/92, answers reuse the request number). */
+#define SLIVER_MSG_REGISTER_EXTENSION_REQ 90u
+#define SLIVER_MSG_CALL_EXTENSION_REQ 91u
+#define SLIVER_MSG_LIST_EXTENSIONS_REQ 92u
 #define SLIVER_MSG_INVOKE_GETSYSTEM_REQ 32u
 #define SLIVER_MSG_GETSYSTEM 33u
 #define SLIVER_MSG_SPAWN_DLL_REQ 40u
