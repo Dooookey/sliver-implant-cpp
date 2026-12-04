@@ -1366,6 +1366,24 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fmt.Printf("P2 FAIL: "+format+"\n", a...)
 	}
 
+	// --- v0.22 execute-assembly (34 -> 36) ----------------------------------
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 944, 34, nil, 36); err != nil {
+		fail("execute-assembly: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "Data is required") {
+		fail("execute-assembly: expected a field validation error, got %q", e)
+	} else {
+		fmt.Printf("P2 EXECASSEMBLY ok: empty request refused with %q\n", e)
+	}
+
+	// --- v0.22 sideload (38 -> 39) -----------------------------------------
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 945, 38, nil, 39); err != nil {
+		fail("sideload: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "Data is required") {
+		fail("sideload: expected a field validation error, got %q", e)
+	} else {
+		fmt.Printf("P2 SIDELOAD ok: empty request refused with %q\n", e)
+	}
+
 	// --- v0.22 runas (28 -> 29) --------------------------------------------
 	// Empty request: the decoder must reject it with the field validation message. The
 	// privileged path needs real credentials, so this is the contract CI can check.

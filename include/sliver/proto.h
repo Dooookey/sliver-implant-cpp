@@ -387,6 +387,12 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 #define SLIVER_MSG_RUNAS_REQ 28u
 #define SLIVER_MSG_RUNAS 29u
 #define SLIVER_MSG_TASK_REQ 2u
+
+/* v0.22 W3: out-of-process execute-assembly (34 -> 36) and sideload (38 -> 39). */
+#define SLIVER_MSG_INVOKE_EXECUTE_ASSEMBLY_REQ 34u
+#define SLIVER_MSG_EXECUTE_ASSEMBLY 36u
+#define SLIVER_MSG_SIDELOAD_REQ 38u
+#define SLIVER_MSG_SIDELOAD 39u
 #define SLIVER_MSG_INVOKE_GETSYSTEM_REQ 32u
 #define SLIVER_MSG_GETSYSTEM 33u
 #define SLIVER_MSG_SPAWN_DLL_REQ 40u

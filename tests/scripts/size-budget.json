@@ -13,8 +13,11 @@
     "  v0.21.0  session 694,272  beacon 696,320  missing-range protocol (server side only)",
     "  v0.22 W1 session 697,344  beacon 700,416  token cache + impersonate + create-start (+3.1/+4.1 KB)",
     "  -> default raised 700,000 -> 716,000 to leave room for W2 (RunAs, TaskReq, SSH, POSIX paths)",
-    "  v0.22 W2 session 708,608  beacon 710,656  inject + runas handlers + systemd create-start (+11.3/+10.2 KB)"
+    "  v0.22 W2 session 708,608  beacon 710,656  inject + runas handlers + systemd create-start (+11.3/+10.2 KB)",
+    "  -> default raised 716,000 -> 800,000 on request, with W3 (execute-assembly, sideload) and the",
+    "     remaining capability waves (migrate, extensions) still to land; trimming stays queued.",
+    "  v0.22 W3 session 711,168  beacon 713,728  execute-assembly + sideload handlers (+2.5/+3.1 KB)"
   ],
-  "default": 716000,
+  "default": 800000,
   "heavy": 900000
 }
