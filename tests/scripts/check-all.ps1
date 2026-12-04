@@ -36,6 +36,35 @@ function Assert-PortFree([int]$port, [string]$proto) {
   } catch { }
 }
 
+function Save-FailureArtifacts([string]$name) {
+  # A red gate is only useful if it explains itself. Copy whatever the step left behind into
+  # build/fail-<step>/ so the next person (or the next run of this script) can read the
+  # implant/server logs instead of re-running the step and hoping it fails again.
+  $slug = ($name -replace "[^A-Za-z0-9]+", "-").Trim("-")
+  $dest = Join-Path $repo ("build\fail-" + $slug)
+  Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force -Path $dest | Out-Null
+  $patterns = @("*.log", "*.err", "*.out", "imp.err", "imp.out", "srv.log", "transcript.txt")
+  $copied = 0
+  foreach ($dir in @("build", "build\stub-implant", "build\live-smoke\_shared\root\logs")) {
+    if (-not (Test-Path $dir)) { continue }
+    foreach ($pattern in $patterns) {
+      Get-ChildItem -Path $dir -Filter $pattern -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-30) } |
+        ForEach-Object {
+          try {
+            Copy-Item -Path $_.FullName -Destination $dest -Force -ErrorAction Stop
+            $copied++
+          } catch { }
+        }
+    }
+  }
+  # One file that says exactly which step failed and when, even if nothing else was copied.
+  $summary = "step : $name`r`nexit : $LASTEXITCODE`r`ntime : $(Get-Date -Format o)`r`nfiles: $copied`r`n"
+  Set-Content -Path (Join-Path $dest "FAILED.txt") -Value $summary -Encoding UTF8
+  Write-Host ("artifacts: {0} ({1} file(s))" -f $dest, $copied) -ForegroundColor Yellow
+}
+
 function Step([string]$name, [scriptblock]$body) {
   # Every stub starts its own listener; a leftover helper from the previous step is the
   # usual reason for "port already in use" / "session init query failed" noise.
@@ -47,6 +76,7 @@ function Step([string]$name, [scriptblock]$body) {
   & $body
   if ($LASTEXITCODE -ne 0) {
     Write-Host "FAILED: $name (exit $LASTEXITCODE)" -ForegroundColor Red
+    Save-FailureArtifacts $name
     $script:failures.Add($name)
   } else {
     Write-Host "ok: $name" -ForegroundColor Green
