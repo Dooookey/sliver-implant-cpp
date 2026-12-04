@@ -1366,6 +1366,17 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fmt.Printf("P2 FAIL: "+format+"\n", a...)
 	}
 
+	// --- v0.22 migrate (37 -> 37) -------------------------------------------
+	// The injection itself needs a real target process and a payload, so CI checks the
+	// contract: an empty request must be rejected, not silently accepted.
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 946, 37, nil, 37); err != nil {
+		fail("migrate: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "Pid and Data are required") {
+		fail("migrate: expected a field validation error, got %q", e)
+	} else {
+		fmt.Printf("P2 MIGRATE ok: empty request refused with %q\n", e)
+	}
+
 	// --- v0.22 execute-assembly (34 -> 36) ----------------------------------
 	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 944, 34, nil, 36); err != nil {
 		fail("execute-assembly: %v", err)

@@ -393,6 +393,9 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 #define SLIVER_MSG_EXECUTE_ASSEMBLY 36u
 #define SLIVER_MSG_SIDELOAD_REQ 38u
 #define SLIVER_MSG_SIDELOAD 39u
+
+/* v0.22 W4: migrate (37 -> 37, the reference answers with the same number). */
+#define SLIVER_MSG_INVOKE_MIGRATE_REQ 37u
 #define SLIVER_MSG_INVOKE_GETSYSTEM_REQ 32u
 #define SLIVER_MSG_GETSYSTEM 33u
 #define SLIVER_MSG_SPAWN_DLL_REQ 40u

@@ -16,7 +16,8 @@
     "  v0.22 W2 session 708,608  beacon 710,656  inject + runas handlers + systemd create-start (+11.3/+10.2 KB)",
     "  -> default raised 716,000 -> 800,000 on request, with W3 (execute-assembly, sideload) and the",
     "     remaining capability waves (migrate, extensions) still to land; trimming stays queued.",
-    "  v0.22 W3 session 711,168  beacon 713,728  execute-assembly + sideload handlers (+2.5/+3.1 KB)"
+    "  v0.22 W3 session 711,168  beacon 713,728  execute-assembly + sideload handlers (+2.5/+3.1 KB)",
+    "  v0.22 W4 session 711,168  beacon 713,728  migrate handler reuses the W2 injection primitive (+0)"
   ],
   "default": 800000,
   "heavy": 900000
