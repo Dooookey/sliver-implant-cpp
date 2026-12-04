@@ -23,17 +23,33 @@ $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Push-Location $repo
 $failures = New-Object System.Collections.Generic.List[string]
 
-function Assert-PortFree([int]$port, [string]$proto) {
-  # A port already in use makes the stub fail in a confusing way ("session init query
-  # failed"), which reads like a product bug. Check it up front instead.
+function Test-PortBusy([int]$port, [string]$proto) {
   try {
     if ($proto -eq "udp") {
-      $busy = Get-NetUDPEndpoint -LocalPort $port -ErrorAction SilentlyContinue
-    } else {
-      $busy = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+      return [bool](Get-NetUDPEndpoint -LocalPort $port -ErrorAction SilentlyContinue)
     }
-    if ($busy) { Write-Host ("WARN: port {0}/{1} is already in use" -f $port, $proto) -ForegroundColor Yellow }
-  } catch { }
+    return [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+  } catch {
+    return $false
+  }
+}
+
+function Assert-PortFree([int]$port, [string]$proto) {
+  # A port already in use makes the stub fail in a confusing way ("session init query
+  # failed"), which reads like a product bug. The previous step's helper is stopped just
+  # before this runs, but the socket takes a moment to disappear - that gap is the most
+  # plausible cause of the one dns-stub-selftest failure seen inside a full gate run, so
+  # wait for the port instead of only warning about it.
+  $waited = 0
+  while ((Test-PortBusy $port $proto) -and $waited -lt 5000) {
+    Start-Sleep -Milliseconds 250
+    $waited += 250
+  }
+  if (Test-PortBusy $port $proto) {
+    Write-Host ("WARN: port {0}/{1} is still in use after {2} ms" -f $port, $proto, $waited) -ForegroundColor Yellow
+  } elseif ($waited -gt 0) {
+    Write-Host ("port {0}/{1} freed after {2} ms" -f $port, $proto, $waited) -ForegroundColor DarkGray
+  }
 }
 
 function Save-FailureArtifacts([string]$name) {
