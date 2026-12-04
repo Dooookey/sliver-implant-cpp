@@ -382,6 +382,11 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 #define SLIVER_MSG_IMPERSONATE 27u
 #define SLIVER_MSG_START_SERVICE_REQ 60u
 #define SLIVER_MSG_START_SERVICE 61u
+
+/* v0.22 W2: RunAs (28/29) and the msf-style TaskReq (2 -> 2, same number answer). */
+#define SLIVER_MSG_RUNAS_REQ 28u
+#define SLIVER_MSG_RUNAS 29u
+#define SLIVER_MSG_TASK_REQ 2u
 #define SLIVER_MSG_INVOKE_GETSYSTEM_REQ 32u
 #define SLIVER_MSG_GETSYSTEM 33u
 #define SLIVER_MSG_SPAWN_DLL_REQ 40u

@@ -1366,6 +1366,26 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fmt.Printf("P2 FAIL: "+format+"\n", a...)
 	}
 
+	// --- v0.22 runas (28 -> 29) --------------------------------------------
+	// Empty request: the decoder must reject it with the field validation message. The
+	// privileged path needs real credentials, so this is the contract CI can check.
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 942, 28, nil, 29); err != nil {
+		fail("runas: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "Username and ProcessName are required") {
+		fail("runas: expected a field validation error, got %q", e)
+	} else {
+		fmt.Printf("P2 RUNAS ok: empty request refused with %q\n", e)
+	}
+
+	// --- v0.22 task / shellcode injection (2 -> 2) --------------------------
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 943, 2, nil, 2); err != nil {
+		fail("task: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "Pid and Data are required") {
+		fail("task: expected a field validation error, got %q", e)
+	} else {
+		fmt.Printf("P2 TASK ok: empty request refused with %q\n", e)
+	}
+
 	// --- v0.22 impersonate (26 -> 27) --------------------------------------
 	// The privileged path needs a real account, so the harness asserts the contract that is
 	// reachable everywhere: a username nobody made a token for must be answered with the

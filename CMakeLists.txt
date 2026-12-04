@@ -201,6 +201,8 @@ set(SLIVER_CORE_SOURCES
   src/platform/${SLIVER_PLATFORM_DIR}/privs.c
   src/platform/${SLIVER_PLATFORM_DIR}/services.c
   src/platform/${SLIVER_PLATFORM_DIR}/token.c
+  src/platform/${SLIVER_PLATFORM_DIR}/inject.c
+  src/platform/${SLIVER_PLATFORM_DIR}/runas.c
   src/platform/${SLIVER_PLATFORM_DIR}/dllload.c
 )
 if(IMPLANT_CRYPTO)
