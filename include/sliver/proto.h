@@ -401,6 +401,9 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 #define SLIVER_MSG_REGISTER_EXTENSION_REQ 90u
 #define SLIVER_MSG_CALL_EXTENSION_REQ 91u
 #define SLIVER_MSG_LIST_EXTENSIONS_REQ 92u
+
+/* v0.22 W6: SSH command (86, answer reuses the request number). */
+#define SLIVER_MSG_SSH_COMMAND_REQ 86u
 #define SLIVER_MSG_INVOKE_GETSYSTEM_REQ 32u
 #define SLIVER_MSG_GETSYSTEM 33u
 #define SLIVER_MSG_SPAWN_DLL_REQ 40u

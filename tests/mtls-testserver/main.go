@@ -1366,6 +1366,27 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fmt.Printf("P2 FAIL: "+format+"\n", a...)
 	}
 
+	// --- v0.22 ssh command (86 -> 86) ---------------------------------------
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 950, 86, nil, 86); err != nil {
+		fail("ssh: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "Hostname and Command are required") {
+		fail("ssh: expected a field validation error, got %q", e)
+	} else {
+		fmt.Printf("P2 SSH ok: empty request refused with %q\n", e)
+	}
+	// Password without key material: must explain the sshpass dependency, not hang on a prompt.
+	sshReq := protoSub(1, []byte("root"))
+	sshReq = append(sshReq, protoSub(2, []byte("127.0.0.1"))...)
+	sshReq = append(sshReq, protoSub(4, []byte("true"))...)
+	sshReq = append(sshReq, protoSub(5, []byte("hunter2"))...)
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 951, 86, sshReq, 86); err != nil {
+		fail("ssh: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "sshpass") {
+		fail("ssh: expected the sshpass explanation, got %q", e)
+	} else {
+		fmt.Printf("P2 SSH ok: password auth refused with %q\n", e)
+	}
+
 	// --- v0.22 extension registry (90/91/92) --------------------------------
 	// Register with no name must be refused, list must work on an empty registry, and call
 	// must say why nothing ran instead of hanging (the runtime is a gated build).
