@@ -21,8 +21,11 @@
     "  v0.22 W5a session 718,848 beacon 721,920  extension registry + list + call stub (+7.7/+8.2 KB)",
     "  v0.22 W6a session 720,384 beacon 722,944  ssh command via the system client (+1.5/+1.0 KB)",
     "  -> default raised 800,000 -> 1,000,000 on request (W5 extension registry + the wasm runtime that",
-    "     will follow in W5b); trimming stays queued."
+    "     will follow in W5b); trimming stays queued.",
+    "  v0.23 C: measured the levers (mbedTLS already trimmed to the bone, curve pruning unsafe because",
+    "     the server certs can be P-256/P-384/P-521 or RSA, encoder trimming only helps pinned builds)",
+    "     -> default TIGHTENED 1,000,000 -> 760,000 (current 722,944, ~37 KB headroom); heavy stays 900,000."
   ],
-  "default": 1000000,
+  "default": 760000,
   "heavy": 900000
 }
