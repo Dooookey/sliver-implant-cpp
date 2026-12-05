@@ -12,3 +12,9 @@ build/
 *.lib
 !tests/**/*.a
 # Visual Studio cache /.vs/
+
+# Test artefacts produced at run time: the extension test persists its output here, and the
+# implant's registry lands in sliver-ext/ when a harness or a manual run does not pin
+# SLIVER_EXT_DIR. Neither belongs in the tree.
+/ext-out-test/
+/sliver-ext/
