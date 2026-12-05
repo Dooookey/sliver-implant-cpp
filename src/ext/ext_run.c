@@ -80,6 +80,10 @@ typedef struct {
   unsigned long long budget_start; /* for the error message */
   int exhausted;
   ext_fd_t fds[EXT_FD_MAX];
+  /* Directories the module created. The memory filesystem is a flat name -> bytes map, so a
+   * directory is just a name we remember in order to list it back. */
+  char *dirs[EXT_FILE_MAX];
+  uint32_t dir_count;
 } ext_ctx_t;
 
 /* WASI filetype values. */
@@ -442,6 +446,32 @@ m3ApiRawFunction(ext_fd_seek) {
   m3ApiReturn(WASI_ESUCCESS)
 }
 
+m3ApiRawFunction(ext_path_create_directory) {
+  m3ApiReturnType(uint32_t)
+  m3ApiGetArg(uint32_t, dirfd)
+  m3ApiGetArgMem(const char *, path)
+  m3ApiGetArg(uint32_t, path_len)
+  ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
+  ext_fd_t *dir = ext_fd(ctx, dirfd);
+  char *copy;
+
+  if (ctx == NULL || dir == NULL || dir->kind != EXT_FD_PREOPEN) {
+    m3ApiReturn(WASI_EBADF);
+  }
+  if (ctx->dir_count >= EXT_FILE_MAX) {
+    m3ApiReturn(WASI_ENOSPC);
+  }
+  m3ApiCheckMem(path, path_len)
+  copy = (char *)malloc((size_t)path_len + 1);
+  if (copy == NULL) {
+    m3ApiReturn(WASI_ENOSPC);
+  }
+  memcpy(copy, path, path_len);
+  copy[path_len] = 0;
+  ctx->dirs[ctx->dir_count++] = copy;
+  m3ApiReturn(WASI_ESUCCESS)
+}
+
 m3ApiRawFunction(ext_path_unlink_file) {
   m3ApiReturnType(uint32_t)
   m3ApiGetArg(uint32_t, dirfd)
@@ -463,6 +493,66 @@ m3ApiRawFunction(ext_path_unlink_file) {
    * was created by the module simply persists as an empty file. */
   ctx->files[file_index].len = 0;
   ctx->files[file_index].dirty = 1;
+  m3ApiReturn(WASI_ESUCCESS)
+}
+
+/* WASI dirent layout (wasi-libc __wasi_dirent_t): u64 d_next, u64 d_ino, u32 d_namlen,
+ * u8 d_type, then 5 bytes of padding to reach the 8-byte alignment - 24 bytes per record, with
+ * the name bytes written immediately after the record and no terminator. */
+#define EXT_DIRENT_SIZE 24u
+
+static uint32_t ext_dir_type_of(uint8_t wasi_type) {
+  (void)wasi_type;
+  return 0;
+}
+
+m3ApiRawFunction(ext_fd_readdir) {
+  m3ApiReturnType(uint32_t)
+  m3ApiGetArg(uint32_t, fd)
+  m3ApiGetArgMem(uint8_t *, buf)
+  m3ApiGetArg(uint32_t, buf_len)
+  m3ApiGetArg(uint64_t, cookie)
+  m3ApiGetArgMem(uint32_t *, bufused)
+  ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
+  ext_fd_t *entry = ext_fd(ctx, fd);
+  uint32_t used = 0;
+  uint32_t index = (uint32_t)cookie; /* cookie is simply "how many entries were already sent" */
+  uint32_t total;
+
+  if (ctx == NULL || entry == NULL || entry->kind != EXT_FD_PREOPEN) {
+    m3ApiReturn(WASI_EBADF);
+  }
+  total = ctx->dir_count + ctx->file_count;
+  while (index < total) {
+    const char *name;
+    uint32_t name_len;
+    uint8_t type;
+    if (index < ctx->dir_count) {
+      name = ctx->dirs[index];
+      type = WASI_FILETYPE_DIRECTORY;
+    } else {
+      name = ctx->files[index - ctx->dir_count].name;
+      type = WASI_FILETYPE_REGULAR;
+    }
+    name_len = (uint32_t)strlen(name);
+    if (used + EXT_DIRENT_SIZE + name_len > buf_len) {
+      break; /* the caller gets a short buffer and asks again with the returned cookie */
+    }
+    m3ApiCheckMem(buf + used, EXT_DIRENT_SIZE + name_len)
+    memset(buf + used, 0, EXT_DIRENT_SIZE);
+    {
+      uint64_t next = (uint64_t)(index + 1);
+      uint64_t ino = (uint64_t)(index + 1);
+      memcpy(buf + used, &next, sizeof(uint64_t));
+      memcpy(buf + used + 8, &ino, sizeof(uint64_t));
+      memcpy(buf + used + 16, &name_len, sizeof(uint32_t));
+      buf[used + 20] = type;
+    }
+    memcpy(buf + used + EXT_DIRENT_SIZE, name, name_len);
+    used += EXT_DIRENT_SIZE + name_len;
+    index++;
+  }
+  m3ApiWriteMem32(bufused, used)
   m3ApiReturn(WASI_ESUCCESS)
 }
 
@@ -649,6 +739,8 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_fdstat_get", "i(i*)", ext_fd_fdstat_get, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "path_open", "i(ii*iiIIii)", ext_path_open, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "path_unlink_file", "i(i*i)", ext_path_unlink_file, &ctx);
+  (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "path_create_directory", "i(i*i)", ext_path_create_directory, &ctx);
+  (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_readdir", "i(iiiIi)", ext_fd_readdir, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_read", "i(i**i)", ext_fd_read, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_seek", "i(iIii)", ext_fd_seek, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_close", "i(i)", ext_fd_close, &ctx);
@@ -684,6 +776,13 @@ cleanup:
       }
     }
     LOG_DEBUG("ext: run %s failed (%s)", wasm_path, (result != m3Err_none) ? result : "unknown");
+  }
+  {
+    uint32_t d;
+    for (d = 0; d < ctx.dir_count; ++d) {
+      free(ctx.dirs[d]);
+      ctx.dirs[d] = NULL;
+    }
   }
   free(ctx.out);
   if (runtime != NULL) {

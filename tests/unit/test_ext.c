@@ -93,6 +93,7 @@ int main(int argc, char **argv) {
   const char *cat_path = "tests/fixtures/wasi-cat.wasm";
   const char *write_path = "tests/fixtures/wasi-write.wasm";
   const char *spin_path = "tests/fixtures/wasi-spin.wasm";
+  const char *ls_path = "tests/fixtures/wasi-ls.wasm";
 
   if (argc > 1) {
     hello_path = argv[1];
@@ -105,6 +106,9 @@ int main(int argc, char **argv) {
   }
   if (argc > 4) {
     spin_path = argv[4];
+  }
+  if (argc > 5) {
+    ls_path = argv[5];
   }
 
   run_case("hello", hello_path, NULL, 0, "hello\n", 6, 0, 0);
@@ -271,6 +275,85 @@ int main(int argc, char **argv) {
     free(out);
 
     _putenv_s("SLIVER_EXT_OP_BUDGET", ""); /* back to the default for anything that follows */
+  }
+
+  /* v0.26 W2: the directory listing. The fixture creates "sub", lists the preopen and prints the
+   * raw dirent buffer, so this parses the layout the module actually got. */
+  {
+    sliver_ext_file_t files[8];
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    int exit_code = -1;
+    char err[256];
+    const char *args[1];
+    size_t parse = 0;
+    int records = 0;
+    int saw_sub = 0;
+    int saw_file = 0;
+
+    memset(files, 0, sizeof(files));
+    memset(err, 0, sizeof(err));
+    files[0].name = (const char *)malloc(7);
+    files[0].data = (uint8_t *)malloc(4);
+    if (files[0].name == NULL || files[0].data == NULL) {
+      printf("FAIL ls: out of memory\n");
+      failures++;
+      free((void *)files[0].name);
+      free(files[0].data);
+      files[0].name = NULL;
+      files[0].data = NULL;
+    } else {
+      memcpy((void *)files[0].name, "a.txt", 6);
+      memcpy(files[0].data, "abc", 3);
+      files[0].len = 3;
+      files[0].cap = 4;
+      args[0] = "ls";
+      {
+        size_t ls_count = 1; /* a NULL count means "no entries": the staged file must be visible */
+        int ls_failed = sliver_ext_run(ls_path, args, 1, files, &ls_count, &out, &out_len,
+                                      &exit_code, err, sizeof(err)) != 0;
+        if (ls_failed) {
+        printf("FAIL ls: %s\n", err);
+        failures++;
+      } else {
+        printf("ls: %u byte(s) of dirents, exit %d\n", (unsigned)out_len, exit_code);
+        check(exit_code == 0, "ls: exit code");
+        /* Walk the records: 24-byte header + name, no terminator. */
+        while (parse + 24 <= out_len) {
+          uint64_t next = 0;
+          uint64_t ino = 0;
+          uint32_t name_len = 0;
+          uint8_t type = 0;
+          memcpy(&next, out + parse, 8);
+          memcpy(&ino, out + parse + 8, 8);
+          memcpy(&name_len, out + parse + 16, 4);
+          type = out[parse + 20];
+          if (parse + 24 + name_len > out_len) {
+            printf("FAIL ls: record %d runs past the buffer\n", records);
+            failures++;
+            break;
+          }
+          printf("  record %d: next=%llu namlen=%u type=%u name=%.*s\n", records,
+                 (unsigned long long)next, (unsigned)name_len, (unsigned)type, (int)name_len,
+                 (const char *)(out + parse + 24));
+          if (name_len == 3 && memcmp(out + parse + 24, "sub", 3) == 0 && type == 3) {
+            saw_sub = 1;
+          }
+          if (name_len == 5 && memcmp(out + parse + 24, "a.txt", 5) == 0 && type == 4) {
+            saw_file = 1;
+          }
+          parse += 24 + name_len;
+          records++;
+        }
+        check(records == 2, "ls: exactly two records");
+        check(saw_sub, "ls: the created directory is listed with d_type=directory");
+        check(saw_file, "ls: the staged file is listed with d_type=regular_file");
+        check(parse == out_len, "ls: the records consume the whole buffer");
+        free(out);
+      }
+      }
+      sliver_ext_files_free(files, 1);
+    }
   }
 
   printf(failures == 0 ? "ext_runner: all checks passed\n" : "ext_runner: %d failure(s)\n",

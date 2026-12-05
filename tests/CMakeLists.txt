@@ -110,5 +110,6 @@ if(SLIVER_ENABLE_WASM_EXT)
     "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-hello.wasm"
     "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-cat.wasm"
     "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-write.wasm"
-    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-spin.wasm")
+    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-spin.wasm"
+    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-ls.wasm")
 endif()
