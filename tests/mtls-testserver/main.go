@@ -1330,6 +1330,22 @@ func protoCollect(body []byte, field uint64) [][]byte {
 }
 
 // protoSub builds one length-delimited submessage field.
+// protoVarint encodes a varint field (wire type 0).
+func protoVarint(field uint64, value uint64) []byte {
+	out := []byte{}
+	tag := field<<3 | 0
+	for tag >= 0x80 {
+		out = append(out, byte(tag)|0x80)
+		tag >>= 7
+	}
+	out = append(out, byte(tag))
+	for value >= 0x80 {
+		out = append(out, byte(value)|0x80)
+		value >>= 7
+	}
+	return append(out, byte(value))
+}
+
 func protoSub(field uint64, payload []byte) []byte {
 	out := appendUvarint(nil, field<<3|2)
 	out = appendUvarint(out, uint64(len(payload)))
@@ -1505,6 +1521,28 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 			} else {
 				fmt.Printf("P2 EXT-CALL ok: call returned the module output\n")
 			}
+		}
+	}
+
+	// v0.26 W3: the fields this implementation cannot honour must be refused, not ignored. A
+	// caller that sets IsBOF is asking for BOF semantics, which a WASI module cannot provide.
+	{
+		bofReq := append(protoSub(1, []byte("hello")), protoVarint(6, 1)...)
+		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 960, 91, bofReq, 91); err != nil {
+			fail("ext-reject: IsBOF call: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "no export/BOF concept") {
+			fail("ext-reject: IsBOF was not refused explicitly (got %q)", e)
+		} else {
+			fmt.Printf("P2 EXT-REJECT ok: IsBOF refused with %q\n", e)
+		}
+
+		exportReq := append(protoSub(1, []byte("hello")), protoSub(4, []byte("Run"))...)
+		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 961, 91, exportReq, 91); err != nil {
+			fail("ext-reject: Export call: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "no export/BOF concept") {
+			fail("ext-reject: Export was not refused explicitly (got %q)", e)
+		} else {
+			fmt.Printf("P2 EXT-REJECT ok: Export refused\n", )
 		}
 	}
 

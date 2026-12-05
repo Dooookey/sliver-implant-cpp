@@ -251,7 +251,7 @@ Get-Content (Join-Path $root "build\inject-server.err") -ErrorAction SilentlyCon
 # procdump, and reports one "P2 ... ok" line per command. Session mode only.
 $log = Get-Content $serverLog -Raw -ErrorAction SilentlyContinue
 if (-not $Beacon) {
-$markers = @("P0 PING ok", "P0 RPCERR ok", "P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok", "P2 SHELL order ok", "P2 EXECW ok", "P2 CONCURRENCY ok", "P2 IMPERSONATE ok", "P2 STARTSERVICE ok", "P2 RUNAS ok", "P2 TASK ok", "P2 EXECASSEMBLY ok", "P2 SIDELOAD ok", "P2 MIGRATE ok", "P2 EXTENSIONS ok", "P2 SSH ok")
+$markers = @("P0 PING ok", "P0 RPCERR ok", "P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok", "P2 SHELL order ok", "P2 EXECW ok", "P2 CONCURRENCY ok", "P2 IMPERSONATE ok", "P2 STARTSERVICE ok", "P2 RUNAS ok", "P2 TASK ok", "P2 EXECASSEMBLY ok", "P2 SIDELOAD ok", "P2 MIGRATE ok", "P2 EXTENSIONS ok", "P2 EXT-REJECT ok", "P2 SSH ok")
 # v0.24 W2: the real extension path only exists in the gate-on build.
 if ($WasmExt) { $markers += "P2 EXT-CALL ok"; $markers += "P2 EXT-MEMFS ok"; $markers += "P2 EXT-WRITE ok" }
 foreach ($marker in $markers) {

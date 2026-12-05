@@ -40,6 +40,13 @@
  * fixtures use a few dozen ops) and small enough that a runaway module returns quickly. */
 #define EXT_OP_BUDGET 40000000ull
 
+/* Host-side limits. The op budget stops an endless loop, but it does not measure the work done
+ * inside a host function: one fd_read with a huge iovec would copy as much as the module asks for.
+ * These caps bound that work directly (the module sees a partial read or ENOSPC, which is normal
+ * WASI behaviour). */
+#define EXT_READ_MAX_PER_CALL (1024u * 1024u) /* bytes copied by a single fd_read */
+#define EXT_FILE_MAX_BYTES (4u * 1024u * 1024u) /* largest single memfs entry the module can grow */
+
 /* WASI errno values we actually return. */
 #define WASI_ESUCCESS 0
 #define WASI_EBADF 8
@@ -69,7 +76,8 @@ typedef struct {
   size_t out_len;
   size_t out_cap;
   int exit_code;
-  unsigned long long budget; /* ops left; see sliver_ext_budget_tick */
+  unsigned long long budget;       /* ops left; see sliver_ext_budget_tick */
+  unsigned long long budget_start; /* for the error message */
   int exhausted;
   ext_fd_t fds[EXT_FD_MAX];
 } ext_ctx_t;
@@ -192,6 +200,9 @@ m3ApiRawFunction(ext_fd_write) {
         size_t need = (size_t)entry->offset + len;
         if (mem == NULL) {
           break;
+        }
+        if (need > EXT_FILE_MAX_BYTES) {
+          m3ApiReturn(WASI_ENOSPC);
         }
         if (need > file->cap) {
           size_t want = (file->cap == 0) ? 256 : file->cap;
@@ -379,8 +390,12 @@ m3ApiRawFunction(ext_fd_read) {
     uint32_t len = iovs[i * 2 + 1];
     uint8_t *mem = (uint8_t *)_mem;
     uint32_t remaining = (entry->offset < file->len) ? (uint32_t)(file->len - entry->offset) : 0;
+    uint32_t room = (total < EXT_READ_MAX_PER_CALL) ? (EXT_READ_MAX_PER_CALL - total) : 0;
     if (len > remaining) {
       len = remaining;
+    }
+    if (len > room) {
+      len = room; /* partial read: the module asks again if it wants more */
     }
     if (len == 0) {
       break;
@@ -515,6 +530,24 @@ static int read_file(const char *path, unsigned char **out, size_t *out_len) {
 
 /* Called by wasm3's debugOp for every dispatched op (third_party/wasm3/VENDOR.md, local patch).
  * Returning 0 aborts the call with a trap, which is how a runaway module gets stopped. */
+/* The budget is a compile-time default that an operator (or a harness) can raise or lower per
+ * deployment: a heavy tooling extension may need more than 40M ops, and a hardened host may want
+ * far fewer. 0 or an unparsable value keeps the default. */
+static unsigned long long ext_budget_from_env(void) {
+  const char *raw = getenv("SLIVER_EXT_OP_BUDGET");
+  char *end = NULL;
+  unsigned long long value;
+
+  if (raw == NULL || raw[0] == 0) {
+    return EXT_OP_BUDGET;
+  }
+  value = strtoull(raw, &end, 10);
+  if (end == raw || value == 0) {
+    return EXT_OP_BUDGET;
+  }
+  return value;
+}
+
 int sliver_ext_budget_tick(void *i_runtime) {
   /* The hook is called from wasm3 with the *runtime*, not with its userdata: reaching the context
    * through runtime->userdata is what keeps the budget attached to the right call. Passing the
@@ -576,7 +609,8 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   ctx.files = files;
   ctx.file_count = (uint32_t)wanted;
   ctx.out_cap = EXT_OUT_MAX;
-  ctx.budget = EXT_OP_BUDGET;
+  ctx.budget = ext_budget_from_env();
+  ctx.budget_start = ctx.budget;
   ctx.out = (unsigned char *)malloc(ctx.out_cap);
   if (ctx.out == NULL) {
     free(blob);
@@ -643,7 +677,7 @@ cleanup:
       if (ctx.exhausted) {
         (void)snprintf(err, err_cap,
                        "extension exceeded its instruction budget (%llu ops) and was stopped",
-                       (unsigned long long)EXT_OP_BUDGET);
+                       (unsigned long long)ctx.budget_start);
       } else {
         (void)snprintf(err, err_cap, "extension failed: %s",
                        (result != m3Err_none) ? result : "unknown");

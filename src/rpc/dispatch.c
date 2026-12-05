@@ -20,6 +20,9 @@
 #include "sliver/inject.h"
 #include "sliver/ext.h"
 #include "sliver/extfiles.h"
+
+/* Largest argument blob a caller may hand an extension. */
+#define EXT_ARGS_MAX (64u * 1024u)
 #include "sliver/crypto.h"
 #if defined(_WIN32)
 #include <direct.h>
@@ -2384,6 +2387,44 @@ static int handle_call_extension(const sliver_envelope_t *req, sliver_buf_t *out
       memcpy(name, bytes, n);
       name[n] = 0;
       continue;
+    }
+    /* v0.26 W3: refuse what this implementation does not support instead of ignoring it.
+     * A WASI module has no exported entry point to call and no BOF concept (docs/refactor/
+     * 51-wasm-abi.md), so a caller that sets these fields is asking for something that cannot
+     * happen - silently returning "ok" with the module's own output would be a lie. */
+    if ((field == 4 || field == 5) && wire == 2) {
+      const uint8_t *unused = NULL;
+      size_t unused_len = 0;
+      if (sliver_reader_bytes(&r, &unused, &unused_len) != 0) {
+        return sliver_empty_response_encode(out, "call-extension: malformed request");
+      }
+      if (unused_len > 0) {
+        return sliver_empty_response_encode(
+            out, "call-extension: WASI modules have no export/BOF concept "
+                 "(Export and BOFData are not supported)");
+      }
+      continue;
+    }
+    if ((field == 6 || field == 7) && wire == 0) {
+      uint64_t flag = 0;
+      if (sliver_reader_varint(&r, &flag) != 0) {
+        return sliver_empty_response_encode(out, "call-extension: malformed request");
+      }
+      if (flag != 0) {
+        return sliver_empty_response_encode(
+            out, "call-extension: WASI modules have no export/BOF concept "
+                 "(IsBOF and WantBOFOutputs are not supported)");
+      }
+      continue;
+    }
+    /* v0.26 W1: Args (field 3) is not used by WASI modules, but it must still be bounded - an
+     * unbounded blob is the cheapest way to make the implant allocate a lot of memory. */
+    if (field == 3 && wire == 2 && r.len > EXT_ARGS_MAX) {
+      char msg[160];
+      (void)snprintf(msg, sizeof(msg),
+                     "call-extension: args too large (%u bytes, limit %u)", (unsigned)r.len,
+                     (unsigned)EXT_ARGS_MAX);
+      return sliver_empty_response_encode(out, msg);
     }
     if (sliver_reader_skip(&r, wire) != 0) {
       return sliver_empty_response_encode(out, "call-extension: malformed request");

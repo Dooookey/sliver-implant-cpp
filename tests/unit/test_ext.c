@@ -250,6 +250,29 @@ int main(int argc, char **argv) {
     }
   }
 
+  /* v0.26 W1: the budget is a default, not a law - an operator can lower it per deployment and
+   * the error must report the value that was actually used. */
+  {
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    int exit_code = -1;
+    char err[256];
+    const char *args[1];
+    int rc;
+
+    args[0] = "spin";
+    _putenv_s("SLIVER_EXT_OP_BUDGET", "1000");
+    memset(err, 0, sizeof(err));
+    rc = sliver_ext_run(spin_path, args, 1, NULL, NULL, &out, &out_len, &exit_code, err,
+                        sizeof(err));
+    printf("budget override: rc=%d err=%.90s\n", rc, err);
+    check(rc != 0, "budget override: the run was stopped");
+    check(strstr(err, "(1000 ops)") != NULL, "budget override: the message reports 1000 ops");
+    free(out);
+
+    _putenv_s("SLIVER_EXT_OP_BUDGET", ""); /* back to the default for anything that follows */
+  }
+
   printf(failures == 0 ? "ext_runner: all checks passed\n" : "ext_runner: %d failure(s)\n",
          failures);
   return failures == 0 ? 0 : 1;
