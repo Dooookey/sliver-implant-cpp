@@ -2,7 +2,7 @@
 //  m3_exec.h
 //
 //  Created by Steven Massey on 4/17/19.
-//  Copyright © 2019 Steven Massey. All rights reserved.
+//  Copyright 漏 2019 Steven Massey. All rights reserved.
 
 
 #ifndef m3_exec_h
@@ -45,14 +45,29 @@ d_m3BeginExternC
 # if d_m3EnableOpProfiling
                                     d_m3RetSig  profileOp   (d_m3OpSig, cstr_t i_operationName);
 #   define nextOp()                 return profileOp (d_m3OpAllArgs, __FUNCTION__)
-# elif d_m3EnableOpTracing
-                                    d_m3RetSig  debugOp     (d_m3OpSig, cstr_t i_operationName);
+  # elif d_m3EnableOpTracing
+                                    static m3ret_t vectorcall debugOp (d_m3OpSig, cstr_t i_operationName);
 #   define nextOp()                 return debugOp (d_m3OpAllArgs, __FUNCTION__)
 # else
 #   define nextOp()                 nextOpDirect()
 # endif
 
-#define jumpOp(PC)                  jumpOpDirect(PC)
+// Sliver local patch: a tight `loop br 0` never reaches nextOp(), because a branch is dispatched
+// through jumpOp. Counting only nextOp therefore misses exactly the runaway case the budget exists
+// for (found when the spin fixture hung the test). Jumps tick through the same hook.
+# if defined(SLIVER_ENABLE_WASM_EXT) && SLIVER_ENABLE_WASM_EXT
+extern int sliver_ext_budget_tick (void * i_userdata);
+# endif
+
+# if defined(SLIVER_ENABLE_WASM_EXT) && SLIVER_ENABLE_WASM_EXT && d_m3EnableOpTracing
+#   define jumpOp(PC)               do { \
+                                        if (_mem && ! sliver_ext_budget_tick (m3MemRuntime (_mem))) \
+                                            return m3Err_trapOutOfBoundsMemoryAccess; \
+                                        jumpOpDirect(PC); \
+                                    } while (0)
+# else
+#   define jumpOp(PC)               jumpOpDirect(PC)
+# endif
 
 #if d_m3RecordBacktraces
     #define pushBacktraceFrame()            (PushBacktraceFrame (_mem->runtime, _pc - 1))
@@ -845,6 +860,16 @@ d_m3Op  (Loop)
 
     do
     {
+// Sliver local patch (third_party/wasm3/VENDOR.md): the body of a loop is driven by the
+// nextOpImpl() call below, which bypasses both nextOp() and jumpOp() - so `loop br 0` would spin
+// here forever without ever ticking the budget. This is the third and last hook site.
+# if defined(SLIVER_ENABLE_WASM_EXT) && SLIVER_ENABLE_WASM_EXT && d_m3EnableOpTracing
+        if (_mem && ! sliver_ext_budget_tick (m3MemRuntime (_mem)))
+        {
+            r = m3Err_trapOutOfBoundsMemoryAccess;
+            break;
+        }
+# endif
 #if d_m3EnableStrace >= 3
         d_m3TracePrint("iter {");
         trace_rt->callDepth++;
@@ -1457,16 +1482,24 @@ d_m3Store_i (i64, i64)
 // debug/profiling
 //---------------------------------------------------------------------------------------------------------------------
 #if d_m3EnableOpTracing
-d_m3RetSig  debugOp  (d_m3OpSig, cstr_t i_opcode)
-{
-    char name [100];
-    strcpy (name, strstr (i_opcode, "op_") + 3);
-    char * bracket = strstr (name, "(");
-    if (bracket) {
-        *bracket  = 0;
-    }
+// Sliver local patch (see third_party/wasm3/VENDOR.md): upstream prints every opcode here. The
+// host uses the same hook to enforce an instruction budget instead - returning 0 aborts the call,
+// which is how a runaway extension gets stopped. The declaration is conditional so a plain build
+// of this tree never needs the symbol.
+# if defined(SLIVER_ENABLE_WASM_EXT) && SLIVER_ENABLE_WASM_EXT
+extern int sliver_ext_budget_tick (void * i_userdata);
+# endif
 
-    puts (name);
+static m3ret_t vectorcall debugOp (d_m3OpSig, cstr_t i_opcode)
+{
+    (void) i_opcode;
+# if defined(SLIVER_ENABLE_WASM_EXT) && SLIVER_ENABLE_WASM_EXT
+    // _mem is NULL for a module that declares no memory, and the runtime is reached through the
+    // memory header - so skip the tick in that case (no memory implies no runaway risk worth the
+    // crash).
+    if (_mem && ! sliver_ext_budget_tick (m3MemRuntime (_mem)))
+        return m3Err_trapOutOfBoundsMemoryAccess;
+# endif
     nextOpDirect();
 }
 # endif

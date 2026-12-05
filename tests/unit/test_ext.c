@@ -92,6 +92,7 @@ int main(int argc, char **argv) {
   const char *hello_path = "tests/fixtures/wasi-hello.wasm";
   const char *cat_path = "tests/fixtures/wasi-cat.wasm";
   const char *write_path = "tests/fixtures/wasi-write.wasm";
+  const char *spin_path = "tests/fixtures/wasi-spin.wasm";
 
   if (argc > 1) {
     hello_path = argv[1];
@@ -101,6 +102,9 @@ int main(int argc, char **argv) {
   }
   if (argc > 3) {
     write_path = argv[3];
+  }
+  if (argc > 4) {
+    spin_path = argv[4];
   }
 
   run_case("hello", hello_path, NULL, 0, "hello\n", 6, 0, 0);
@@ -207,6 +211,43 @@ int main(int argc, char **argv) {
     }
   write_done:
     ;
+  }
+
+  /* v0.25 W1: the runaway module must be stopped by the instruction budget, and the process must
+   * still be able to run another module afterwards (proving the runtime was not left wedged). */
+  {
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    int exit_code = -1;
+    char err[256];
+    const char *args[1];
+    int rc;
+
+    memset(err, 0, sizeof(err));
+    args[0] = "spin";
+    rc = sliver_ext_run(spin_path, args, 1, NULL, NULL, &out, &out_len, &exit_code, err,
+                        sizeof(err));
+    printf("spin: rc=%d err=%.80s\n", rc, err);
+    check(rc != 0, "spin: the run was stopped");
+    check(strstr(err, "instruction budget") != NULL, "spin: the error names the budget");
+    free(out);
+
+    /* The same process must still run a normal module. */
+    {
+      unsigned char *out2 = NULL;
+      size_t out2_len = 0;
+      char err2[256];
+      memset(err2, 0, sizeof(err2));
+      if (sliver_ext_run(hello_path, args, 1, NULL, NULL, &out2, &out2_len, &exit_code, err2,
+                         sizeof(err2)) != 0) {
+        printf("FAIL spin: the next module failed: %s\n", err2);
+        failures++;
+      } else {
+        check(out2_len == 6 && memcmp(out2, "hello\n", 6) == 0,
+              "spin: a normal module still runs afterwards");
+        free(out2);
+      }
+    }
   }
 
   printf(failures == 0 ? "ext_runner: all checks passed\n" : "ext_runner: %d failure(s)\n",

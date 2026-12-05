@@ -25,6 +25,8 @@
     "     earlier number shifted because size-report rebuilds from source). Heavy budget tightened to 880,000.",
     "  v0.24.1 heavy build: 816,640 / 819,200 with the memfs wired into CALL_EXTENSION (+1.0/+1.5 KB).",
     "  v0.25 W2 heavy build: 818,688 / 820,736 with the writable memfs + artifact persistence (+2.0/+1.5 KB).",
+    "  v0.25.1 heavy build: 866,816 / 869,376 with the op-budget hook (+48 KB, traced dispatch).",
+    "     WARNING: only ~11 KB of headroom left against 880,000 - re-negotiate before adding wasm code.",
     "  -> default raised 800,000 -> 1,000,000 on request (W5 extension registry + the wasm runtime that",
     "     will follow in W5b); trimming stays queued.",
     "  v0.23 C: measured the levers (mbedTLS already trimmed to the bone, curve pruning unsafe because",

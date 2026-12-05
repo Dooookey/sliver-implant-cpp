@@ -483,7 +483,8 @@ void  log_opcode  (IM3Compilation o, m3opcode_t i_opcode)
 
 void emit_stack_dump (IM3Compilation o)
 {
-# if d_m3EnableOpTracing
+// Sliver local patch: numEmits exists only under DEBUG, so tracing without DEBUG must not touch it.
+# if d_m3EnableOpTracing && defined(DEBUG)
     if (o->numEmits)
     {
         EmitOp          (o, op_DumpStack);

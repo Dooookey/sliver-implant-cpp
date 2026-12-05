@@ -36,6 +36,9 @@
 #define EXT_ARG_MAX 16
 #define EXT_FD_MAX 16
 #define EXT_FILE_MAX 16
+/* Default instruction budget for one extension call. Generous enough for real tooling (the
+ * fixtures use a few dozen ops) and small enough that a runaway module returns quickly. */
+#define EXT_OP_BUDGET 40000000ull
 
 /* WASI errno values we actually return. */
 #define WASI_ESUCCESS 0
@@ -66,6 +69,8 @@ typedef struct {
   size_t out_len;
   size_t out_cap;
   int exit_code;
+  unsigned long long budget; /* ops left; see sliver_ext_budget_tick */
+  int exhausted;
   ext_fd_t fds[EXT_FD_MAX];
 } ext_ctx_t;
 
@@ -508,6 +513,26 @@ static int read_file(const char *path, unsigned char **out, size_t *out_len) {
   return 0;
 }
 
+/* Called by wasm3's debugOp for every dispatched op (third_party/wasm3/VENDOR.md, local patch).
+ * Returning 0 aborts the call with a trap, which is how a runaway module gets stopped. */
+int sliver_ext_budget_tick(void *i_runtime) {
+  /* The hook is called from wasm3 with the *runtime*, not with its userdata: reaching the context
+   * through runtime->userdata is what keeps the budget attached to the right call. Passing the
+   * runtime straight into a ctx cast (the first version) yields a garbage context and the budget
+   * never trips - which is exactly how the spin fixture hung the test. */
+  IM3Runtime runtime = (IM3Runtime)i_runtime;
+  ext_ctx_t *ctx = (runtime != NULL) ? (ext_ctx_t *)runtime->userdata : NULL;
+  if (ctx == NULL) {
+    return 1; /* no budget attached: never abort */
+  }
+  if (ctx->budget == 0) {
+    ctx->exhausted = 1;
+    return 0;
+  }
+  ctx->budget--;
+  return 1;
+}
+
 int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
                    sliver_ext_file_t *files, size_t *file_count, unsigned char **out,
                    size_t *out_len, int *exit_code, char *err, size_t err_cap) {
@@ -551,6 +576,7 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   ctx.files = files;
   ctx.file_count = (uint32_t)wanted;
   ctx.out_cap = EXT_OUT_MAX;
+  ctx.budget = EXT_OP_BUDGET;
   ctx.out = (unsigned char *)malloc(ctx.out_cap);
   if (ctx.out == NULL) {
     free(blob);
@@ -614,8 +640,14 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
 cleanup:
   if (rc != 0) {
     if (err != NULL) {
-      (void)snprintf(err, err_cap, "extension failed: %s",
-                     (result != m3Err_none) ? result : "unknown");
+      if (ctx.exhausted) {
+        (void)snprintf(err, err_cap,
+                       "extension exceeded its instruction budget (%llu ops) and was stopped",
+                       (unsigned long long)EXT_OP_BUDGET);
+      } else {
+        (void)snprintf(err, err_cap, "extension failed: %s",
+                       (result != m3Err_none) ? result : "unknown");
+      }
     }
     LOG_DEBUG("ext: run %s failed (%s)", wasm_path, (result != m3Err_none) ? result : "unknown");
   }

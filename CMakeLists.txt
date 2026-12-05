@@ -101,6 +101,9 @@ if(SLIVER_ENABLE_WASM_EXT)
   set(WASM3_DIR "${CMAKE_CURRENT_LIST_DIR}/third_party/wasm3")
   file(GLOB WASM3_SOURCES CONFIGURE_DEPENDS "${WASM3_DIR}/source/*.c")
   add_library(wasm3_vendor STATIC ${WASM3_SOURCES})
+  # The op-budget hook (third_party/wasm3/VENDOR.md) needs the tracing pathway compiled in. It is
+  # a property of the vendored library, so it is set here rather than on our targets.
+  target_compile_definitions(wasm3_vendor PUBLIC d_m3EnableOpTracing=1 SLIVER_ENABLE_WASM_EXT=1)
   target_include_directories(wasm3_vendor PUBLIC "${WASM3_DIR}/source")
   # third-party code: no project warning policy, same treatment as mbedtls_vendor.
   if(MSVC)

@@ -53,7 +53,8 @@ M3Result  EmitOp  (IM3Compilation o, IM3Operation i_operation)
     // it's OK for page to be null; when compile-walking the bytecode without emitting
     if (o->page)
     {
-# if d_m3EnableOpTracing
+// Sliver local patch: numEmits exists only under DEBUG.
+# if d_m3EnableOpTracing && defined(DEBUG)
         if (i_operation != op_DumpStack)
             o->numEmits++;
 # endif
