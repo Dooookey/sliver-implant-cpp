@@ -164,7 +164,7 @@ Step "wasm ABI cross-runtime (wazero reference)" {
   Push-Location $sliverRoot
   $env:GOFLAGS = "-mod=mod"
   $env:GOPROXY = "off"
-  & go test ./wasmabi/ -run TestWasiHello 2>&1 |
+  & go test ./wasmabi/ 2>&1 |
     Select-String -Pattern "ok |FAIL" | ForEach-Object { Write-Host "    $($_.Line.Trim())" }
   $code = $LASTEXITCODE
   Pop-Location

@@ -2358,7 +2358,10 @@ static int handle_call_extension(const sliver_envelope_t *req, sliver_buf_t *out
       return sliver_empty_response_encode(out, "call-extension: no usable temp directory");
     }
     argv[0] = name;
-    if (sliver_ext_run(path, argv, 1, &output, &output_len, &exit_code, err, sizeof(err)) != 0) {
+    /* Files for the module come later (W2 wires the registry into this call); for now the
+     * preopen "." exists but holds nothing, so path_open answers ENOENT. */
+    if (sliver_ext_run(path, argv, 1, NULL, 0, &output, &output_len, &exit_code, err,
+                        sizeof(err)) != 0) {
       char msg[320];
       (void)snprintf(msg, sizeof(msg), "call-extension: %s", err);
       return sliver_empty_response_encode(out, msg);

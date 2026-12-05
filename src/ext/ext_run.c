@@ -1,16 +1,20 @@
 /* src/ext/ext_run.c - wasm3 host for Sliver extensions (WASI subset).
  *
- * The shim lives here rather than in third_party/wasm3 because Sliver extensions only need the
- * "run a tool and read its output" half of WASI - and because upstream's WASI bindings write to
- * real file descriptors and need POSIX headers:
+ * The shim lives here rather than in third_party/wasm3 because Sliver extensions only need a
+ * small slice of WASI - and because upstream's bindings write to real file descriptors and
+ * need POSIX headers:
  *
  *     args_sizes_get / args_get        -> argv from CallExtensionReq.Args
  *     environ_sizes_get / environ_get  -> empty environment
  *     fd_write                         -> captured into the reply buffer (fd 1 and 2 merged)
  *     proc_exit                        -> records the exit code and unwinds
+ *     fd_prestat_get / _dir_name       -> the preopened "." directory (v0.24 W1)
+ *     fd_fdstat_get                    -> enough for the usual stat probes
+ *     path_open / fd_read / fd_seek / fd_close -> read-only memory filesystem
  *
  * Anything else is left unlinked, so a module that needs it fails with wasm3's "function
- * signature missing" instead of silently misbehaving. See docs/refactor/51-wasm-abi.md.
+ * signature missing" instead of silently misbehaving. See docs/refactor/51-wasm-abi.md and
+ * 54-plan-v0.24.md.
  */
 #if !defined(SLIVER_ENABLE_WASM_EXT) || !(SLIVER_ENABLE_WASM_EXT)
 #error "src/ext/ext_run.c must only be compiled with SLIVER_ENABLE_WASM_EXT=ON"
@@ -30,17 +34,66 @@
 
 #define EXT_OUT_MAX (256u * 1024u)
 #define EXT_ARG_MAX 16
+#define EXT_FD_MAX 16
+#define EXT_FILE_MAX 16
+
+/* WASI errno values we actually return. */
+#define WASI_ESUCCESS 0
+#define WASI_EBADF 8
+#define WASI_ENOENT 44
+#define WASI_ENOSYS 52
+#define WASI_ESPIPE 70
+
+/* Kind values must keep 0 free: ext_fd() treats kind 0 as "slot unused". */
+#define EXT_FD_NONE 0
+#define EXT_FD_STDIO 1
+#define EXT_FD_PREOPEN 2
+#define EXT_FD_FILE 3
+
+typedef struct {
+  int kind;
+  int file_index;
+  uint32_t offset;
+} ext_fd_t;
 
 typedef struct {
   const char *const *argv;
   uint32_t argc;
+  const sliver_ext_file_t *files;
+  uint32_t file_count;
   unsigned char *out;
   size_t out_len;
   size_t out_cap;
   int exit_code;
+  ext_fd_t fds[EXT_FD_MAX];
 } ext_ctx_t;
 
-/* --- WASI imports ------------------------------------------------------- */
+/* WASI filetype values. */
+#define WASI_FILETYPE_DIRECTORY 3
+#define WASI_FILETYPE_REGULAR 4
+
+static ext_fd_t *ext_fd(ext_ctx_t *ctx, uint32_t fd) {
+  if (ctx == NULL || fd >= EXT_FD_MAX) {
+    return NULL;
+  }
+  if (ctx->fds[fd].kind == EXT_FD_NONE) {
+    return NULL; /* unused slot */
+  }
+  return &ctx->fds[fd];
+}
+
+static int ext_find_file(ext_ctx_t *ctx, const char *name, uint32_t name_len) {
+  uint32_t i;
+  for (i = 0; i < ctx->file_count; ++i) {
+    size_t n = strlen(ctx->files[i].name);
+    if (n == name_len && memcmp(ctx->files[i].name, name, n) == 0) {
+      return (int)i;
+    }
+  }
+  return -1;
+}
+
+/* --- WASI imports: arguments and environment ---------------------------- */
 
 m3ApiRawFunction(ext_args_sizes_get) {
   m3ApiReturnType(uint32_t)
@@ -51,7 +104,7 @@ m3ApiRawFunction(ext_args_sizes_get) {
   uint32_t i;
 
   if (ctx == NULL) {
-    m3ApiReturn(28); /* EINVAL */
+    m3ApiReturn(WASI_EBADF);
   }
   m3ApiCheckMem(argc_out, sizeof(uint32_t))
   m3ApiCheckMem(size_out, sizeof(uint32_t))
@@ -60,7 +113,7 @@ m3ApiRawFunction(ext_args_sizes_get) {
   }
   m3ApiWriteMem32(argc_out, ctx->argc)
   m3ApiWriteMem32(size_out, total)
-  m3ApiReturn(0)
+  m3ApiReturn(WASI_ESUCCESS)
 }
 
 m3ApiRawFunction(ext_args_get) {
@@ -71,7 +124,7 @@ m3ApiRawFunction(ext_args_get) {
   uint32_t i;
 
   if (ctx == NULL) {
-    m3ApiReturn(28);
+    m3ApiReturn(WASI_EBADF);
   }
   m3ApiCheckMem(argv_out, ctx->argc * sizeof(uint32_t))
   for (i = 0; i < ctx->argc; ++i) {
@@ -82,7 +135,7 @@ m3ApiRawFunction(ext_args_get) {
     argv_buf += len;
     *argv_buf++ = 0;
   }
-  m3ApiReturn(0)
+  m3ApiReturn(WASI_ESUCCESS)
 }
 
 m3ApiRawFunction(ext_environ_sizes_get) {
@@ -94,15 +147,16 @@ m3ApiRawFunction(ext_environ_sizes_get) {
   m3ApiCheckMem(size_out, sizeof(uint32_t))
   m3ApiWriteMem32(count_out, 0)
   m3ApiWriteMem32(size_out, 0)
-  m3ApiReturn(0)
+  m3ApiReturn(WASI_ESUCCESS)
 }
 
 m3ApiRawFunction(ext_environ_get) {
   m3ApiReturnType(uint32_t)
   (void)_ctx;
-  /* An empty environment has nothing to write; argv/env pointers stay untouched. */
-  m3ApiReturn(0)
+  m3ApiReturn(WASI_ESUCCESS)
 }
+
+/* --- WASI imports: output ----------------------------------------------- */
 
 m3ApiRawFunction(ext_fd_write) {
   m3ApiReturnType(uint32_t)
@@ -116,13 +170,13 @@ m3ApiRawFunction(ext_fd_write) {
 
   (void)fd; /* stdout and stderr are merged: the RPC reply has a single Output field */
   if (ctx == NULL) {
-    m3ApiReturn(28);
+    m3ApiReturn(WASI_EBADF);
   }
   m3ApiCheckMem(nwritten, sizeof(uint32_t))
   for (i = 0; i < iovs_len; ++i) {
     uint32_t base = iovs[i * 2];
     uint32_t len = iovs[i * 2 + 1];
-    uint8_t *mem = (uint8_t *)_mem; /* wasm3 hands the module memory to every raw function */
+    uint8_t *mem = (uint8_t *)_mem;
     if (mem == NULL) {
       break;
     }
@@ -138,12 +192,196 @@ m3ApiRawFunction(ext_fd_write) {
     total += len;
   }
   m3ApiWriteMem32(nwritten, total)
-  m3ApiReturn(0)
+  m3ApiReturn(WASI_ESUCCESS)
+}
+
+/* --- WASI imports: the preopened "." directory -------------------------- */
+
+m3ApiRawFunction(ext_fd_prestat_get) {
+  m3ApiReturnType(uint32_t)
+  m3ApiGetArg(uint32_t, fd)
+  m3ApiGetArgMem(uint32_t *, prestat)
+  ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
+  ext_fd_t *entry = ext_fd(ctx, fd);
+
+  m3ApiCheckMem(prestat, 8)
+  if (entry == NULL || entry->kind != EXT_FD_PREOPEN) {
+    m3ApiReturn(WASI_EBADF);
+  }
+  /* { tag: u8 (0 = dir), name_len: u32 } laid out as two u32 for simplicity */
+  m3ApiWriteMem32(&prestat[0], 0)
+  m3ApiWriteMem32(&prestat[1], 1) /* "." */
+  m3ApiReturn(WASI_ESUCCESS)
+}
+
+m3ApiRawFunction(ext_fd_prestat_dir_name) {
+  m3ApiReturnType(uint32_t)
+  m3ApiGetArg(uint32_t, fd)
+  m3ApiGetArgMem(char *, path)
+  m3ApiGetArg(uint32_t, path_len)
+  ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
+  ext_fd_t *entry = ext_fd(ctx, fd);
+
+  if (entry == NULL || entry->kind != EXT_FD_PREOPEN) {
+    m3ApiReturn(WASI_EBADF);
+  }
+  if (path_len < 1) {
+    m3ApiReturn(WASI_ESUCCESS);
+  }
+  m3ApiCheckMem(path, 1)
+  path[0] = '.';
+  m3ApiReturn(WASI_ESUCCESS)
+}
+
+m3ApiRawFunction(ext_fd_fdstat_get) {
+  m3ApiReturnType(uint32_t)
+  m3ApiGetArg(uint32_t, fd)
+  m3ApiGetArgMem(uint8_t *, stat)
+  ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
+  ext_fd_t *entry = ext_fd(ctx, fd);
+  uint8_t filetype;
+
+  if (entry == NULL) {
+    m3ApiReturn(WASI_EBADF);
+  }
+  filetype = (entry->kind == EXT_FD_PREOPEN) ? WASI_FILETYPE_DIRECTORY : WASI_FILETYPE_REGULAR;
+  /* struct fdstat { u8 filetype; u8 flags; u16 pad; u64 rights_base; u64 rights_inheriting } */
+  m3ApiCheckMem(stat, 24)
+  memset(stat, 0, 24);
+  stat[0] = filetype;
+  m3ApiReturn(WASI_ESUCCESS)
+}
+
+m3ApiRawFunction(ext_path_open) {
+  m3ApiReturnType(uint32_t)
+  m3ApiGetArg(uint32_t, dirfd)
+  m3ApiGetArg(uint32_t, dirflags)
+  m3ApiGetArgMem(const char *, path)
+  m3ApiGetArg(uint32_t, path_len)
+  m3ApiGetArg(uint32_t, oflags)
+  m3ApiGetArg(uint64_t, rights_base)
+  m3ApiGetArg(uint64_t, rights_inheriting)
+  m3ApiGetArg(uint32_t, fdflags)
+  m3ApiGetArgMem(uint32_t *, fd_out)
+  ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
+  ext_fd_t *dir = ext_fd(ctx, dirfd);
+  int file_index;
+  uint32_t slot;
+
+  (void)dirflags;
+  (void)oflags;
+  (void)rights_base;
+  (void)rights_inheriting;
+  (void)fdflags;
+  if (ctx == NULL || dir == NULL || dir->kind != EXT_FD_PREOPEN) {
+    m3ApiReturn(WASI_EBADF);
+  }
+  m3ApiCheckMem(path, path_len)
+  file_index = ext_find_file(ctx, path, path_len);
+  if (file_index < 0) {
+    m3ApiReturn(WASI_ENOENT);
+  }
+  for (slot = 4; slot < EXT_FD_MAX; ++slot) {
+    if (ctx->fds[slot].kind == 0) {
+      ctx->fds[slot].kind = EXT_FD_FILE;
+      ctx->fds[slot].file_index = file_index;
+      ctx->fds[slot].offset = 0;
+      m3ApiCheckMem(fd_out, sizeof(uint32_t))
+      m3ApiWriteMem32(fd_out, slot)
+      m3ApiReturn(WASI_ESUCCESS)
+    }
+  }
+  m3ApiReturn(WASI_EBADF) /* fd table exhausted */
+}
+
+m3ApiRawFunction(ext_fd_read) {
+  m3ApiReturnType(uint32_t)
+  m3ApiGetArg(uint32_t, fd)
+  m3ApiGetArgMem(const uint32_t *, iovs)
+  m3ApiGetArg(uint32_t, iovs_len)
+  m3ApiGetArgMem(uint32_t *, nread)
+  ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
+  ext_fd_t *entry = ext_fd(ctx, fd);
+  const sliver_ext_file_t *file;
+  uint32_t total = 0;
+  uint32_t i;
+
+  if (ctx == NULL || entry == NULL || entry->kind != EXT_FD_FILE) {
+    m3ApiReturn(WASI_EBADF);
+  }
+  file = &ctx->files[entry->file_index];
+  m3ApiCheckMem(nread, sizeof(uint32_t))
+  for (i = 0; i < iovs_len; ++i) {
+    uint32_t base = iovs[i * 2];
+    uint32_t len = iovs[i * 2 + 1];
+    uint8_t *mem = (uint8_t *)_mem;
+    uint32_t remaining = (entry->offset < file->len) ? (uint32_t)(file->len - entry->offset) : 0;
+    if (len > remaining) {
+      len = remaining;
+    }
+    if (len == 0) {
+      break;
+    }
+    m3ApiCheckMem(mem + base, len)
+    memcpy(mem + base, file->data + entry->offset, len);
+    entry->offset += len;
+    total += len;
+  }
+  m3ApiWriteMem32(nread, total)
+  m3ApiReturn(WASI_ESUCCESS)
+}
+
+m3ApiRawFunction(ext_fd_seek) {
+  m3ApiReturnType(uint32_t)
+  m3ApiGetArg(uint32_t, fd)
+  m3ApiGetArg(int64_t, offset)
+  m3ApiGetArg(uint32_t, whence)
+  m3ApiGetArgMem(uint64_t *, newoffset)
+  ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
+  ext_fd_t *entry = ext_fd(ctx, fd);
+  int64_t base = 0;
+  int64_t target;
+
+  if (ctx == NULL || entry == NULL || entry->kind != EXT_FD_FILE) {
+    m3ApiReturn(WASI_EBADF);
+  }
+  if (whence == 0) {
+    base = 0;
+  } else if (whence == 1) {
+    base = (int64_t)entry->offset;
+  } else if (whence == 2) {
+    base = (int64_t)ctx->files[entry->file_index].len;
+  } else {
+    m3ApiReturn(WASI_ESPIPE);
+  }
+  target = base + offset;
+  if (target < 0 || (uint64_t)target > ctx->files[entry->file_index].len) {
+    m3ApiReturn(WASI_ESPIPE);
+  }
+  entry->offset = (uint32_t)target;
+  m3ApiCheckMem(newoffset, sizeof(uint64_t))
+  *newoffset = (uint64_t)entry->offset;
+  m3ApiReturn(WASI_ESUCCESS)
+}
+
+m3ApiRawFunction(ext_fd_close) {
+  m3ApiReturnType(uint32_t)
+  m3ApiGetArg(uint32_t, fd)
+  ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
+  ext_fd_t *entry = ext_fd(ctx, fd);
+
+  if (entry == NULL) {
+    m3ApiReturn(WASI_EBADF);
+  }
+  if (entry->kind != EXT_FD_FILE) {
+    m3ApiReturn(WASI_ESUCCESS); /* closing stdio/preopen is a no-op */
+  }
+  memset(entry, 0, sizeof(*entry));
+  m3ApiReturn(WASI_ESUCCESS)
 }
 
 m3ApiRawFunction(ext_proc_exit) {
-  /* Linked as "v(i)": declaring a return type here would make wasm3 read the wrong stack
-   * slot and report a bogus exit code. */
+  /* Linked as "v(i)": declaring a return type here makes wasm3 read the wrong stack slot. */
   m3ApiGetArg(uint32_t, code)
   ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
 
@@ -188,7 +426,8 @@ static int read_file(const char *path, unsigned char **out, size_t *out_len) {
   return 0;
 }
 
-int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc, unsigned char **out,
+int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
+                   const sliver_ext_file_t *files, size_t file_count, unsigned char **out,
                    size_t *out_len, int *exit_code, char *err, size_t err_cap) {
   unsigned char *blob = NULL;
   size_t blob_len = 0;
@@ -212,6 +451,9 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc, 
   if (argc > EXT_ARG_MAX) {
     argc = EXT_ARG_MAX;
   }
+  if (file_count > EXT_FILE_MAX) {
+    file_count = EXT_FILE_MAX;
+  }
   if (read_file(wasm_path, &blob, &blob_len) != 0) {
     if (err != NULL) {
       (void)snprintf(err, err_cap, "cannot read the module");
@@ -221,6 +463,8 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc, 
   memset(&ctx, 0, sizeof(ctx));
   ctx.argv = argv;
   ctx.argc = (uint32_t)argc;
+  ctx.files = files;
+  ctx.file_count = (uint32_t)file_count;
   ctx.out_cap = EXT_OUT_MAX;
   ctx.out = (unsigned char *)malloc(ctx.out_cap);
   if (ctx.out == NULL) {
@@ -230,6 +474,10 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc, 
     }
     return -1;
   }
+  ctx.fds[0].kind = EXT_FD_STDIO;
+  ctx.fds[1].kind = EXT_FD_STDIO;
+  ctx.fds[2].kind = EXT_FD_STDIO;
+  ctx.fds[3].kind = EXT_FD_PREOPEN;
 
   env = m3_NewEnvironment();
   runtime = m3_NewRuntime(env, 64 * 1024, &ctx);
@@ -251,6 +499,13 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc, 
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "environ_sizes_get", "i(**)", ext_environ_sizes_get, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "environ_get", "i(**)", ext_environ_get, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_write", "i(****)", ext_fd_write, &ctx);
+  (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_prestat_get", "i(*i)", ext_fd_prestat_get, &ctx);
+  (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_prestat_dir_name", "i(*ii)", ext_fd_prestat_dir_name, &ctx);
+  (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_fdstat_get", "i(i*)", ext_fd_fdstat_get, &ctx);
+  (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "path_open", "i(ii*iiIIii)", ext_path_open, &ctx);
+  (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_read", "i(i**i)", ext_fd_read, &ctx);
+  (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_seek", "i(iIii)", ext_fd_seek, &ctx);
+  (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_close", "i(i)", ext_fd_close, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "proc_exit", "v(i)", ext_proc_exit, &ctx);
 
   result = m3_FindFunction(&start, runtime, "_start");

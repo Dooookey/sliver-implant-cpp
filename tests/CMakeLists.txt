@@ -106,5 +106,7 @@ if(SLIVER_ENABLE_WASM_EXT)
   target_link_libraries(test_ext PRIVATE sliver_core wasm3_vendor)
   sliver_apply_warnings(test_ext)
   # Run from the repository root so the default fixture path resolves.
-  add_test(NAME ext_runner COMMAND test_ext "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-hello.wasm")
+  add_test(NAME ext_runner COMMAND test_ext
+    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-hello.wasm"
+    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-cat.wasm")
 endif()
