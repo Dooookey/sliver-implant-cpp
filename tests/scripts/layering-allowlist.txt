@@ -1,35 +1,23 @@
 # Layering allowlist (v0.28 W1 migration mode).
-# Every entry is a platform conditional under src/rpc that must move into src/platform/<os>/.
-# Remove the line with the migration step that moves it; when this file has no entries left,
-# delete it and let check-layering.py run as a normal gate step.
-src/rpc/dispatch.c:28
-src/rpc/dispatch.c:536
-src/rpc/dispatch.c:804
-src/rpc/dispatch.c:927
-src/rpc/dispatch.c:948
-src/rpc/dispatch.c:1273
-src/rpc/dispatch.c:1384
-src/rpc/dispatch.c:1413
-src/rpc/dispatch.c:1428
-src/rpc/dispatch.c:1492
-src/rpc/dispatch.c:1744
-src/rpc/dispatch.c:1753
-src/rpc/dispatch.c:1770
-src/rpc/dispatch.c:1787
-src/rpc/dispatch.c:1852
-src/rpc/dispatch.c:1888
-src/rpc/dispatch.c:1931
-src/rpc/dispatch.c:2004
-src/rpc/dispatch.c:2168
-src/rpc/dispatch.c:2216
-src/rpc/dispatch.c:2219
-src/rpc/dispatch.c:2228
-src/rpc/dispatch.c:2265
-src/rpc/dispatch.c:2286
-src/rpc/dispatch.c:2365
-src/rpc/dispatch.c:2427
-src/rpc/handlers/ext.c:35
-src/rpc/handlers/ext.c:64
-src/rpc/handlers/ext.c:80
-src/rpc/handlers/ext.c:101
-src/rpc/handlers/token.c:32
+# Keys are `path:function` - the migration unit is a function, and line numbers shift on
+# every unrelated edit. Remove the entry with the step that moves it; when no entries are
+# left, delete this file and let check-layering.py run as a normal gate step.
+src/rpc/dispatch.c:<file scope>
+src/rpc/dispatch.c:handle_execute_assembly
+src/rpc/dispatch.c:handle_execute_children
+src/rpc/dispatch.c:handle_grep_v2
+src/rpc/dispatch.c:handle_memfiles_unsupported_posix
+src/rpc/dispatch.c:handle_migrate
+src/rpc/dispatch.c:handle_ping_impl
+src/rpc/dispatch.c:handle_reg_read_hive
+src/rpc/dispatch.c:handle_screenshot
+src/rpc/dispatch.c:handle_service_start
+src/rpc/dispatch.c:handle_sideload
+src/rpc/dispatch.c:handle_spawn_dll
+src/rpc/dispatch.c:handle_ssh_command
+src/rpc/dispatch.c:path_looks_mangled
+src/rpc/dispatch.c:temp_dir
+src/rpc/dispatch.c:write_temp_payload
+src/rpc/handlers/ext.c:<file scope>
+src/rpc/handlers/ext.c:ext_dir
+src/rpc/handlers/token.c:<file scope>

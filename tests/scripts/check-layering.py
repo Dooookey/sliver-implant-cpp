@@ -6,7 +6,7 @@ The rule (docs/refactor/62-plan-v0.28.md 11.4): a file under src/rpc/ decides *w
 src/rpc/** is a layering violation, not a style preference.
 
 Migration mode: the known violations are listed in layering-allowlist.txt as
-`path:line:function`. Every migration step removes entries; when the file is empty the check runs
+`path:function`. Every migration step removes entries; when the file is empty the check runs
 as a normal gate step and the allowlist should be deleted.
 
 Exit code: 0 when nothing outside the allowlist is found, 1 otherwise.
@@ -55,8 +55,10 @@ def main():
 
     # allowlist keys are "path:line" - the function name is context, not identity, so renaming a
     # function does not silently invalidate the migration list.
-    unknown = [v for v in violations if "%s:%d" % v[:2] not in allow]
-    stale = [a for a in allow if a not in {"%s:%d" % v[:2] for v in violations}]
+    # key on the hosting function, not the line: line numbers shift on every unrelated edit and a
+    # migration list that rots after each commit is worse than none.
+    unknown = [v for v in violations if "%s:%s" % (v[0], v[2]) not in allow]
+    stale = [a for a in allow if a not in {"%s:%s" % (v[0], v[2]) for v in violations}]
 
     print("layering check: %d platform conditional(s) under src/rpc" % len(violations))
     if unknown:

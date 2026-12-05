@@ -21,4 +21,12 @@ int handle_make_token(const sliver_envelope_t *req, sliver_buf_t *out);
 int handle_impersonate(const sliver_envelope_t *req, sliver_buf_t *out);
 int handle_getsystem(const sliver_envelope_t *req, sliver_buf_t *out);
 
+/* --- registry (src/rpc/registry_rpc.c) --- */
+int handle_reg_read(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_reg_write(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_reg_create(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_reg_delete(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_reg_subkeys(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_reg_values(const sliver_envelope_t *req, sliver_buf_t *out);
+
 #endif
