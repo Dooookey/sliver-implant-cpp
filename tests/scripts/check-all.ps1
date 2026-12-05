@@ -131,6 +131,31 @@ Step "dns block retry (drop 3)" {
   & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\dns-stub-selftest.ps1 -Port ($BasePort + 22) -DropBlock 3
 }
 
+Step "wasm extension runner (gated build)" {
+  # v0.23 A3: the extension runner only exists when SLIVER_ENABLE_WASM_EXT is on, so the
+  # default build never compiles it - and would never notice it breaking. Build the gated
+  # variant here and run its test, which executes the 177-byte fixture module for real.
+  $wasmDir = Join-Path $repo "build/msvc-wasm-gate"
+  & cmake -S $repo -B $wasmDir -G "Visual Studio 17 2022" -A x64 `
+      "-DSLIVER_ENABLE_WASM_EXT=ON" "-DSLIVER_CONFIG_JSON=$repo/config/dev.json" `
+      -DIMPLANT_FORMAT=exe -DBUILD_TESTING=ON 2>&1 |
+    Select-String -Pattern "capability gates" | ForEach-Object { Write-Host "    $($_.Line.Trim())" }
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "    cmake configure failed" -ForegroundColor Red
+    $global:LASTEXITCODE = 1
+    return
+  }
+  & cmake --build $wasmDir --config Release --target test_ext 2>&1 | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "    gated build failed" -ForegroundColor Red
+    $global:LASTEXITCODE = 1
+    return
+  }
+  $ctestOut = & ctest --test-dir $wasmDir -C Release -R ext_runner --output-on-failure 2>&1
+  $ctestOut | Select-String -Pattern "passed|failed|ok |FAIL" | ForEach-Object { Write-Host "    $($_.Line.Trim())" }
+  $global:LASTEXITCODE = $LASTEXITCODE
+}
+
 Step "size gate" {
   if ($MaxBytes -le 0) {
     $MaxBytes = [int](Get-Content (Join-Path $PSScriptRoot "size-budget.json") -Raw | ConvertFrom-Json).default
