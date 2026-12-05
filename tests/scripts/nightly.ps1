@@ -17,6 +17,10 @@ param(
   # nested powershell invocation loses stdout). Until then use -WithSoak, or run
   # soak.ps1 -All yourself right after $hightly.
   [switch]$WithSoak,
+  # DNS soak: how many times to run dns-stub-selftest back to back. The flake that showed up once
+  # in v0.23 has never reproduced (30 consecutive clean runs), so this belongs in the nightly
+  # rather than in the gate: repetition is cheap here and it keeps the gate short.
+  [int]$SoakRepeat = 0,
   [int]$BasePort = 0
 )
 $ErrorActionPreference = "Continue"
@@ -63,6 +67,29 @@ try {
   $failed = ($gate | Select-String -Pattern "CHECK-ALL FAILED|FAILED: (.+)" | ForEach-Object { $_.Line.Trim() }) -join "; "
   if (-not $gateOk -and -not $failed) { $failed = "see check-all output" }
 
+  if ($SoakRepeat -gt 0) {
+    $dnsLog = Join-Path (Split-Path -Parent $log) "nightly-dns-soak.log"
+    Remove-Item -Force $dnsLog -ErrorAction SilentlyContinue
+    $dnsFails = 0
+    for ($i = 1; $i -le $SoakRepeat; $i++) {
+      Get-Process sliver-server, gzipfix, mockdns -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Seconds 1
+      $dnsArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                   ".\tests\scripts\dns-stub-selftest.ps1", "-Port", ($BasePort + 200 + $i))
+      $dnsProc = Start-Process -FilePath "powershell" -ArgumentList $dnsArgs -NoNewWindow -Wait -PassThru `
+        -RedirectStandardOutput (Join-Path $env:TEMP "dns-soak-$i.log") `
+        -RedirectStandardError (Join-Path $env:TEMP "dns-soak-$i.err")
+      $state = if ($dnsProc.ExitCode -eq 0) { "ok" } else { "FAIL" }
+      Add-Content -Path $dnsLog -Value ("dns soak {0}/{1}: {2} (exit {3})" -f $i, $SoakRepeat, $state, $dnsProc.ExitCode)
+      if ($dnsProc.ExitCode -ne 0) { $dnsFails++ }
+    }
+    $dnsText = if ($dnsFails -eq 0) { "dns soak $SoakRepeat/$SoakRepeat ok" } else { "dns soak $dnsFails/$SoakRepeat FAILED" }
+    if ($dnsFails -gt 0) { $failed = "$failed; $dnsText" }
+  } else {
+    $dnsText = "dns soak skipped (use -SoakRepeat N)"
+  }
+
   $soakText = "skipped (use -WithSoak)"
   $soakOk = $true
   if ($WithSoak) {
@@ -89,9 +116,9 @@ try {
     if ($results) { $soakText = $results } else { $soakText = "no-result (see $soakLog)" }
   }
 
-  $verdict = if ($gateOk -and $soakOk) { "PASS" } else { "FAIL" }
-  $line = "{0}  {1}  gates={2}  soak={3}  port={4}" -f $stamp, $verdict,
-    $(if ($gateOk) { "ok" } else { $failed }), $soakText, $BasePort
+  $verdict = if ($gateOk -and $soakOk -and ($dnsFails -eq 0)) { "PASS" } else { "FAIL" }
+  $line = "{0}  {1}  gates={2}  soak={3}  dns={4}  port={5}" -f $stamp, $verdict,
+    $(if ($gateOk) { "ok" } else { $failed }), $soakText, $dnsText, $BasePort
   Add-Content -Path $log -Value $line
   Write-Host $line
   if ($verdict -eq "FAIL") { exit 1 }
