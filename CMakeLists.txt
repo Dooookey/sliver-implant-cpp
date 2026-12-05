@@ -92,7 +92,25 @@ if(IMPLANT_CRYPTO)
   # build machine should not need. The release tree already contains the
   # generated sources.
   file(GLOB MBEDTLS_SOURCES CONFIGURE_DEPENDS "${MBEDTLS_DIR}/library/*.c")
-  add_library(mbedtls_vendor STATIC ${MBEDTLS_SOURCES})
+  # wasm3 (v0.23 A2): the extension runtime, compiled only when the capability gate is on.
+# Only the core interpreter is vendored - the WASI bindings that ship with wasm3 write to real
+# file descriptors and need POSIX headers, while the implant has to capture stdout into the
+# RPC reply. The shim lives in src/ext/wasi_shim.c instead (see third_party/wasm3/VENDOR.md).
+if(SLIVER_ENABLE_WASM_EXT)
+  set(WASM3_DIR "${CMAKE_CURRENT_LIST_DIR}/third_party/wasm3")
+  file(GLOB WASM3_SOURCES CONFIGURE_DEPENDS "${WASM3_DIR}/source/*.c")
+  add_library(wasm3_vendor STATIC ${WASM3_SOURCES})
+  target_include_directories(wasm3_vendor PUBLIC "${WASM3_DIR}/source")
+  # third-party code: no project warning policy, same treatment as mbedtls_vendor.
+  if(MSVC)
+    target_compile_options(wasm3_vendor PRIVATE /W0)
+  else()
+    target_compile_options(wasm3_vendor PRIVATE -w)
+  endif()
+  message(STATUS "wasm3 vendored from ${WASM3_DIR}/source (${WASM3_SOURCES})")
+endif()
+
+add_library(mbedtls_vendor STATIC ${MBEDTLS_SOURCES})
   target_include_directories(mbedtls_vendor
     PUBLIC  "${MBEDTLS_DIR}/include"
     PRIVATE "${MBEDTLS_DIR}/library")
@@ -248,7 +266,8 @@ add_library(sliver_core STATIC ${SLIVER_CORE_SOURCES} "${SLIVER_GEN_DIR}/implant
 target_include_directories(sliver_core
   PUBLIC  "${CMAKE_CURRENT_LIST_DIR}/include"
   PRIVATE "${SLIVER_GEN_DIR}")
-target_link_libraries(sliver_core PUBLIC Threads::Threads)
+target_link_libraries(sliver_core PUBLIC
+  $<$<BOOL:${SLIVER_ENABLE_WASM_EXT}>:wasm3_vendor> Threads::Threads)
 if(IMPLANT_CRYPTO)
   target_link_libraries(sliver_core PUBLIC sliver_crypto)
 endif()
