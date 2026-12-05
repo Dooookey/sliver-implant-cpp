@@ -251,7 +251,7 @@ if(IMPLANT_CRYPTO)
     src/modes/portfwd.c)
   # A beacon artifact never runs the session scheduler, so drop it (and vice
   # versa is blocked today: the ctest beacon_queue selftest needs beacon.c in
-  # every build). See docs/refactor/25-handoff.md 搂6 F2.
+  # every build). See docs/refactor/25-handoff.md 鎼? F2.
   if(SLIVER_BUILD_MODE_BEACON)
     list(REMOVE_ITEM SLIVER_CORE_SOURCES src/modes/session.c)
   endif()
@@ -273,6 +273,10 @@ endif()
 if(SLIVER_ENABLE_WASM_EXT)
   list(APPEND SLIVER_CORE_SOURCES src/ext/ext_run.c)
 endif()
+# v0.28 W1: handlers live next to each other by domain instead of inside dispatch.c.
+list(APPEND SLIVER_CORE_SOURCES src/rpc/handlers/ext.c)
+list(APPEND SLIVER_CORE_SOURCES src/rpc/handlers/token.c)
+
 add_library(sliver_core STATIC ${SLIVER_CORE_SOURCES} "${SLIVER_GEN_DIR}/implant_secrets.c"
     "${SLIVER_GEN_DIR}/implant_http_c2.c")
 target_include_directories(sliver_core
