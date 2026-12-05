@@ -19,7 +19,11 @@ param(
   [switch]$Https,
   # Session heartbeat override in seconds (0 = the implant's built-in 120 s). The
   # harness asserts that at least two pings go out when this is set.
-  [int]$HeartbeatSeconds = 0
+  [int]$HeartbeatSeconds = 0,
+
+  # v0.24 W2: build the implant with SLIVER_ENABLE_WASM_EXT=ON and exercise the real
+  # extension path (register -> list -> call) instead of the "no runtime" answers.
+  [switch]$WasmExt
 )
 
 $ErrorActionPreference = "Stop"
@@ -54,6 +58,13 @@ $peerArgs = @("-addr", "${Address}:${Port}", "-age-priv", $AgePriv, "-out", $fix
 if ($Beacon) { $peerArgs += "-beacon" }
 if ($Http) { $peerArgs += "-http" }
 if ($Https) { $peerArgs += "-http", "-https" }
+# v0.24 W2: with -WasmExt the stub also drives register -> list -> call.
+if ($WasmExt) {
+  $env:STUB_EXT_WASM = Join-Path $root "tests\fixtures\wasi-hello.wasm"
+} else {
+  Remove-Item Env:STUB_EXT_WASM -ErrorAction SilentlyContinue
+}
+
 $server = Start-Process -FilePath $serverExe `
   -ArgumentList $peerArgs `
   -PassThru -NoNewWindow `
@@ -130,8 +141,10 @@ try {
   Write-Host "    $configPath"
 
   Write-Host "==> configure + build with the injected configuration"
+  $gateArgs = @()
+  if ($WasmExt) { $gateArgs += "-DSLIVER_ENABLE_WASM_EXT=ON" } else { $gateArgs += "-DSLIVER_ENABLE_WASM_EXT=OFF" }
   & cmake -S $root -B $work -G "Visual Studio 17 2022" -A x64 `
-      "-DSLIVER_CONFIG_JSON=$configPath" -DIMPLANT_FORMAT=exe -DIMPLANT_DEBUG_LOG=ON -DBUILD_TESTING=OFF
+      "-DSLIVER_CONFIG_JSON=$configPath" -DIMPLANT_FORMAT=exe -DIMPLANT_DEBUG_LOG=ON -DBUILD_TESTING=OFF @gateArgs
   if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
   & cmake --build $work --config Release
   if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
@@ -222,7 +235,10 @@ Get-Content (Join-Path $root "build\inject-server.err") -ErrorAction SilentlyCon
 # procdump, and reports one "P2 ... ok" line per command. Session mode only.
 $log = Get-Content $serverLog -Raw -ErrorAction SilentlyContinue
 if (-not $Beacon) {
-  foreach ($marker in @("P0 PING ok", "P0 RPCERR ok", "P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok", "P2 SHELL order ok", "P2 EXECW ok", "P2 CONCURRENCY ok", "P2 IMPERSONATE ok", "P2 STARTSERVICE ok", "P2 RUNAS ok", "P2 TASK ok", "P2 EXECASSEMBLY ok", "P2 SIDELOAD ok", "P2 MIGRATE ok", "P2 EXTENSIONS ok", "P2 SSH ok")) {
+$markers = @("P0 PING ok", "P0 RPCERR ok", "P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok", "P2 SHELL order ok", "P2 EXECW ok", "P2 CONCURRENCY ok", "P2 IMPERSONATE ok", "P2 STARTSERVICE ok", "P2 RUNAS ok", "P2 TASK ok", "P2 EXECASSEMBLY ok", "P2 SIDELOAD ok", "P2 MIGRATE ok", "P2 EXTENSIONS ok", "P2 SSH ok")
+# v0.24 W2: the real extension path only exists in the gate-on build.
+if ($WasmExt) { $markers += "P2 EXT-CALL ok" }
+foreach ($marker in $markers) {
     if ($log -match [regex]::Escape($marker)) {
       Write-Host "    $marker"
     } else {

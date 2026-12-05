@@ -131,6 +131,13 @@ Step "dns block retry (drop 3)" {
   & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\dns-stub-selftest.ps1 -Port ($BasePort + 22) -DropBlock 3
 }
 
+Step "wasm extension path (register/list/call)" {
+  # v0.24 W2: build the implant with SLIVER_ENABLE_WASM_EXT=ON and drive the real RPC path -
+  # register the fixture, list it, call it, and assert the module output comes back.
+  & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\inject-config-selftest.ps1 `
+      -Port ($BasePort + 30) -WasmExt
+}
+
 Step "wasm extension runner (gated build)" {
   # v0.23 A3: the extension runner only exists when SLIVER_ENABLE_WASM_EXT is on, so the
   # default build never compiles it - and would never notice it breaking. Build the gated

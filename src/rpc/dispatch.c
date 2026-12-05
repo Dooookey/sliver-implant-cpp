@@ -2148,27 +2148,51 @@ static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
  * the gate off the call is answered with a clear "not enabled" instead of hanging.
  */
 static int ext_dir(char *out, size_t cap) {
-  const char *base = NULL;
+  /* The directory has to be somewhere we can actually write. $TEMP is the first choice but a
+   * harness can point it at a directory that does not exist yet (mkdir is not recursive), and a
+   * locked-down host may deny it entirely - so fall back to the working directory and then to
+   * the platform default. The first candidate that accepts a probe file wins. */
+  const char *candidates[3];
+  size_t i;
+
 #if defined(_WIN32)
-  base = getenv("TEMP");
-  if (base == NULL || base[0] == 0) {
-    base = getenv("TMP");
+  candidates[0] = getenv("TEMP");
+  if (candidates[0] == NULL || candidates[0][0] == 0) {
+    candidates[0] = getenv("TMP");
   }
+  candidates[1] = ".";
+  candidates[2] = NULL;
 #else
-  base = getenv("TMPDIR");
+  candidates[0] = getenv("TMPDIR");
+  candidates[1] = ".";
+  candidates[2] = "/tmp";
 #endif
-  if (base == NULL || base[0] == 0) {
-    base = "/tmp";
-  }
-  if (snprintf(out, cap, "%s/sliver-ext", base) >= (int)cap) {
-    return -1;
-  }
+  for (i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+    char probe[640];
+    FILE *f;
+    if (candidates[i] == NULL || candidates[i][0] == 0) {
+      continue;
+    }
+    if (snprintf(out, cap, "%s/sliver-ext", candidates[i]) >= (int)cap) {
+      continue;
+    }
 #if defined(_WIN32)
-  (void)_mkdir(out); /* the ISO name; plain mkdir is deprecated by MSVC */
+    (void)_mkdir(out); /* already exists is fine */
 #else
-  (void)mkdir(out, 0700);
+    (void)mkdir(out, 0700);
 #endif
-  return 0;
+    if (snprintf(probe, sizeof(probe), "%s/.probe", out) >= (int)sizeof(probe)) {
+      continue;
+    }
+    f = fopen(probe, "wb");
+    if (f == NULL) {
+      continue;
+    }
+    (void)fclose(f);
+    (void)remove(probe);
+    return 0;
+  }
+  return -1;
 }
 
 /* A name becomes a file name, so anything that can escape the directory is refused. */

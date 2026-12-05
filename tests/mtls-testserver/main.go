@@ -1404,11 +1404,62 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 	} else {
 		fmt.Printf("P2 EXTENSIONS ok: list answered (%d bytes)\n", len(body))
 	}
+	// --- v0.24 W2: the real extension path, when the implant carries the runtime ---
+	// STUB_EXT_WASM (set by inject-config-selftest -WasmExt) points at wasi-hello.wasm. With it
+	// the registry, the disk persistence and CALL_EXTENSION's real branch are exercised;
+	// without it this block is skipped and the assertions above keep covering the "no runtime"
+	// build.
+	if wasmPath := os.Getenv("STUB_EXT_WASM"); wasmPath != "" {
+		wasmBytes, readErr := os.ReadFile(wasmPath)
+		if readErr != nil {
+			fail("ext-call: cannot read %s: %v", wasmPath, readErr)
+		} else {
+			regBody := protoSub(1, []byte("hello"))
+			regBody = append(regBody, protoSub(2, wasmBytes)...)
+			if body, err := rpcCallRaw(sess, priv, pub, clientPub, 952, 90, regBody, 90); err != nil {
+				fail("ext-call: register: %v", err)
+			} else if e := responseErr(body); e != "" {
+				fail("ext-call: register refused: %s", e)
+			} else {
+				fmt.Printf("P2 EXT-CALL ok: registered %d bytes\n", len(wasmBytes))
+			}
+
+			// The registry is on disk, so list must see it (and it proves the index write).
+			if body, err := rpcCallRaw(sess, priv, pub, clientPub, 953, 92, nil, 92); err != nil {
+				fail("ext-call: list: %v", err)
+			} else if e := responseErr(body); e != "" {
+				fail("ext-call: list refused: %s", e)
+			} else if !bytes.Contains(body, []byte("hello")) {
+				fail("ext-call: list does not mention the registered extension (%d bytes)", len(body))
+			} else {
+				fmt.Printf("P2 EXT-CALL ok: list contains the registered name\n")
+			}
+
+			callBody := protoSub(1, []byte("hello"))
+			if body, err := rpcCallRaw(sess, priv, pub, clientPub, 954, 91, callBody, 91); err != nil {
+				fail("ext-call: call: %v", err)
+			} else if e := responseErr(body); e != "" {
+				fail("ext-call: call refused: %s", e)
+			} else if !bytes.Contains(body, []byte("hello\n")) {
+				fail("ext-call: output does not contain the module's stdout (%d bytes)", len(body))
+			} else {
+				fmt.Printf("P2 EXT-CALL ok: call returned the module output\n")
+			}
+		}
+	}
+
 	callReq := protoSub(1, []byte("notinstalled"))
+	// Two different correct answers: without the runtime the implant says so; with the runtime
+	// it tries to read the module and reports that it cannot. Both prove the client is not left
+	// hanging, which is the property this assertion is about.
+	wantNotInstalled := "extension runtime"
+	if os.Getenv("STUB_EXT_WASM") != "" {
+		wantNotInstalled = "cannot read the module"
+	}
 	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 949, 91, callReq, 91); err != nil {
 		fail("call-extension: %v", err)
-	} else if e := responseErr(body); !strings.Contains(e, "extension runtime") {
-		fail("call-extension: expected an explicit 'no runtime' error, got %q", e)
+	} else if e := responseErr(body); !strings.Contains(e, wantNotInstalled) {
+		fail("call-extension: expected %q in the error, got %q", wantNotInstalled, e)
 	} else {
 		fmt.Printf("P2 EXTENSIONS ok: call answered with %q\n", e)
 	}
