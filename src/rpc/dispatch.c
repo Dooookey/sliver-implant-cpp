@@ -19,6 +19,7 @@
 #include "sliver/runas.h"
 #include "sliver/inject.h"
 #include "sliver/ext.h"
+#include "sliver/extfiles.h"
 #include "sliver/crypto.h"
 #if defined(_WIN32)
 #include <direct.h>
@@ -2155,6 +2156,31 @@ static int ext_dir(char *out, size_t cap) {
   const char *candidates[3];
   size_t i;
 
+  /* SLIVER_EXT_DIR wins when set: it removes the guesswork for a harness (and for an operator
+   * who wants the registry somewhere specific). The value is used as the directory itself, not
+   * as a parent. */
+  if (getenv("SLIVER_EXT_DIR") != NULL && getenv("SLIVER_EXT_DIR")[0] != 0) {
+    char probe[640];
+    FILE *f;
+    if (snprintf(out, cap, "%s", getenv("SLIVER_EXT_DIR")) >= (int)cap) {
+      return -1;
+    }
+#if defined(_WIN32)
+    (void)_mkdir(out);
+#else
+    (void)mkdir(out, 0700);
+#endif
+    if (snprintf(probe, sizeof(probe), "%s/.probe", out) >= (int)sizeof(probe)) {
+      return -1;
+    }
+    f = fopen(probe, "wb");
+    if (f == NULL) {
+      return -1;
+    }
+    (void)fclose(f);
+    (void)remove(probe);
+    return 0;
+  }
 #if defined(_WIN32)
   candidates[0] = getenv("TEMP");
   if (candidates[0] == NULL || candidates[0][0] == 0) {
@@ -2382,13 +2408,31 @@ static int handle_call_extension(const sliver_envelope_t *req, sliver_buf_t *out
       return sliver_empty_response_encode(out, "call-extension: no usable temp directory");
     }
     argv[0] = name;
-    /* Files for the module come later (W2 wires the registry into this call); for now the
-     * preopen "." exists but holds nothing, so path_open answers ENOENT. */
-    if (sliver_ext_run(path, argv, 1, NULL, 0, &output, &output_len, &exit_code, err,
-                        sizeof(err)) != 0) {
-      char msg[320];
-      (void)snprintf(msg, sizeof(msg), "call-extension: %s", err);
-      return sliver_empty_response_encode(out, msg);
+    /* Files for the module live in "<ext dir>/<name>.files/" (see sliver/extfiles.h): an
+     * operator stages inputs with the ordinary upload RPC and then calls the extension. An
+     * absent directory simply means an empty filesystem. */
+    {
+      char files_dir[640];
+      sliver_ext_file_t files[8];
+      size_t file_count = 0;
+      int run_rc;
+
+      memset(files, 0, sizeof(files));
+      if (snprintf(files_dir, sizeof(files_dir), "%s/%s.files", dir, name) <
+          (int)sizeof(files_dir)) {
+        int loaded = sliver_ext_files_load(files_dir, files, 8);
+        if (loaded > 0) {
+          file_count = (size_t)loaded;
+        }
+      }
+      run_rc = sliver_ext_run(path, argv, 1, files, file_count, &output, &output_len, &exit_code,
+                             err, sizeof(err));
+      sliver_ext_files_free(files, file_count);
+      if (run_rc != 0) {
+        char msg[320];
+        (void)snprintf(msg, sizeof(msg), "call-extension: %s", err);
+        return sliver_empty_response_encode(out, msg);
+      }
     }
     LOG_DEBUG("rpc: call-extension %s exit %d (%u bytes)", name, exit_code,
               (unsigned)output_len);

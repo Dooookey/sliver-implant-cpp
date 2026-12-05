@@ -1435,6 +1435,34 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 				fmt.Printf("P2 EXT-CALL ok: list contains the registered name\n")
 			}
 
+			// v0.24 follow-up: the memory filesystem through RPC. The harness stages
+			// <ext dir>/cat.files/data.txt, the implant loads it for the module, and the
+			// module prints it - so path_open/fd_read are exercised on the real path.
+			if catPath := os.Getenv("STUB_EXT_CAT_WASM"); catPath != "" {
+				catBytes, catErr := os.ReadFile(catPath)
+				if catErr != nil {
+					fail("ext-memfs: cannot read %s: %v", catPath, catErr)
+				} else {
+					regCat := protoSub(1, []byte("cat"))
+					regCat = append(regCat, protoSub(2, catBytes)...)
+					if body, err := rpcCallRaw(sess, priv, pub, clientPub, 955, 90, regCat, 90); err != nil {
+						fail("ext-memfs: register cat: %v", err)
+					} else if e := responseErr(body); e != "" {
+						fail("ext-memfs: register cat refused: %s", e)
+					}
+					callCat := protoSub(1, []byte("cat"))
+					if body, err := rpcCallRaw(sess, priv, pub, clientPub, 956, 91, callCat, 91); err != nil {
+						fail("ext-memfs: call cat: %v", err)
+					} else if e := responseErr(body); e != "" {
+						fail("ext-memfs: call cat refused: %s", e)
+					} else if !bytes.Contains(body, []byte("preopened!")) {
+						fail("ext-memfs: output does not contain the staged file (%d bytes)", len(body))
+					} else {
+						fmt.Printf("P2 EXT-MEMFS ok: the module read the staged file\n")
+					}
+				}
+			}
+
 			callBody := protoSub(1, []byte("hello"))
 			if body, err := rpcCallRaw(sess, priv, pub, clientPub, 954, 91, callBody, 91); err != nil {
 				fail("ext-call: call: %v", err)

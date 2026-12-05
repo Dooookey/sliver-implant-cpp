@@ -23,6 +23,7 @@
     "  v0.23 A3 heavy build: 812,544 / 815,616 with wasm3 linked in (+92 KB over default).",
     "  v0.24 W1 heavy build: 815,616 / 817,664 with the WASI file surface (+3.1/+2.0 KB, and note the",
     "     earlier number shifted because size-report rebuilds from source). Heavy budget tightened to 880,000.",
+    "  v0.24.1 heavy build: 816,640 / 819,200 with the memfs wired into CALL_EXTENSION (+1.0/+1.5 KB).",
     "  -> default raised 800,000 -> 1,000,000 on request (W5 extension registry + the wasm runtime that",
     "     will follow in W5b); trimming stays queued.",
     "  v0.23 C: measured the levers (mbedTLS already trimmed to the bone, curve pruning unsafe because",

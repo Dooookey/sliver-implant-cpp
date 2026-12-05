@@ -61,8 +61,18 @@ if ($Https) { $peerArgs += "-http", "-https" }
 # v0.24 W2: with -WasmExt the stub also drives register -> list -> call.
 if ($WasmExt) {
   $env:STUB_EXT_WASM = Join-Path $root "tests\fixtures\wasi-hello.wasm"
+  $env:STUB_EXT_CAT_WASM = Join-Path $root "tests\fixtures\wasi-cat.wasm"
+  # Stage the file the cat module reads. The implant writes its registry under $env:TEMP, so the
+  # harness can prepare the sibling .files directory before the call.
+  # Pin the registry directory so the harness and the implant cannot disagree about it.
+  $env:SLIVER_EXT_DIR = Join-Path $root "build\injected\ext"
+  $extRoot = $env:SLIVER_EXT_DIR
+  $catFiles = Join-Path $extRoot "cat.files"
+  New-Item -ItemType Directory -Force -Path $catFiles | Out-Null
+  Set-Content -Path (Join-Path $catFiles "data.txt") -Value "preopened!" -NoNewline -Encoding ASCII
 } else {
   Remove-Item Env:STUB_EXT_WASM -ErrorAction SilentlyContinue
+  Remove-Item Env:STUB_EXT_CAT_WASM -ErrorAction SilentlyContinue
 }
 
 $server = Start-Process -FilePath $serverExe `
@@ -237,7 +247,7 @@ $log = Get-Content $serverLog -Raw -ErrorAction SilentlyContinue
 if (-not $Beacon) {
 $markers = @("P0 PING ok", "P0 RPCERR ok", "P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok", "P2 SHELL order ok", "P2 EXECW ok", "P2 CONCURRENCY ok", "P2 IMPERSONATE ok", "P2 STARTSERVICE ok", "P2 RUNAS ok", "P2 TASK ok", "P2 EXECASSEMBLY ok", "P2 SIDELOAD ok", "P2 MIGRATE ok", "P2 EXTENSIONS ok", "P2 SSH ok")
 # v0.24 W2: the real extension path only exists in the gate-on build.
-if ($WasmExt) { $markers += "P2 EXT-CALL ok" }
+if ($WasmExt) { $markers += "P2 EXT-CALL ok"; $markers += "P2 EXT-MEMFS ok" }
 foreach ($marker in $markers) {
     if ($log -match [regex]::Escape($marker)) {
       Write-Host "    $marker"
