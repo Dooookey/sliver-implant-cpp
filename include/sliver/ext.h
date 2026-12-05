@@ -18,11 +18,17 @@
 extern "C" {
 #endif
 
-/* One file visible to the extension. `name` is relative to the preopened "." directory. */
+/* One file visible to the extension. `name` is relative to the preopened "." directory.
+ *
+ * `data` is mutable so a module can write through `fd_write`; `cap` is the allocated size and
+ * `dirty` records that the contents no longer match what the caller handed in (those are the
+ * files persisted back after the call). */
 typedef struct {
   const char *name;
-  const uint8_t *data;
+  uint8_t *data;
   size_t len;
+  size_t cap;
+  int dirty;
 } sliver_ext_file_t;
 
 /* Runs `wasm_path` with `argv`/`argc` as the module's arguments and `files` as its memory
@@ -34,9 +40,16 @@ typedef struct {
  *
  * Returns -1 when the module cannot be parsed or instantiated, or when it needs a WASI
  * function this build does not provide; `err` then carries a one-line reason.
+ * `files` is mutated in place: entries the module created or wrote get `dirty` set, and
+ * `file_count` may grow (up to the internal limit), which is how produced files reach the
+ * caller for persistence.
+ *
  * Only built when SLIVER_ENABLE_WASM_EXT=ON. */
+/* `file_count` is in/out: pass how many entries `files` holds, and it comes back updated - a
+ * module that creates a file through path_open(CREAT) adds an entry, so the caller must use the
+ * returned count when persisting results (that is exactly the bug this signature prevents). */
 int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
-                   const sliver_ext_file_t *files, size_t file_count, unsigned char **out,
+                   sliver_ext_file_t *files, size_t *file_count, unsigned char **out,
                    size_t *out_len, int *exit_code, char *err, size_t err_cap);
 
 #ifdef __cplusplus

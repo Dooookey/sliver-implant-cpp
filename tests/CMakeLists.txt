@@ -108,5 +108,6 @@ if(SLIVER_ENABLE_WASM_EXT)
   # Run from the repository root so the default fixture path resolves.
   add_test(NAME ext_runner COMMAND test_ext
     "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-hello.wasm"
-    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-cat.wasm")
+    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-cat.wasm"
+    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-write.wasm")
 endif()

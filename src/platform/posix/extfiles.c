@@ -93,6 +93,44 @@ int sliver_ext_files_load(const char *dir, sliver_ext_file_t *out, size_t max) {
   return (int)count;
 }
 
+
+/* Writes every file the module created or modified into `dir`, so the operator can pull the
+ * results back with the ordinary download RPC. Returns the number of files written, or -1. */
+int sliver_ext_files_persist(const char *dir, const sliver_ext_file_t *files, size_t count) {
+  size_t i;
+  int written = 0;
+
+  if (dir == NULL || files == NULL || count == 0) {
+    return 0;
+  }
+#if defined(_WIN32)
+  (void)_mkdir(dir);
+#else
+  (void)mkdir(dir, 0700);
+#endif
+  for (i = 0; i < count; ++i) {
+    char path[640];
+    FILE *f;
+    if (!files[i].dirty || files[i].name == NULL) {
+      continue;
+    }
+    if (snprintf(path, sizeof(path), "%s/%s", dir, files[i].name) >= (int)sizeof(path)) {
+      continue;
+    }
+    f = fopen(path, "wb");
+    if (f == NULL) {
+      LOG_DEBUG("extfiles: cannot persist %s", path);
+      continue;
+    }
+    if (files[i].len > 0 && files[i].data != NULL) {
+      (void)fwrite(files[i].data, 1, files[i].len, f);
+    }
+    (void)fclose(f);
+    written++;
+  }
+  return written;
+}
+
 void sliver_ext_files_free(sliver_ext_file_t *files, size_t count) {
   size_t i;
   if (files == NULL) {

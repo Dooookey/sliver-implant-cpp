@@ -7,6 +7,7 @@
  *            read-only memory filesystem that Sliver extensions get as a WASI preopen
  */
 #include "sliver/ext.h"
+#include "sliver/extfiles.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,7 +40,7 @@ static int memmem_absent(const unsigned char *hay, size_t hay_len, const char *n
   return 1;
 }
 
-static int run_case(const char *label, const char *path, const sliver_ext_file_t *files,
+static int run_case(const char *label, const char *path, sliver_ext_file_t *files,
                     size_t file_count, const char *want_out, size_t want_len, int want_exit,
                     int prefix_only) {
   unsigned char *out = NULL;
@@ -53,7 +54,7 @@ static int run_case(const char *label, const char *path, const sliver_ext_file_t
   args[0] = "hello";
   args[1] = NULL;
   (void)snprintf(name, sizeof(name), "%s: run", label);
-  if (sliver_ext_run(path, args, 1, files, file_count, &out, &out_len, &exit_code, err,
+  if (sliver_ext_run(path, args, 1, files, &file_count, &out, &out_len, &exit_code, err,
                      sizeof(err)) != 0) {
     printf("FAIL %s: %s (path %s)\n", label, err, path);
     failures++;
@@ -90,6 +91,7 @@ static int run_case(const char *label, const char *path, const sliver_ext_file_t
 int main(int argc, char **argv) {
   const char *hello_path = "tests/fixtures/wasi-hello.wasm";
   const char *cat_path = "tests/fixtures/wasi-cat.wasm";
+  const char *write_path = "tests/fixtures/wasi-write.wasm";
 
   if (argc > 1) {
     hello_path = argv[1];
@@ -97,15 +99,20 @@ int main(int argc, char **argv) {
   if (argc > 2) {
     cat_path = argv[2];
   }
+  if (argc > 3) {
+    write_path = argv[3];
+  }
 
   run_case("hello", hello_path, NULL, 0, "hello\n", 6, 0, 0);
 
   {
-    static const char payload[] = "preopened!\n";
+    static char payload[] = "preopened!\n";
     sliver_ext_file_t file;
+    memset(&file, 0, sizeof(file));
     file.name = "data.txt";
-    file.data = (const uint8_t *)payload;
+    file.data = (uint8_t *)payload;
     file.len = sizeof(payload) - 1;
+    file.cap = sizeof(payload) - 1;
     /* the module prints the preopen name first, then the file */
     run_case("cat", cat_path, &file, 1, "preopened!\n", 11, 0, 0);
 
@@ -114,6 +121,92 @@ int main(int argc, char **argv) {
     /* No files: path_open answers ENOENT, the module ignores it and exits cleanly, so the
      * only output is the preopen name. */
     run_case("cat-no-files", cat_path, NULL, 0, "", 0, 0, 1);
+  }
+
+  /* v0.25 W2: the write path. in.txt goes in, the module copies it to out.txt through
+   * path_open(CREAT) + fd_write(fd >= 4), and the results are persisted to disk. */
+  {
+    static char in_payload[] = "copy me\n";
+    sliver_ext_file_t files[8];
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    int exit_code = -1;
+    char err[256];
+    const char *args[1];
+    /* One level only: the persist helper creates the leaf, not the parents, and ctest runs us from
+     * its own working directory. */
+    const char *persist_dir = "ext-out-test";
+    int persisted;
+
+    memset(files, 0, sizeof(files));
+    memset(err, 0, sizeof(err));
+    /* Everything in this array is later handed to sliver_ext_files_free(), so the entries must
+     * be heap copies - putting a string literal or a static buffer here frees static memory and
+     * corrupts the heap (found the hard way). */
+    files[0].name = (const char *)malloc(7);
+    files[0].data = (uint8_t *)malloc(sizeof(in_payload) - 1);
+    if (files[0].name == NULL || files[0].data == NULL) {
+      printf("FAIL write: out of memory\n");
+      failures++;
+      free((void *)files[0].name);
+      free(files[0].data);
+      files[0].name = NULL;
+      files[0].data = NULL;
+      goto write_done;
+    }
+    memcpy((void *)files[0].name, "in.txt", 7);
+    memcpy(files[0].data, in_payload, sizeof(in_payload) - 1);
+    files[0].len = sizeof(in_payload) - 1;
+    files[0].cap = sizeof(in_payload) - 1;
+    args[0] = "write";
+    {
+      size_t write_count = 1;
+      int run_failed = sliver_ext_run(write_path, args, 1, files, &write_count, &out, &out_len,
+                                     &exit_code, err, sizeof(err)) != 0;
+      size_t file_total = write_count;
+      printf("write: %u entr(ies) after the call\n", (unsigned)file_total);
+      if (run_failed) {
+        printf("FAIL write: %s\n", err);
+        failures++;
+      } else {
+      size_t i;
+      int found_out = 0;
+      printf("write: %u byte(s) on stdout, exit %d\n", (unsigned)out_len, exit_code);
+      check(exit_code == 0, "write: exit code");
+      for (i = 0; i < 8; ++i) {
+        if (files[i].name != NULL && strcmp(files[i].name, "out.txt") == 0) {
+          found_out = 1;
+          check(files[i].len == sizeof(in_payload) - 1, "write: out.txt length");
+          check(files[i].data != NULL &&
+                    memcmp(files[i].data, in_payload, sizeof(in_payload) - 1) == 0,
+                "write: out.txt content");
+          check(files[i].dirty == 1, "write: out.txt is marked dirty");
+        }
+      }
+      check(found_out, "write: the module created out.txt");
+      persisted = sliver_ext_files_persist(persist_dir, files, 8);
+      check(persisted == 1, "write: exactly one file was persisted");
+      {
+        char path[256];
+        FILE *f;
+        char buf[64];
+        size_t n = 0;
+        (void)snprintf(path, sizeof(path), "%s/out.txt", persist_dir);
+        f = fopen(path, "rb");
+        check(f != NULL, "write: out.txt exists on disk");
+        if (f != NULL) {
+          n = fread(buf, 1, sizeof(buf), f);
+          (void)fclose(f);
+          check(n == sizeof(in_payload) - 1, "write: persisted length");
+          check(memcmp(buf, in_payload, n) == 0, "write: persisted content");
+        }
+      }
+      sliver_ext_files_free(files, 8);
+      free(out);
+      }
+    }
+  write_done:
+    ;
   }
 
   printf(failures == 0 ? "ext_runner: all checks passed\n" : "ext_runner: %d failure(s)\n",

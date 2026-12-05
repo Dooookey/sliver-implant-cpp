@@ -1435,6 +1435,38 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 				fmt.Printf("P2 EXT-CALL ok: list contains the registered name\n")
 			}
 
+			// v0.25 W2: the write path. Stage in.txt, call wasi-write.wasm, then confirm the
+			// implant persisted the module's out.txt under <SLIVER_EXT_DIR>/write.out/.
+			if writePath := os.Getenv("STUB_EXT_WRITE_WASM"); writePath != "" {
+				writeBytes, writeErr := os.ReadFile(writePath)
+				if writeErr != nil {
+					fail("ext-write: cannot read %s: %v", writePath, writeErr)
+				} else {
+					regW := protoSub(1, []byte("write"))
+					regW = append(regW, protoSub(2, writeBytes)...)
+					if body, err := rpcCallRaw(sess, priv, pub, clientPub, 957, 90, regW, 90); err != nil {
+						fail("ext-write: register: %v", err)
+					} else if e := responseErr(body); e != "" {
+						fail("ext-write: register refused: %s", e)
+					}
+					callW := protoSub(1, []byte("write"))
+					if body, err := rpcCallRaw(sess, priv, pub, clientPub, 958, 91, callW, 91); err != nil {
+						fail("ext-write: call: %v", err)
+					} else if e := responseErr(body); e != "" {
+						fail("ext-write: call refused: %s", e)
+					} else if extDir := os.Getenv("SLIVER_EXT_DIR"); extDir != "" {
+						produced := filepath.Join(extDir, "write.out", "out.txt")
+						if got, readErr := os.ReadFile(produced); readErr != nil {
+							fail("ext-write: the module output was not persisted (%v)", readErr)
+						} else if string(got) != "copy me" {
+							fail("ext-write: persisted content = %q", string(got))
+						} else {
+							fmt.Printf("P2 EXT-WRITE ok: out.txt persisted with %d byte(s)\n", len(got))
+						}
+					}
+				}
+			}
+
 			// v0.24 follow-up: the memory filesystem through RPC. The harness stages
 			// <ext dir>/cat.files/data.txt, the implant loads it for the module, and the
 			// module prints it - so path_open/fd_read are exercised on the real path.

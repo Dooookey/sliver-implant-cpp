@@ -25,6 +25,12 @@ extern "C" {
  * sliver_ext_files_free(). File names are stored without the directory prefix. */
 int sliver_ext_files_load(const char *dir, sliver_ext_file_t *out, size_t max);
 
+/* Writes every dirty file (created or modified by the module) into `dir`.
+ *
+ * Returns the number of files written, or -1 on a real failure. The caller decides where `dir`
+ * points; CALL_EXTENSION uses "<ext dir>/<name>.out/". */
+int sliver_ext_files_persist(const char *dir, const sliver_ext_file_t *files, size_t count);
+
 /* Releases the names and contents produced by sliver_ext_files_load(). */
 void sliver_ext_files_free(sliver_ext_file_t *files, size_t count);
 

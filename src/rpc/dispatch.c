@@ -2425,8 +2425,19 @@ static int handle_call_extension(const sliver_envelope_t *req, sliver_buf_t *out
           file_count = (size_t)loaded;
         }
       }
-      run_rc = sliver_ext_run(path, argv, 1, files, file_count, &output, &output_len, &exit_code,
-                             err, sizeof(err));
+      run_rc = sliver_ext_run(path, argv, 1, files, &file_count, &output, &output_len,
+                             &exit_code, err, sizeof(err));
+      if (run_rc == 0) {
+        /* Anything the module created or wrote lands in "<name>.out/" so the operator can pull
+         * it back with the download RPC. */
+        char out_dir[640];
+        if (snprintf(out_dir, sizeof(out_dir), "%s/%s.out", dir, name) < (int)sizeof(out_dir)) {
+          int persisted = sliver_ext_files_persist(out_dir, files, file_count);
+          if (persisted > 0) {
+            LOG_DEBUG("rpc: call-extension %s produced %d file(s) in %s", name, persisted, out_dir);
+          }
+        }
+      }
       sliver_ext_files_free(files, file_count);
       if (run_rc != 0) {
         char msg[320];

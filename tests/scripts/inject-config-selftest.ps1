@@ -70,9 +70,15 @@ if ($WasmExt) {
   $catFiles = Join-Path $extRoot "cat.files"
   New-Item -ItemType Directory -Force -Path $catFiles | Out-Null
   Set-Content -Path (Join-Path $catFiles "data.txt") -Value "preopened!" -NoNewline -Encoding ASCII
+  # v0.25 W2: the write fixture copies in.txt to out.txt; the implant persists it to write.out/.
+  $env:STUB_EXT_WRITE_WASM = Join-Path $root "tests\fixtures\wasi-write.wasm"
+  $writeFiles = Join-Path $extRoot "write.files"
+  New-Item -ItemType Directory -Force -Path $writeFiles | Out-Null
+  Set-Content -Path (Join-Path $writeFiles "in.txt") -Value "copy me" -NoNewline -Encoding ASCII
 } else {
   Remove-Item Env:STUB_EXT_WASM -ErrorAction SilentlyContinue
   Remove-Item Env:STUB_EXT_CAT_WASM -ErrorAction SilentlyContinue
+  Remove-Item Env:STUB_EXT_WRITE_WASM -ErrorAction SilentlyContinue
 }
 
 $server = Start-Process -FilePath $serverExe `
@@ -247,7 +253,7 @@ $log = Get-Content $serverLog -Raw -ErrorAction SilentlyContinue
 if (-not $Beacon) {
 $markers = @("P0 PING ok", "P0 RPCERR ok", "P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok", "P2 SHELL order ok", "P2 EXECW ok", "P2 CONCURRENCY ok", "P2 IMPERSONATE ok", "P2 STARTSERVICE ok", "P2 RUNAS ok", "P2 TASK ok", "P2 EXECASSEMBLY ok", "P2 SIDELOAD ok", "P2 MIGRATE ok", "P2 EXTENSIONS ok", "P2 SSH ok")
 # v0.24 W2: the real extension path only exists in the gate-on build.
-if ($WasmExt) { $markers += "P2 EXT-CALL ok"; $markers += "P2 EXT-MEMFS ok" }
+if ($WasmExt) { $markers += "P2 EXT-CALL ok"; $markers += "P2 EXT-MEMFS ok"; $markers += "P2 EXT-WRITE ok" }
 foreach ($marker in $markers) {
     if ($log -match [regex]::Escape($marker)) {
       Write-Host "    $marker"

@@ -41,6 +41,7 @@
 #define WASI_ESUCCESS 0
 #define WASI_EBADF 8
 #define WASI_ENOENT 44
+#define WASI_ENOSPC 51
 #define WASI_ENOSYS 52
 #define WASI_ESPIPE 70
 
@@ -59,7 +60,7 @@ typedef struct {
 typedef struct {
   const char *const *argv;
   uint32_t argc;
-  const sliver_ext_file_t *files;
+  sliver_ext_file_t *files;
   uint32_t file_count;
   unsigned char *out;
   size_t out_len;
@@ -168,9 +169,50 @@ m3ApiRawFunction(ext_fd_write) {
   uint32_t total = 0;
   uint32_t i;
 
-  (void)fd; /* stdout and stderr are merged: the RPC reply has a single Output field */
   if (ctx == NULL) {
     m3ApiReturn(WASI_EBADF);
+  }
+  if (fd >= 4) {
+    /* fd >= 4 is a file opened through path_open: append at its offset instead of capturing. */
+    ext_fd_t *entry = ext_fd(ctx, fd);
+    if (entry == NULL || entry->kind != EXT_FD_FILE) {
+      m3ApiReturn(WASI_EBADF);
+    }
+    {
+      sliver_ext_file_t *file = &ctx->files[entry->file_index];
+      for (i = 0; i < iovs_len; ++i) {
+        uint32_t base = iovs[i * 2];
+        uint32_t len = iovs[i * 2 + 1];
+        uint8_t *mem = (uint8_t *)_mem;
+        size_t need = (size_t)entry->offset + len;
+        if (mem == NULL) {
+          break;
+        }
+        if (need > file->cap) {
+          size_t want = (file->cap == 0) ? 256 : file->cap;
+          uint8_t *grown;
+          while (want < need) {
+            want *= 2;
+          }
+          grown = (uint8_t *)realloc(file->data, want);
+          if (grown == NULL) {
+            m3ApiReturn(WASI_ENOSPC);
+          }
+          file->data = grown;
+          file->cap = want;
+        }
+        m3ApiCheckMem(mem + base, len)
+        memcpy(file->data + entry->offset, mem + base, len);
+        entry->offset += len;
+        if ((size_t)entry->offset > file->len) {
+          file->len = (size_t)entry->offset;
+        }
+        file->dirty = 1;
+        total += len;
+      }
+    }
+    m3ApiWriteMem32(nwritten, total)
+    m3ApiReturn(WASI_ESUCCESS)
   }
   m3ApiCheckMem(nwritten, sizeof(uint32_t))
   for (i = 0; i < iovs_len; ++i) {
@@ -269,7 +311,6 @@ m3ApiRawFunction(ext_path_open) {
   uint32_t slot;
 
   (void)dirflags;
-  (void)oflags;
   (void)rights_base;
   (void)rights_inheriting;
   (void)fdflags;
@@ -279,7 +320,24 @@ m3ApiRawFunction(ext_path_open) {
   m3ApiCheckMem(path, path_len)
   file_index = ext_find_file(ctx, path, path_len);
   if (file_index < 0) {
-    m3ApiReturn(WASI_ENOENT);
+    /* oflags bit 0 is CREAT: make an empty entry so fd_write has somewhere to go. */
+    if ((oflags & 1u) != 0 && ctx->file_count < EXT_FILE_MAX) {
+      char *copy = (char *)malloc((size_t)path_len + 1);
+      if (copy == NULL) {
+        m3ApiReturn(WASI_ENOSPC);
+      }
+      memcpy(copy, path, path_len);
+      copy[path_len] = 0;
+      ctx->files[ctx->file_count].name = copy;
+      ctx->files[ctx->file_count].data = NULL;
+      ctx->files[ctx->file_count].len = 0;
+      ctx->files[ctx->file_count].cap = 0;
+      ctx->files[ctx->file_count].dirty = 1;
+      file_index = (int)ctx->file_count;
+      ctx->file_count++;
+    } else {
+      m3ApiReturn(WASI_ENOENT);
+    }
   }
   for (slot = 4; slot < EXT_FD_MAX; ++slot) {
     if (ctx->fds[slot].kind == 0) {
@@ -302,7 +360,7 @@ m3ApiRawFunction(ext_fd_read) {
   m3ApiGetArgMem(uint32_t *, nread)
   ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
   ext_fd_t *entry = ext_fd(ctx, fd);
-  const sliver_ext_file_t *file;
+  sliver_ext_file_t *file;
   uint32_t total = 0;
   uint32_t i;
 
@@ -361,6 +419,30 @@ m3ApiRawFunction(ext_fd_seek) {
   entry->offset = (uint32_t)target;
   m3ApiCheckMem(newoffset, sizeof(uint64_t))
   *newoffset = (uint64_t)entry->offset;
+  m3ApiReturn(WASI_ESUCCESS)
+}
+
+m3ApiRawFunction(ext_path_unlink_file) {
+  m3ApiReturnType(uint32_t)
+  m3ApiGetArg(uint32_t, dirfd)
+  m3ApiGetArgMem(const char *, path)
+  m3ApiGetArg(uint32_t, path_len)
+  ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
+  ext_fd_t *dir = ext_fd(ctx, dirfd);
+  int file_index;
+
+  if (ctx == NULL || dir == NULL || dir->kind != EXT_FD_PREOPEN) {
+    m3ApiReturn(WASI_EBADF);
+  }
+  m3ApiCheckMem(path, path_len)
+  file_index = ext_find_file(ctx, path, path_len);
+  if (file_index < 0) {
+    m3ApiReturn(WASI_ENOENT);
+  }
+  /* Truncate rather than remove: the slot belongs to the caller's array. A truncated file that
+   * was created by the module simply persists as an empty file. */
+  ctx->files[file_index].len = 0;
+  ctx->files[file_index].dirty = 1;
   m3ApiReturn(WASI_ESUCCESS)
 }
 
@@ -427,8 +509,9 @@ static int read_file(const char *path, unsigned char **out, size_t *out_len) {
 }
 
 int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
-                   const sliver_ext_file_t *files, size_t file_count, unsigned char **out,
+                   sliver_ext_file_t *files, size_t *file_count, unsigned char **out,
                    size_t *out_len, int *exit_code, char *err, size_t err_cap) {
+  size_t wanted = (file_count != NULL) ? *file_count : 0;
   unsigned char *blob = NULL;
   size_t blob_len = 0;
   IM3Environment env = NULL;
@@ -451,9 +534,11 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   if (argc > EXT_ARG_MAX) {
     argc = EXT_ARG_MAX;
   }
-  if (file_count > EXT_FILE_MAX) {
-    file_count = EXT_FILE_MAX;
+  if (wanted > EXT_FILE_MAX) {
+    wanted = EXT_FILE_MAX;
   }
+  /* The caller's array is mutated in place (fd_write grows entries, CREAT adds them), which is
+   * how the produced files get back to the RPC layer for persistence. */
   if (read_file(wasm_path, &blob, &blob_len) != 0) {
     if (err != NULL) {
       (void)snprintf(err, err_cap, "cannot read the module");
@@ -464,7 +549,7 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   ctx.argv = argv;
   ctx.argc = (uint32_t)argc;
   ctx.files = files;
-  ctx.file_count = (uint32_t)file_count;
+  ctx.file_count = (uint32_t)wanted;
   ctx.out_cap = EXT_OUT_MAX;
   ctx.out = (unsigned char *)malloc(ctx.out_cap);
   if (ctx.out == NULL) {
@@ -503,6 +588,7 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_prestat_dir_name", "i(*ii)", ext_fd_prestat_dir_name, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_fdstat_get", "i(i*)", ext_fd_fdstat_get, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "path_open", "i(ii*iiIIii)", ext_path_open, &ctx);
+  (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "path_unlink_file", "i(i*i)", ext_path_unlink_file, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_read", "i(i**i)", ext_fd_read, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_seek", "i(iIii)", ext_fd_seek, &ctx);
   (void)m3_LinkRawFunctionEx(module, "wasi_snapshot_preview1", "fd_close", "i(i)", ext_fd_close, &ctx);
@@ -515,6 +601,9 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   result = m3_CallV(start);
   if (result != m3Err_none && result != m3Err_trapExit) {
     goto cleanup;
+  }
+  if (file_count != NULL) {
+    *file_count = (size_t)ctx.file_count;
   }
   *out = ctx.out;
   *out_len = ctx.out_len;
