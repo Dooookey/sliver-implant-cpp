@@ -21,6 +21,7 @@
 #endif
 
 #include "sliver/ext.h"
+#include "sliver/extwatch.h"
 
 #include "sliver/log.h"
 
@@ -36,6 +37,11 @@
 #define EXT_ARG_MAX 16
 #define EXT_FD_MAX 16
 #define EXT_FILE_MAX 16
+/* Default wall-clock budget for one extension call. The instruction budget bounds *work*, this
+ * one bounds *time*: a module that makes few but slow host calls would otherwise run long. 0 in
+ * SLIVER_EXT_TIME_BUDGET_MS disables it. */
+#define EXT_TIME_BUDGET_MS 5000u
+
 /* Default instruction budget for one extension call. Generous enough for real tooling (the
  * fixtures use a few dozen ops) and small enough that a runaway module returns quickly. */
 #define EXT_OP_BUDGET 40000000ull
@@ -78,6 +84,9 @@ typedef struct {
   int exit_code;
   unsigned long long budget;       /* ops left; see sliver_ext_budget_tick */
   unsigned long long budget_start; /* for the error message */
+  volatile int time_exceeded;      /* set by the watchdog thread */
+  int time_hit;                    /* latched when the tick observes time_exceeded */
+  unsigned time_budget_ms;         /* for the error message */
   int exhausted;
   ext_fd_t fds[EXT_FD_MAX];
   /* Directories the module created. The memory filesystem is a flat name -> bytes map, so a
@@ -623,6 +632,21 @@ static int read_file(const char *path, unsigned char **out, size_t *out_len) {
 /* The budget is a compile-time default that an operator (or a harness) can raise or lower per
  * deployment: a heavy tooling extension may need more than 40M ops, and a hardened host may want
  * far fewer. 0 or an unparsable value keeps the default. */
+static unsigned ext_time_budget_from_env(void) {
+  const char *raw = getenv("SLIVER_EXT_TIME_BUDGET_MS");
+  char *end = NULL;
+  unsigned long value;
+
+  if (raw == NULL || raw[0] == 0) {
+    return EXT_TIME_BUDGET_MS;
+  }
+  value = strtoul(raw, &end, 10);
+  if (end == raw) {
+    return EXT_TIME_BUDGET_MS;
+  }
+  return (unsigned)value; /* 0 disables the time bound */
+}
+
 static unsigned long long ext_budget_from_env(void) {
   const char *raw = getenv("SLIVER_EXT_OP_BUDGET");
   char *end = NULL;
@@ -647,6 +671,10 @@ int sliver_ext_budget_tick(void *i_runtime) {
   ext_ctx_t *ctx = (runtime != NULL) ? (ext_ctx_t *)runtime->userdata : NULL;
   if (ctx == NULL) {
     return 1; /* no budget attached: never abort */
+  }
+  if (ctx->time_exceeded) {
+    ctx->time_hit = 1;
+    return 0;
   }
   if (ctx->budget == 0) {
     ctx->exhausted = 1;
@@ -701,6 +729,7 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   ctx.out_cap = EXT_OUT_MAX;
   ctx.budget = ext_budget_from_env();
   ctx.budget_start = ctx.budget;
+  ctx.time_budget_ms = ext_time_budget_from_env();
   ctx.out = (unsigned char *)malloc(ctx.out_cap);
   if (ctx.out == NULL) {
     free(blob);
@@ -750,7 +779,12 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   if (result != m3Err_none) {
     goto cleanup;
   }
-  result = m3_CallV(start);
+  {
+    sliver_ext_watchdog_t *watchdog =
+        sliver_ext_watchdog_start(&ctx.time_exceeded, ctx.time_budget_ms);
+    result = m3_CallV(start);
+    sliver_ext_watchdog_stop(watchdog);
+  }
   if (result != m3Err_none && result != m3Err_trapExit) {
     goto cleanup;
   }
@@ -766,7 +800,11 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
 cleanup:
   if (rc != 0) {
     if (err != NULL) {
-      if (ctx.exhausted) {
+      if (ctx.time_hit) {
+        (void)snprintf(err, err_cap,
+                       "extension exceeded its time budget (%u ms) and was stopped",
+                       ctx.time_budget_ms);
+      } else if (ctx.exhausted) {
         (void)snprintf(err, err_cap,
                        "extension exceeded its instruction budget (%llu ops) and was stopped",
                        (unsigned long long)ctx.budget_start);

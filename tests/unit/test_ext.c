@@ -356,6 +356,49 @@ int main(int argc, char **argv) {
     }
   }
 
+  /* v0.27: the wall-clock bound. With a 50 ms budget the spin module must be stopped for *time*,
+   * not for instruction count - so the message has to name the time budget. */
+  {
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    int exit_code = -1;
+    char err[256];
+    const char *args[1];
+    int rc;
+
+    args[0] = "spin";
+    _putenv_s("SLIVER_EXT_OP_BUDGET", "4000000000"); /* keep the op budget out of the way */
+    _putenv_s("SLIVER_EXT_TIME_BUDGET_MS", "50");
+    memset(err, 0, sizeof(err));
+    rc = sliver_ext_run(spin_path, args, 1, NULL, NULL, &out, &out_len, &exit_code, err,
+                        sizeof(err));
+    printf("time budget: rc=%d err=%.90s\n", rc, err);
+    check(rc != 0, "time budget: the run was stopped");
+    check(strstr(err, "time budget") != NULL, "time budget: the error names the time bound");
+    check(strstr(err, "(50 ms)") != NULL, "time budget: the message reports 50 ms");
+    free(out);
+
+    /* A normal module must still run with the time bound in place. */
+    {
+      unsigned char *out2 = NULL;
+      size_t out2_len = 0;
+      char err2[256];
+      memset(err2, 0, sizeof(err2));
+      if (sliver_ext_run(hello_path, args, 1, NULL, NULL, &out2, &out2_len, &exit_code, err2,
+                         sizeof(err2)) != 0) {
+        printf("FAIL time budget: the next module failed: %s\n", err2);
+        failures++;
+      } else {
+        check(out2_len == 6 && memcmp(out2, "hello\n", 6) == 0,
+              "time budget: a normal module still runs inside the bound");
+        free(out2);
+      }
+    }
+
+    _putenv_s("SLIVER_EXT_OP_BUDGET", "");
+    _putenv_s("SLIVER_EXT_TIME_BUDGET_MS", "");
+  }
+
   printf(failures == 0 ? "ext_runner: all checks passed\n" : "ext_runner: %d failure(s)\n",
          failures);
   return failures == 0 ? 0 : 1;
