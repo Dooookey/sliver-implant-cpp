@@ -291,11 +291,11 @@ sliver_apply_warnings(sliver_core)
 sliver_apply_werror(sliver_core)
 # v0.22 capability gates: always defined (0/1) so code can use #if uniformly and so the
 # built artifact states which features it carries.
-if(SLIVER_ENABLE_INPROC_CLR)
-  set(_sliver_clr_def 1)
-else()
-  set(_sliver_clr_def 0)
-endif()
+# v0.26 W4: the in-process CLR gate is retired. It was carried from v0.22 as a switch that was
+# never implemented (no mscoree.h in the SDK; hand-written COM vtables are crash-prone and output
+# capture needs process-wide std redirection). Rather than leave an option that changes nothing,
+# the define stays a constant 0 so #if users remain valid and the artifact still states the truth.
+set(_sliver_clr_def 0)
 if(SLIVER_ENABLE_WASM_EXT)
   set(_sliver_wasm_def 1)
 else()
@@ -304,7 +304,7 @@ endif()
 target_compile_definitions(sliver_core PUBLIC
   SLIVER_ENABLE_INPROC_CLR=${_sliver_clr_def}
   SLIVER_ENABLE_WASM_EXT=${_sliver_wasm_def})
-message(STATUS "capability gates: INPROC_CLR=${_sliver_clr_def} WASM_EXT=${_sliver_wasm_def}")
+message(STATUS "capability gates: INPROC_CLR=0 (not implemented, retired in v0.26) WASM_EXT=${_sliver_wasm_def}")
 target_compile_definitions(sliver_core PRIVATE _CRT_SECURE_NO_WARNINGS
   SLIVER_BUILD_SEED="${SLIVER_BUILD_SEED}"
   SLIVER_HTTP_SESSION_ENCODER=${SLIVER_HTTP_SESSION_ENCODER_DEF}
