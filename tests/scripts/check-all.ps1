@@ -171,6 +171,23 @@ Step "wasm ABI cross-runtime (wazero reference)" {
   $global:LASTEXITCODE = $code
 }
 
+Step "Go implant templates (generate)" {
+  # The C++ work never touches implant/sliver/*.go, which are templates. If they stop rendering
+  # or compiling, only a `generate` run notices - and it would notice in the field. One
+  # mTLS/windows/amd64 session implant is enough (~37 s); TestSliverExecutableWindows covers the
+  # full matrix and takes hours.
+  $sliverRoot = Split-Path -Parent $repo
+  Push-Location $sliverRoot
+  $env:GOFLAGS = "-mod=mod"
+  $env:GOPROXY = "off"
+  & go test -tags "server go_sqlite sliver_generate" ./server/generate `
+      -run TestGoImplantTemplatesRender -timeout 20m 2>&1 |
+    Select-String -Pattern "ok |FAIL|PASS" | ForEach-Object { Write-Host "    $($_.Line.Trim())" }
+  $code = $LASTEXITCODE
+  Pop-Location
+  $global:LASTEXITCODE = $code
+}
+
 Step "size gate" {
   if ($MaxBytes -le 0) {
     $MaxBytes = [int](Get-Content (Join-Path $PSScriptRoot "size-budget.json") -Raw | ConvertFrom-Json).default
