@@ -18,6 +18,7 @@
 #include "sliver/token.h"
 #include "sliver/runas.h"
 #include "sliver/inject.h"
+#include "sliver/ext.h"
 #include "sliver/crypto.h"
 #if defined(_WIN32)
 #include <direct.h>
@@ -2341,10 +2342,35 @@ static int handle_call_extension(const sliver_envelope_t *req, sliver_buf_t *out
   if (name[0] == 0) {
     return sliver_empty_response_encode(out, "call-extension: Name is required");
   }
-  /* G4.3 lands the runtime behind the gate; until then say exactly why nothing ran. */
+  /* G4.3: with the gate on, run the module for real; otherwise say exactly why nothing ran. */
 #if defined(SLIVER_ENABLE_WASM_EXT) && (SLIVER_ENABLE_WASM_EXT)
-  return sliver_empty_response_encode(
-      out, "call-extension: built with wasm support but the runtime is not wired up yet (W5b)");
+  {
+    char dir[512];
+    char path[640];
+    unsigned char *output = NULL;
+    size_t output_len = 0;
+    int exit_code = 0;
+    char err[256];
+    const char *argv[1];
+
+    if (ext_dir(dir, sizeof(dir)) != 0 ||
+        snprintf(path, sizeof(path), "%s/%s.wasm", dir, name) >= (int)sizeof(path)) {
+      return sliver_empty_response_encode(out, "call-extension: no usable temp directory");
+    }
+    argv[0] = name;
+    if (sliver_ext_run(path, argv, 1, &output, &output_len, &exit_code, err, sizeof(err)) != 0) {
+      char msg[320];
+      (void)snprintf(msg, sizeof(msg), "call-extension: %s", err);
+      return sliver_empty_response_encode(out, msg);
+    }
+    LOG_DEBUG("rpc: call-extension %s exit %d (%u bytes)", name, exit_code,
+              (unsigned)output_len);
+    if (output_len > 0) {
+      (void)sliver_buf_put_bytes(out, 1, output, output_len);
+    }
+    free(output);
+    return 0;
+  }
 #else
   (void)name;
   return sliver_empty_response_encode(

@@ -79,6 +79,7 @@ option(IMPLANT_CRYPTO "Build the crypto layer (mbedTLS + monocypher)" ON)
 # Crypto backend: mbedTLS 3.6 (TLS 1.3, SHA-256, HKDF, ChaCha20-Poly1305,
 # X25519) with a trimmed configuration, plus monocypher for Ed25519/BLAKE2b.
 # ---------------------------------------------------------------------------
+
 if(IMPLANT_CRYPTO)
   set(MBEDTLS_DIR "${CMAKE_CURRENT_LIST_DIR}/third_party/mbedtls")
   if(NOT EXISTS "${MBEDTLS_DIR}/library/ssl_debug_helpers_generated.c")
@@ -245,7 +246,7 @@ if(IMPLANT_CRYPTO)
     src/modes/portfwd.c)
   # A beacon artifact never runs the session scheduler, so drop it (and vice
   # versa is blocked today: the ctest beacon_queue selftest needs beacon.c in
-  # every build). See docs/refactor/25-handoff.md §6 F2.
+  # every build). See docs/refactor/25-handoff.md 搂6 F2.
   if(SLIVER_BUILD_MODE_BEACON)
     list(REMOVE_ITEM SLIVER_CORE_SOURCES src/modes/session.c)
   endif()
@@ -261,6 +262,12 @@ if(IMPLANT_CRYPTO)
   endif()
 endif()
 
+# v0.23 A3: the extension runner is only compiled when the capability gate is on, so the
+# default artifact never pays for the wasm runtime it cannot use. (The matching define comes
+# from the capability-gates block further down, which needs the target to exist first.)
+if(SLIVER_ENABLE_WASM_EXT)
+  list(APPEND SLIVER_CORE_SOURCES src/ext/ext_run.c)
+endif()
 add_library(sliver_core STATIC ${SLIVER_CORE_SOURCES} "${SLIVER_GEN_DIR}/implant_secrets.c"
     "${SLIVER_GEN_DIR}/implant_http_c2.c")
 target_include_directories(sliver_core

@@ -100,3 +100,11 @@ add_executable(test_yamux unit/test_yamux.c unit/fake_transport.c)
 target_link_libraries(test_yamux PRIVATE sliver_core)
 sliver_apply_warnings(test_yamux)
 add_test(NAME yamux_units COMMAND test_yamux)
+# v0.23 A3: the extension runner is only meaningful with the wasm gate on.
+if(SLIVER_ENABLE_WASM_EXT)
+  add_executable(test_ext unit/test_ext.c)
+  target_link_libraries(test_ext PRIVATE sliver_core wasm3_vendor)
+  sliver_apply_warnings(test_ext)
+  # Run from the repository root so the default fixture path resolves.
+  add_test(NAME ext_runner COMMAND test_ext "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-hello.wasm")
+endif()
