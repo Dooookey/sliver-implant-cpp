@@ -1,6 +1,7 @@
 /* src/rpc/dispatch.c - handler table and the first slice of Sliver RPCs. */
 #include "sliver/rpc.h"
 #include "sliver/tempfile.h"
+#include "sliver/ssh.h"
 #include "handlers/handlers.h"
 #include "sliver/runtime.h"
 
@@ -1691,11 +1692,9 @@ static int handle_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
 
   sliver_buf_init(&captured);
   sliver_buf_init(&stderr_buf);
-#if defined(_WIN32)
-  rc = sliver_proc_exec("ssh.exe", argv, argc, 1, &captured, &stderr_buf, &pid, &status, 0, NULL, 0);
-#else
-  rc = sliver_proc_exec("ssh", argv, argc, 1, &captured, &stderr_buf, &pid, &status, 0, NULL, 0);
-#endif
+  /* Which ssh binary to run is the only platform difference here; it lives in
+   * src/platform/<os>/ssh.c so this handler stays platform-neutral. */
+  rc = sliver_ssh_exec(argv, argc, &captured, &stderr_buf, &pid, &status);
   if (key_len > 0) {
     (void)remove(key_path);
   }

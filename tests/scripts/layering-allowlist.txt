@@ -2,7 +2,6 @@
 # Keys are `path:function`: the migration unit is a function, and line numbers shift on every
 # unrelated edit. Remove the entry with the step that moves it; when no entries remain, delete
 # this file and let check-layering.py run as a normal gate step.
-# Current baseline: see the count printed by the checker.
 src/rpc/dispatch.c:<file scope>
 src/rpc/dispatch.c:handle_execute_assembly
 src/rpc/dispatch.c:handle_execute_children

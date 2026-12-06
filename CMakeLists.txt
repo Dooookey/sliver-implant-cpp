@@ -228,6 +228,7 @@ set(SLIVER_CORE_SOURCES
   src/platform/${SLIVER_PLATFORM_DIR}/extfiles.c
   src/platform/${SLIVER_PLATFORM_DIR}/extwatch.c
   src/platform/${SLIVER_PLATFORM_DIR}/tempfile.c
+  src/platform/${SLIVER_PLATFORM_DIR}/ssh.c
   src/platform/${SLIVER_PLATFORM_DIR}/dllload.c
 )
 if(IMPLANT_CRYPTO)
