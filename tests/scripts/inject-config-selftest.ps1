@@ -212,7 +212,7 @@ try {
     # The implant backs off 60 s, then 120 s between attempts, so every drop costs up to two minutes
     # of wall clock. Budgeting 120 s per round is the difference between "it works" and "the window
     # closed before the last reconnect".
-    $runSeconds = [Math]::Max($runSeconds, (120 + ($ReconnectRounds * 300)))
+    $runSeconds = [Math]::Max($runSeconds, (180 + ($ReconnectRounds * 180)))
   }
   $proc = Start-Process -FilePath $exe -PassThru `
     -RedirectStandardOutput $outFile -RedirectStandardError $errFile

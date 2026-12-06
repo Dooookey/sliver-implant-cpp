@@ -998,9 +998,14 @@ closeEnv := makeEnvelope(54, 23, appendUvarint(appendUvarint(nil, 8<<3), tunnel)
 	// Same process, dropped transport: the implant must reconnect and keep working. The env var set
 	// in the first round proves the process did not restart underneath us.
 	if dropRounds > 0 {
+
 		if round <= int32(dropRounds) {
-			fmt.Printf("RECONNECT round %d: closing the session so the implant reconnects\n", round)
+			// Close the transport too: closing only the yamux session leaves the TCP connection
+			// half-open, the implant keeps waiting on it instead of redialling, and its reconnect
+			// attempts then fail and back off (observed: 60 -> 120 -> 240 s and never returning).
+			fmt.Printf("RECONNECT round %d: dropping the link so the implant reconnects\n", round)
 			_ = sess.Close()
+			_ = conn.Close()
 			return
 		}
 		// The reconnected session is exercised by this very round: the full check script runs again
@@ -1022,6 +1027,18 @@ closeEnv := makeEnvelope(54, 23, appendUvarint(appendUvarint(nil, 8<<3), tunnel)
 		case <-time.After(15 * time.Second):
 			fmt.Printf("KILL failed: the implant is still connected 15s after KillSessionReq\n")
 		}
+	}
+}
+
+
+// reconfigureReconnect asks the implant to use a 1 s reconnect interval (ReconfigureReq field 1 is
+// ReconnectIntervalNs, a varint holding nanoseconds).
+func reconfigureReconnect(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey) {
+	body := appendUvarint(appendUvarint(nil, 1<<3), 1000000000) // 1e9 ns
+	if _, err := rpcCallRaw(sess, priv, pub, clientPub, 88000, 83, body, 84); err != nil {
+		fmt.Printf("RECONNECT note: could not reconfigure the interval (%v); falling back to default\n", err)
+	} else {
+		fmt.Printf("RECONNECT: reconnect interval set to 1 s for this test\n")
 	}
 }
 
