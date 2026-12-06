@@ -525,6 +525,8 @@ func main() {
 }
 
 func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.PrivateKey, serverPub ed25519.PublicKey) {
+	n := atomic.AddInt32(&acceptCount, 1)
+	fmt.Printf("ACCEPT %d\n", n)
 	defer conn.Close()
 
 	if tc, ok := conn.(*tls.Conn); ok {
@@ -1041,6 +1043,10 @@ func reconfigureReconnect(sess *yamux.Session, priv ed25519.PrivateKey, pub, cli
 		fmt.Printf("RECONNECT: reconnect interval set to 1 s for this test\n")
 	}
 }
+
+// acceptCount counts accepted connections; the harness waits on it instead of guessing how
+// long a reconnect will take (v0.28 W4a C3).
+var acceptCount int32
 
 // sessionRounds counts completed session scripts (see the kill check in handle).
 var sessionRounds int32

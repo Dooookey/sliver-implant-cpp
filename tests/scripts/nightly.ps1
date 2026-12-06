@@ -82,7 +82,8 @@ try {
     $soakArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                   ".\tests\scripts\inject-config-selftest.ps1",
                   "-Port", ($BasePort + 300), "-SoakMinutes", "$ImplantSoakMinutes",
-                  "-SoakInterval", "30", "-SoakWarmupSeconds", "60")
+                  "-SoakInterval", "30", "-SoakWarmupSeconds", "60",
+                  "-ReconnectRounds", "$ImplantReconnectRounds")
     $soakProc = Start-Process -FilePath "powershell" -ArgumentList $soakArgs -NoNewWindow -Wait -PassThru `
       -RedirectStandardOutput $soakLog -RedirectStandardError "$soakLog.err"
     $verdictLine = (Get-Content $soakLog -ErrorAction SilentlyContinue |

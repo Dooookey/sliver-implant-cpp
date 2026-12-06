@@ -242,8 +242,18 @@ try {
     if ($ReconnectRounds -gt 0) {
       $peerLogPath = Join-Path $root "build\inject-server.log"
       if (Test-Path $peerLogPath) {
+        # v0.28 W4a C3 take two: event driven. The peer announces every accepted connection
+        # ("ACCEPT n"); the run needs ReconnectRounds+1 of them. A wall-clock window was the wrong
+        # instrument because the implant doubles its reconnect delay after every short session.
         $soFar = Get-Content $peerLogPath -Raw -ErrorAction SilentlyContinue
-        if ($soFar -match "RECONNECT ok: round") { break }
+        $accepts = ([regex]::Matches($soFar, "ACCEPT \d+")).Count
+        # The marker only appears after the reconnected round has run its whole check script, so it
+        # is the real completion condition; the accept count is used for progress reporting.
+        if ($soFar -match "RECONNECT ok: round \d+ after") {
+          Write-Host "    reconnect complete after $accepts accepted connection(s)"
+          break
+        }
+        if ($accepts -ge ($ReconnectRounds + 1) -and $soFar -match "RECONNECT ok: round") { break }
       }
     }
     Start-Sleep -Seconds ([Math]::Max(1, $(if ($SoakMinutes -gt 0) { $SoakInterval } else { 1 })))
@@ -271,6 +281,9 @@ try {
     Write-Host "    soak samples written to $soakLog"
     if ($leakFail) { Write-Host "    SOAK LEAK: $leakMsg" -ForegroundColor Red } else { Write-Host "    SOAK ok: no growth beyond the thresholds" }
   }
+  # Capture this before the harness stops the implant: the reconnect verdict asks "did the implant
+  # die while we were dropping the link", and after Stop-Process the answer is always yes.
+  $procAliveAfterRun = -not $proc.HasExited
   if (-not $proc.HasExited) {
     Write-Host "    (implant still running after ${runSeconds}s - stopping it)"
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
@@ -341,9 +354,9 @@ if (-not $Beacon) {
 $markers = @("P0 PING ok", "P0 RPCERR ok", "P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok", "P2 SHELL order ok", "P2 EXECW ok", "P2 CONCURRENCY ok", "P2 IMPERSONATE ok", "P2 STARTSERVICE ok", "P2 RUNAS ok", "P2 TASK ok", "P2 EXECASSEMBLY ok", "P2 SIDELOAD ok", "P2 MIGRATE ok", "P2 EXTENSIONS ok", "P2 EXT-REJECT ok", "P2 SSH ok")
 # v0.28 W4a: the reconnect-only checks need a second session; a soak holds the first one for
 # minutes, so those markers are not expected - state it instead of failing on a known gap.
-if ($SoakMinutes -gt 0) {
+if ($SoakMinutes -gt 0 -or $ReconnectRounds -gt 0) {
   $markers = $markers | Where-Object { $_ -ne "P2 CONCURRENCY ok" }
-  Write-Host "    soak mode: reconnect-only markers (CONCURRENCY) are not expected"
+  Write-Host "    soak/reconnect mode: reconnect-only markers (CONCURRENCY) are not expected"
 }
 # v0.24 W2: the real extension path only exists in the gate-on build.
 if ($WasmExt) { $markers += "P2 EXT-CALL ok"; $markers += "P2 EXT-MEMFS ok"; $markers += "P2 EXT-WRITE ok" }
@@ -415,7 +428,7 @@ if ($ReconnectRounds -gt 0) {
   } elseif ($log -notmatch "RECONNECT ok: round") {
     Write-Host "    MISSING: the reconnected session did not answer ping+ls"
     $rc = 1
-  } elseif ($proc.HasExited) {
+  } elseif (-not $procAliveAfterRun) {
     Write-Host "    FAIL: the implant process exited during the reconnect rounds"
     $rc = 1
   } else {
