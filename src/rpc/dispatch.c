@@ -1,5 +1,6 @@
 /* src/rpc/dispatch.c - handler table and the first slice of Sliver RPCs. */
 #include "sliver/rpc.h"
+#include "sliver/tempfile.h"
 #include "handlers/handlers.h"
 #include "sliver/runtime.h"
 
@@ -1333,76 +1334,7 @@ static int handle_task(const sliver_envelope_t *req, sliver_buf_t *out) {
 /* Shared "usable temp directory" rule for the process-spawning handlers (payload files and
  * SSH keys). Kept next to the handlers because it must not pull in <windows.h>.
  */
-static int temp_dir(char *out, size_t cap) {
-  const char *base = NULL;
-#if defined(_WIN32)
-  base = getenv("TEMP");
-  if (base == NULL || base[0] == 0) {
-    base = getenv("TMP");
-  }
-#else
-  base = getenv("TMPDIR");
-#endif
-  if (base == NULL || base[0] == 0) {
-#if defined(_WIN32)
-    base = ".";
-#else
-    base = "/tmp";
-#endif
-  }
-  return snprintf(out, cap, "%s", base) < (int)cap ? 1 : 0;
-}
 
-static int write_temp_payload(const char *suffix, const void *data, size_t len, char *path,
-                              size_t cap) {
-  char dir[512];
-  const char *env_dir = NULL;
-  /* dispatch.c is the cross-platform RPC layer, so it must not pull in <windows.h>: the
-   * temp directory comes from the environment instead (TEMP/TMP on Windows, TMPDIR or /tmp
-   * elsewhere). */
-  dir[0] = 0;
-#if defined(_WIN32)
-  env_dir = getenv("TEMP");
-  if (env_dir == NULL || env_dir[0] == 0) {
-    env_dir = getenv("TMP");
-  }
-#else
-  env_dir = getenv("TMPDIR");
-#endif
-  if (env_dir != NULL && env_dir[0] != 0) {
-    (void)snprintf(dir, sizeof(dir), "%s", env_dir);
-    {
-      size_t n = strlen(dir);
-      if (n > 0 && dir[n - 1] != '/' && dir[n - 1] != '\\') {
-        (void)snprintf(dir + n, sizeof(dir) - n, "/");
-      }
-    }
-  } else {
-#if defined(_WIN32)
-    (void)snprintf(dir, sizeof(dir), ".\\");
-#else
-    (void)snprintf(dir, sizeof(dir), "/tmp/");
-#endif
-  }
-  if (snprintf(path, cap, "%ssl-%u-%u%s", dir, (unsigned)sliver_now_ms(),
-               (unsigned)(len & 0xffffu), suffix) >= (int)cap) {
-    return -1;
-  }
-  {
-    FILE *f = fopen(path, "wb");
-    size_t written;
-    if (f == NULL) {
-      return -1;
-    }
-    written = fwrite(data, 1, len, f);
-    (void)fclose(f);
-    if (written != len) {
-      (void)remove(path);
-      return -1;
-    }
-  }
-  return 0;
-}
 
 /* InvokeExecuteAssemblyReq { Data=1, process=2, PPid=10, ProcessArgs=11 } */
 static int handle_execute_assembly(const sliver_envelope_t *req, sliver_buf_t *out) {
@@ -1434,7 +1366,7 @@ static int handle_execute_assembly(const sliver_envelope_t *req, sliver_buf_t *o
   if (data == NULL || data_len == 0) {
     return sliver_empty_response_encode(out, "execute-assembly: Data is required");
   }
-  if (write_temp_payload(".dll", data, data_len, path, sizeof(path)) != 0) {
+  if (sliver_temp_write(".dll", data, data_len, path, sizeof(path)) != 0) {
     return sliver_empty_response_encode(out, "execute-assembly: cannot write the assembly");
   }
   /* EntryPoint.Invoke with no arguments: enough for the common "Main()" assemblies and it
@@ -1519,7 +1451,7 @@ static int handle_sideload(const sliver_envelope_t *req, sliver_buf_t *out) {
   if (data == NULL || data_len == 0) {
     return sliver_empty_response_encode(out, "sideload: Data is required");
   }
-  if (write_temp_payload(".dll", data, data_len, path, sizeof(path)) != 0) {
+  if (sliver_temp_write(".dll", data, data_len, path, sizeof(path)) != 0) {
     return sliver_empty_response_encode(out, "sideload: cannot write the library");
   }
 #if !defined(_WIN32)
@@ -1722,7 +1654,7 @@ static int handle_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
         out, "ssh: password authentication needs sshpass, which this implant does not bundle; "
              "use PrivKey instead");
   }
-  if (!temp_dir(dir, sizeof(dir)) ||
+  if (!sliver_temp_dir(dir, sizeof(dir)) ||
       snprintf(key_path, sizeof(key_path), "%s/sl-ssh-%u.key", dir, (unsigned)sliver_now_ms()) >=
           (int)sizeof(key_path)) {
     return sliver_empty_response_encode(out, "ssh: no usable temp directory");

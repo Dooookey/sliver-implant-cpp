@@ -16,8 +16,6 @@ src/rpc/dispatch.c:handle_sideload
 src/rpc/dispatch.c:handle_spawn_dll
 src/rpc/dispatch.c:handle_ssh_command
 src/rpc/dispatch.c:path_looks_mangled
-src/rpc/dispatch.c:temp_dir
-src/rpc/dispatch.c:write_temp_payload
 src/rpc/handlers/ext.c:<file scope>
 src/rpc/handlers/ext.c:ext_dir
 src/rpc/handlers/token.c:<file scope>

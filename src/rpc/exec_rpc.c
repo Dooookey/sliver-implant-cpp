@@ -76,6 +76,7 @@ static void execute_windows_worker(void *arg) {
   if (out.len != 0) {
     int src = sliver_rpc_send_async(job->envelope_id, SLIVER_MSG_EXECUTE_WINDOWS, out.data,
                                     out.len);
+    (void)src; /* only the debug log uses it, and that may compile out */
     LOG_DEBUG("execute-windows: response -> %d (%u bytes)", src, (unsigned)out.len);
   }
   sliver_buf_free(&out);
