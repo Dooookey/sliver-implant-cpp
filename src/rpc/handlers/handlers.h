@@ -55,4 +55,8 @@ int sliver_rpc_send_async(uint64_t envelope_id, uint32_t msg_type, const void *d
 int handle_procdump(const sliver_envelope_t *req, sliver_buf_t *out);
 int handle_reconfigure(const sliver_envelope_t *req, sliver_buf_t *out);
 
+int handle_reg_read_hive(const sliver_envelope_t *req, sliver_buf_t *out);
+
+int handle_spawn_dll(const sliver_envelope_t *req, sliver_buf_t *out);
+
 #endif
