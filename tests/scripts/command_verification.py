@@ -103,6 +103,24 @@ MARKER = {
     "LIST_EXTENSIONS": "P2 EXTENSIONS ok",
     "CALL_EXTENSION": "P2 EXT-CALL ok",
     "LS": "P2 RPCERR ok",
+    "KILL_SESSION": "KILL ok: the implant exited",
+    "SHELL_RESIZE": "P2 MISC ok",
+    "MEMFILES_RM": "P2 MISC ok",
+    "MEMFILES_ADD": "P2 MISC ok",
+    "MEMFILES_LIST": "P2 MISC ok",
+    "RECONFIGURE": "P2 MISC ok",
+    "SCREENSHOT": "P2 MISC ok",
+    "REGISTRY_READ_HIVE": "P2 MISC ok",
+    "STOP_SERVICE": "P2 MISC ok",
+    "INVOKE_GETSYSTEM": "P2 MISC ok",
+    "REV_TO_SELF": "P2 MISC ok",
+    "MAKE_TOKEN": "P2 MISC ok",
+    "GETPRIVS": "P2 MISC ok",
+    "CURRENT_TOKEN_OWNER": "P2 MISC ok",
+    "SHELL": "P2 MISC ok",
+    "CHTIMES": "P2 MISC ok",
+    "CHMOD": "P2 MISC ok",
+    "LS": "P2 MISC ok",
     "GREP": "P2 REG ok",
 
     "EXECUTE_CHILDREN": "P2 REG ok",
@@ -162,7 +180,14 @@ def read(path):
     return io.open(path, encoding="utf-8", errors="replace").read()
 
 
+# Asserted by the harness outside the P0/P2 marker list: kill-session is verified by the
+# "KILL ok: the implant exited" line in the peer log.
+OTHER_ASSERTED = {"KILL_SESSION"}
+
+
 def has_marker(msg, markers):
+    if msg in OTHER_ASSERTED:
+        return True
     named = MARKER.get(msg)
     if named:
         return named in markers

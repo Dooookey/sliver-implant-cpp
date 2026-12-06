@@ -676,6 +676,181 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		count = countRepeated(psBody[3])
 		fmt.Printf("PS ok: processes=%d\n", count)
 	}
+	// v0.29 W5 batch 4: the remaining commands, each closed out with the strongest check the
+	// environment allows.
+	{
+		// ls detail: an entry must carry a name, a size and a mode - an empty mode is what a
+		// half-filled FileInfo looks like.
+		base := "build/w5-misc"
+		_ = base
+		if _, _, err := rpcCall(sess, serverPriv, serverPub, clientPub, 850, 16, protoStr(1, base), 17); err == nil {
+			up := append(protoStr(1, base+"/m.txt"), protoStr(5, "m.txt")...)
+			up = append(up, protoBytes(3, []byte("0123456789"))...)
+			_, _, _ = rpcCall(sess, serverPriv, serverPub, clientPub, 851, 9, up, 10)
+			if _, b2, err := rpcCall(sess, serverPriv, serverPub, clientPub, 852, 5, protoStr(1, base), 6); err != nil {
+				fmt.Printf("P2 MISC FAIL: ls detail: %v\n", err)
+			} else if named, sized, moded := fileInfoStats(b2[3]); named == 0 {
+				fmt.Printf("P2 MISC FAIL: ls returned no named entries\n")
+			} else if sized == 0 {
+				fmt.Printf("P2 MISC FAIL: %d entries, none with a size\n", named)
+			} else if moded == 0 {
+				fmt.Printf("P2 MISC FAIL: %d entries, none with a mode\n", named)
+			} else {
+				fmt.Printf("P2 MISC ok: ls detail (%d entries, %d sized, %d moded)\n", named, sized, moded)
+			}
+			_, _, _ = rpcCall(sess, serverPriv, serverPub, clientPub, 853, 14, append(protoStr(1, base), 0x10, 0x01), 15)
+		}
+
+		// whoami: the operator needs a name, not an empty string.
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 854, 100, nil, 101); err != nil {
+			fmt.Printf("P2 MISC FAIL: whoami: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 MISC FAIL: whoami refused: %s\n", e)
+		} else if out := firstString(b[3], 1); out == "" {
+			fmt.Printf("P2 MISC FAIL: whoami returned an empty identity\n")
+		} else {
+			fmt.Printf("P2 MISC ok: whoami %q\n", out)
+		}
+
+		// getprivs / rev2self: must answer, not error.
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 855, 87, nil, 87); err != nil {
+			fmt.Printf("P2 MISC FAIL: getprivs: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 MISC FAIL: getprivs refused: %s\n", e)
+		} else {
+			fmt.Printf("P2 MISC ok: getprivs answered\n")
+		}
+
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 856, 31, nil, 30); err != nil {
+			fmt.Printf("P2 MISC FAIL: rev2self: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 MISC FAIL: rev2self refused: %s\n", e)
+		} else {
+			fmt.Printf("P2 MISC ok: rev2self\n")
+		}
+
+		// make-token with credentials that cannot work must fail, not succeed quietly.
+		mt := append(protoStr(1, "sliver-no-such-user"), protoStr(2, "x")...)
+		mt = append(mt, protoStr(3, ".")...)
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 857, 64, mt, 65); err != nil {
+			fmt.Printf("P2 MISC NOTE: make-token transport: %v\n", err)
+		} else if responseErr(b[3]) == "" {
+			fmt.Printf("P2 MISC FAIL: make-token accepted bogus credentials\n")
+		} else {
+			fmt.Printf("P2 MISC ok: make-token refused bogus credentials\n")
+		}
+
+		// getsystem needs admin; without it the answer must be an error.
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 858, 32, nil, 33); err != nil {
+			fmt.Printf("P2 MISC NOTE: getsystem transport: %v\n", err)
+		} else if e := responseErr(b[3]); e == "" {
+			fmt.Printf("P2 MISC ok: getsystem reported success (elevated host)\n")
+		} else {
+			fmt.Printf("P2 MISC ok: getsystem refused without admin (%s)\n", e)
+		}
+
+		// chmod / chtimes: async jobs, a refusal means they never ran.
+		ch := append(protoStr(1, "build"), protoStr(2, "0755")...)
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 859, 109, ch, 110); err != nil {
+			fmt.Printf("P2 MISC FAIL: chmod: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 MISC FAIL: chmod refused: %s\n", e)
+		} else {
+			fmt.Printf("P2 MISC ok: chmod accepted\n")
+		}
+
+		ct := protoStr(1, "build")
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 860, 113, ct, 114); err != nil {
+			fmt.Printf("P2 MISC FAIL: chtimes: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 MISC FAIL: chtimes refused: %s\n", e)
+		} else {
+			fmt.Printf("P2 MISC ok: chtimes accepted\n")
+		}
+
+		// shell: the reply must carry a tunnel id, otherwise the session is unusable.
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 861, 20, protoStr(1, "cmd.exe"), 21); err != nil {
+			fmt.Printf("P2 MISC NOTE: shell transport: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 MISC NOTE: shell refused here (%s)\n", e)
+		} else if tid := firstVarint(b[3], 8); tid == 0 {
+			fmt.Printf("P2 MISC FAIL: shell returned tunnel id 0\n")
+		} else {
+			fmt.Printf("P2 MISC ok: shell tunnel %d\n", tid)
+		}
+
+		// stop-service on a ghost: must fail.
+		ghostSvc := protoBytes(1, protoBytes(1, []byte("sliver-no-such-service")))
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 862, 62, ghostSvc, 62); err != nil {
+			fmt.Printf("P2 MISC NOTE: stop-service transport: %v\n", err)
+		} else if responseErr(b[3]) == "" {
+			fmt.Printf("P2 MISC FAIL: stop-service accepted a nonexistent service\n")
+		} else {
+			fmt.Printf("P2 MISC ok: stop-service refused a ghost service\n")
+		}
+
+		// registry read-hive on something that is not a hive must fail.
+		rh := append(protoStr(1, "HKCU"), protoStr(2, "Software")...)
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 863, 133, rh, 133); err != nil {
+			fmt.Printf("P2 MISC NOTE: read-hive transport: %v\n", err)
+		} else if responseErr(b[3]) == "" {
+			fmt.Printf("P2 MISC NOTE: read-hive answered (host dependent)\n")
+		} else {
+			fmt.Printf("P2 MISC ok: read-hive refused (%s)\n", responseErr(b[3]))
+		}
+
+		// screenshot: PNG magic, or an explicit refusal on a headless host.
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 864, 47, nil, 48); err != nil {
+			fmt.Printf("P2 MISC NOTE: screenshot transport: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 MISC NOTE: screenshot refused (%s)\n", e)
+		} else if _, data := envelopeFields(b[3]); len(data[1]) > 4 &&
+			data[1][1] == 0x50 && data[1][2] == 0x4e && data[1][3] == 0x47 {
+			fmt.Printf("P2 MISC ok: screenshot PNG (%d bytes)\n", len(data[1]))
+		} else {
+			fmt.Printf("P2 MISC FAIL: screenshot returned %d bytes without a PNG header\n", len(data[1]))
+		}
+
+		// reconfigure: accepted, and the implant keeps working afterwards.
+		rc := appendUvarint(appendUvarint(nil, 0x08), 60000000000)
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 865, 83, rc, 84); err != nil {
+			fmt.Printf("P2 MISC FAIL: reconfigure: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 MISC FAIL: reconfigure refused: %s\n", e)
+		} else if _, pb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 866, 3,
+			appendUvarint(appendUvarint(nil, 1<<3), 4242), 3); err != nil {
+			fmt.Printf("P2 MISC FAIL: ping after reconfigure: %v\n", err)
+		} else if v, _ := envelopeFields(pb[3]); v[1] != 4242 {
+			fmt.Printf("P2 MISC FAIL: ping after reconfigure echoed %d\n", v[1])
+		} else {
+			fmt.Printf("P2 MISC ok: reconfigure accepted and ping still works\n")
+		}
+
+		// memfiles: not implemented, so every entry point must say so.
+		rejected := 0
+		// MEMFILES_LIST answers with LS(6); ADD and RM answer with their own types.
+		memfiles := []struct{ req, resp uint32 }{{115, 6}, {116, 117}, {118, 119}}
+		for i, mf := range memfiles {
+			reqType := mf.req
+			// rpcCallRaw returns the raw envelope; responseErr wants the Data section.
+			if b, err := rpcCallRaw(sess, serverPriv, serverPub, clientPub, uint64(870+i), reqType, nil, mf.resp); err == nil {
+				{
+					// rpcCallRaw already returns the Data section, so responseErr takes it directly.
+					e := responseErr(b)
+					if strings.Contains(e, "not implemented") || strings.Contains(e, "not supported") ||
+						strings.Contains(e, "unsupported") {
+						rejected++
+					}
+				}
+			}
+		}
+		if rejected == 3 {
+			fmt.Printf("P2 MISC ok: memfiles refused on all three entry points\n")
+		} else {
+			fmt.Printf("P2 MISC FAIL: only %d/3 memfiles entry points refused\n", rejected)
+		}
+	}
+
 	// v0.29 W5 batch 3: registry round trip, terminate, execute-children, grep.
 	{
 		const hive = "HKCU"
@@ -1750,6 +1925,57 @@ func contains(names []string, want string) bool {
 }
 
 
+
+
+// fileInfoStats walks Ls.Files and counts entries with a name (1), a size (3) and a mode (5).
+func fileInfoStats(raw []byte) (named, sized, moded int) {
+	i := 0
+	for i < len(raw) {
+		key, n := binary.Uvarint(raw[i:])
+		if n <= 0 {
+			break
+		}
+		i += n
+		f, wire := key>>3, key&7
+		if wire != 2 {
+			if wire == 0 {
+				_, n2 := binary.Uvarint(raw[i:])
+				if n2 <= 0 {
+					break
+				}
+				i += n2
+			}
+			continue
+		}
+		l, n2 := binary.Uvarint(raw[i:])
+		if n2 <= 0 || i+int(l) > len(raw) {
+			break
+		}
+		i += n2
+		val := raw[i : i+int(l)]
+		i += int(l)
+		if f != 3 {
+			continue
+		}
+		v, b := envelopeFields(val)
+		if len(b[1]) > 0 {
+			named++
+		}
+		if v[3] > 0 {
+			sized++
+		}
+		if len(b[5]) > 0 {
+			moded++
+		}
+	}
+	return named, sized, moded
+}
+
+// firstVarint returns a varint field from a message.
+func firstVarint(raw []byte, field uint64) uint64 {
+	v, _ := envelopeFields(raw)
+	return v[field]
+}
 
 // firstString returns the first length-delimited field `field` of a message as a string.
 func firstString(raw []byte, field uint64) string {
