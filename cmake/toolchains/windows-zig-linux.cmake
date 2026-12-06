@@ -46,12 +46,27 @@ list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES SLIVER_ZIG_BIN SLIVER_TARGET_AR
 set(SLIVER_TARGET_ARCH "amd64" CACHE STRING "amd64 | arm64")
 set_property(CACHE SLIVER_TARGET_ARCH PROPERTY STRINGS amd64 arm64)
 
+# musl, not glibc, and that is deliberate. zig can target glibc but does not support linking it
+# statically: the build succeeds, -static is accepted, and the result still carries a PT_INTERP entry -
+# a binary that needs the target's loader, which the artifact validation correctly rejects ("dynamically
+# linked (PT_INTERP present)"). musl gives a genuinely static binary, which is what an implant wants
+# anyway: no dependency on the target's libc version.
+set(SLIVER_ZIG_LIBC "musl" CACHE STRING "musl (static, default) | gnu (needs the target libc)")
+set_property(CACHE SLIVER_ZIG_LIBC PROPERTY STRINGS musl gnu)
+if(SLIVER_ZIG_LIBC STREQUAL "gnu")
+  set(_sliver_zig_suffix "gnu")
+  set(SLIVER_TGT_LIBC "gnu")
+else()
+  set(_sliver_zig_suffix "musl")
+  set(SLIVER_TGT_LIBC "musl")
+endif()
+
 if(SLIVER_TARGET_ARCH STREQUAL "arm64")
   set(CMAKE_SYSTEM_PROCESSOR aarch64)
-  set(_sliver_zig_triple "aarch64-linux-gnu")
+  set(_sliver_zig_triple "aarch64-linux-${_sliver_zig_suffix}")
 elseif(SLIVER_TARGET_ARCH STREQUAL "amd64")
   set(CMAKE_SYSTEM_PROCESSOR x86_64)
-  set(_sliver_zig_triple "x86_64-linux-gnu")
+  set(_sliver_zig_triple "x86_64-linux-${_sliver_zig_suffix}")
 else()
   message(FATAL_ERROR "SLIVER_TARGET_ARCH='${SLIVER_TARGET_ARCH}' is not supported (amd64 | arm64)")
 endif()
