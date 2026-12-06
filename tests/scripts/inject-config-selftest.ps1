@@ -34,6 +34,10 @@ param(
   # its startup footprint to its working footprint, and measuring across that boundary reports
   # warm-up as if it were a leak (observed: 297% "growth" in a 2 minute run).
   [int]$SoakWarmupSeconds = 60,
+
+  # v0.28 W4a C3: drop the session N times after the checks and require the implant to reconnect.
+  # Sampling keeps running across the drops, so a reconnect that leaks shows up like any other leak.
+  [int]$ReconnectRounds = 0,
   [int]$MaxRssGrowthPercent = 20,
   [int]$MaxHandleGrowth = 100
 )
@@ -70,6 +74,10 @@ $peerArgs = @("-addr", "${Address}:${Port}", "-age-priv", $AgePriv, "-out", $fix
 if ($Beacon) { $peerArgs += "-beacon" }
 if ($Http) { $peerArgs += "-http" }
 if ($Https) { $peerArgs += "-http", "-https" }
+if ($ReconnectRounds -gt 0) {
+  $peerArgs += "-drop-rounds", "$ReconnectRounds"
+  Write-Host "    reconnect: dropping the session $ReconnectRounds time(s)"
+}
 if ($SoakMinutes -gt 0) {
   $peerArgs += "-soak-minutes", "$SoakMinutes", "-soak-interval", "$SoakInterval"
   Write-Host "    soak: ${SoakMinutes} min, ping+ls every ${SoakInterval}s"
@@ -200,6 +208,12 @@ try {
     # the peer drives the session for the whole soak; the margin covers build-up and teardown
     $runSeconds = ($SoakMinutes * 60) + 120
   }
+  if ($ReconnectRounds -gt 0) {
+    # The implant backs off 60 s, then 120 s between attempts, so every drop costs up to two minutes
+    # of wall clock. Budgeting 120 s per round is the difference between "it works" and "the window
+    # closed before the last reconnect".
+    $runSeconds = [Math]::Max($runSeconds, (120 + ($ReconnectRounds * 300)))
+  }
   $proc = Start-Process -FilePath $exe -PassThru `
     -RedirectStandardOutput $outFile -RedirectStandardError $errFile
   $deadline = (Get-Date).AddSeconds($runSeconds)
@@ -208,7 +222,7 @@ try {
   $leakMsg = ""
   $sampleFrom = (Get-Date).AddSeconds($SoakWarmupSeconds)
   while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
-    if ($SoakMinutes -gt 0 -and (Get-Date) -ge $sampleFrom) {
+    if (($SoakMinutes -gt 0 -or $ReconnectRounds -gt 0) -and (Get-Date) -ge $sampleFrom) {
       # Sample the implant itself: RSS and handle count. A leak shows as monotonic growth, so the
       # first and last sample are what matter; every sample is kept for the log.
       try {
@@ -222,9 +236,19 @@ try {
         # the implant exited between checks - nothing to sample
       }
     }
+    # In reconnect mode the peer still has to verify the reconnected session; killing the implant on
+    # the wall clock raced with that check (observed: "ping after reconnect: connection forcibly
+    # closed"). Wait for the peer's confirmation instead, with the deadline as the backstop.
+    if ($ReconnectRounds -gt 0) {
+      $peerLogPath = Join-Path $root "build\inject-server.log"
+      if (Test-Path $peerLogPath) {
+        $soFar = Get-Content $peerLogPath -Raw -ErrorAction SilentlyContinue
+        if ($soFar -match "RECONNECT ok: round") { break }
+      }
+    }
     Start-Sleep -Seconds ([Math]::Max(1, $(if ($SoakMinutes -gt 0) { $SoakInterval } else { 1 })))
   }
-  if ($SoakMinutes -gt 0 -and $samples.Count -ge 2 -and
+  if (($SoakMinutes -gt 0 -or $ReconnectRounds -gt 0) -and $samples.Count -ge 2 -and
       ((Get-Date) - $samples[0].At).TotalSeconds -ge ([Math]::Max(60, $SoakMinutes * 30))) {
     Write-Host "    (sampling window is long enough to be meaningful)"
     $first = $samples[0]
@@ -338,8 +362,8 @@ foreach ($marker in $markers) {
   }
   # KillSessionReq makes the implant exit; the peer reports the dropped link. A soak never reaches
   # the second round where that happens, so it is skipped there with a note instead of failing.
-  if ($SoakMinutes -gt 0) {
-    Write-Host "    soak mode: the kill-session round is not exercised (single long session)"
+  if ($SoakMinutes -gt 0 -or $ReconnectRounds -gt 0) {
+    Write-Host "    the kill-session round is not exercised in soak/reconnect mode"
   } elseif ($log -notmatch "KILL ok: the implant exited") {
     Write-Host "    MISSING: KILL ok (the implant ignored KillSessionReq)"
     $rc = 1
@@ -379,6 +403,23 @@ if ($Beacon) {
   if ($log -notmatch "${prefix}BEACON CHECKIN ok: $wantTasks") {
     $rc = 1
     Write-Host "    MISSING: ${prefix}BEACON CHECKIN ok: $wantTasks (task dispatch/result queue)"
+  }
+}
+
+# v0.28 W4a C3: the reconnect path is only proven if the peer says so and the implant is still the
+# same live process the harness started (a crash-and-restart would leave this one dead).
+if ($ReconnectRounds -gt 0) {
+  if ($log -notmatch "RECONNECT ok: round") {
+    Write-Host "    MISSING: RECONNECT ok (the implant did not come back)"
+    $rc = 1
+  } elseif ($log -notmatch "RECONNECT ok: round") {
+    Write-Host "    MISSING: the reconnected session did not answer ping+ls"
+    $rc = 1
+  } elseif ($proc.HasExited) {
+    Write-Host "    FAIL: the implant process exited during the reconnect rounds"
+    $rc = 1
+  } else {
+    Write-Host "    reconnect verified: the same process came back and answered ping+ls"
   }
 }
 

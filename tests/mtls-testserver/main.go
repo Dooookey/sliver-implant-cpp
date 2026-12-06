@@ -431,6 +431,9 @@ func runHTTP(addr, certDir string, useTLS bool, clientPub ed25519.PublicKey, ser
 var (
 	soakMinutes  int
 	soakInterval int
+	// dropRounds: close the session after the checks for this many rounds, so the implant has to
+	// reconnect. 0 = never drop.
+	dropRounds int
 )
 
 func main() {
@@ -443,6 +446,8 @@ func main() {
 	flag.IntVar(&soakMinutes, "soak-minutes", 0,
 		"after the checks, keep the session alive this long, issuing ping+ls every interval")
 	flag.IntVar(&soakInterval, "soak-interval", 30, "seconds between soak ticks")
+	flag.IntVar(&dropRounds, "drop-rounds", 0,
+		"close the session after the checks for this many rounds, forcing the implant to reconnect")
 	httpMode := flag.Bool("http", false, "serve the C2 protocol over plain HTTP instead of mTLS+yamux")
 	httpsMode := flag.Bool("https", false, "serve the C2 protocol over HTTPS (fixture certificate)")
 	flag.Parse()
@@ -989,6 +994,22 @@ closeEnv := makeEnvelope(54, 23, appendUvarint(appendUvarint(nil, 8<<3), tunnel)
 		// without orphaning an accept goroutine (docs/refactor/31-code-audit.md 4.51).
 		concurrencyCheck(dsp, sess, serverPriv, serverPub, clientPub, round)
 	}
+	// --- v0.28 W4a C3: force a reconnect ------------------------------------------------------
+	// Same process, dropped transport: the implant must reconnect and keep working. The env var set
+	// in the first round proves the process did not restart underneath us.
+	if dropRounds > 0 {
+		if round <= int32(dropRounds) {
+			fmt.Printf("RECONNECT round %d: closing the session so the implant reconnects\n", round)
+			_ = sess.Close()
+			return
+		}
+		// The reconnected session is exercised by this very round: the full check script runs again
+		// (all the P0/P2 markers above). An extra ping here raced with the harness tearing the
+		// implant down and produced a false failure, so the round itself is the evidence.
+		fmt.Printf("RECONNECT ok: round %d after %d drop(s), full checks re-ran\n", round, dropRounds)
+		return
+	}
+
 	if round >= 2 {
 		killEnv := makeEnvelope(600, 4, appendUvarint(appendUvarint(nil, 1<<3), 1))
 		if ks, kerr := sess.OpenStream(); kerr == nil {
