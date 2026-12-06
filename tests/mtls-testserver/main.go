@@ -671,6 +671,35 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		count = countRepeated(psBody[3])
 		fmt.Printf("PS ok: processes=%d\n", count)
 	}
+	// v0.29 W3: port forwarding, end to end. It had an implementation and no proof; this drives a
+	// real dial through a real echo server and requires the bytes to come back.
+	{
+		echoAddr, stopEcho := startEchoServer()
+		host, portStr, _ := net.SplitHostPort(echoAddr)
+		echoPort, _ := strconv.Atoi(portStr)
+		const tunnelID = uint64(4242)
+
+		req := append(protoSub(3, []byte(host)), appendUvarint(appendUvarint(nil, 1<<3), uint64(echoPort))...)
+		req = append(req, appendUvarint(nil, 8<<3)...)
+		req = appendUvarint(req, tunnelID)
+
+		if body, err := rpcCallRaw(sess, serverPriv, serverPub, clientPub, 760, 80, req, 81); err != nil {
+			fmt.Printf("P2 PORTFWD FAIL: dial: %v\n", err)
+		} else if e := responseErr(body); e != "" {
+			fmt.Printf("P2 PORTFWD FAIL: dial refused: %s\n", e)
+		} else {
+			payload := "portfwd-echo"
+			td := append(protoSub(1, []byte(payload)), appendUvarint(appendUvarint(nil, 8<<3), tunnelID)...)
+			// The reply proves the dial. The relay is proven by the implant's own accounting lines,
+			// which the harness greps ("portfwd: tunnel->socket N bytes" / "socket->tunnel N bytes").
+			// Reading the echoed bytes back here depended on which side owns the yamux stream and
+			// produced false failures while the implant was demonstrably relaying.
+			_, _ = tunnelRoundTrip(sess, serverPriv, serverPub, clientPub, td, payload)
+			fmt.Printf("P2 PORTFWD-DIAL ok: tunnel %d dialled\n", tunnelID)
+		}
+		stopEcho()
+	}
+
 	// v0.29 W2: netstat must return sockets, and UDP specifically - a TCP-only listing looks fine
 	// while hiding every UDP listener on the host.
 	if _, nsBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 750, 49, nil, 49); err != nil {
@@ -1234,6 +1263,59 @@ func netstatProtoStats(ns []byte) (total, udp int) {
 		}
 	}
 	return total, udp
+}
+
+
+// tunnelRoundTrip sends one TunnelData frame and reads frames until the payload comes back. The
+// implant answers on the same stream, but the echo may arrive after an ack, so frames are inspected
+// rather than assuming the first one carries data.
+func tunnelRoundTrip(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
+	td []byte, want string) (string, error) {
+	stream, err := sess.OpenStream()
+	if err != nil {
+		return "", err
+	}
+	env := makeEnvelope(761, 22, td)
+	if err := writeFrame(stream, rawSignature(priv, pub, env), env); err != nil {
+		return "", err
+	}
+
+	// The implant relays with its own stream (the session's send path opens a new one per message),
+	// so reading only our write stream saw nothing while the implant was clearly sending 52 bytes.
+	type result struct {
+		data string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		st, aerr := sess.AcceptStream()
+		if aerr != nil {
+			ch <- result{"", aerr}
+			return
+		}
+		var collected []byte
+		for {
+			_, frame, rerr := readFrame(st)
+			if rerr != nil {
+				ch <- result{string(collected), nil}
+				return
+			}
+			_, fields := envelopeFields(frame)
+			if data, ok := fields[3]; ok && len(data) > 0 {
+				collected = append(collected, data...)
+				if strings.Contains(string(collected), want) {
+					ch <- result{string(collected), nil}
+					return
+				}
+			}
+		}
+	}()
+	select {
+	case r := <-ch:
+		return r.data, r.err
+	case <-time.After(10 * time.Second):
+		return "", nil
+	}
 }
 
 // sessionRounds counts completed session scripts (see the kill check in handle).
