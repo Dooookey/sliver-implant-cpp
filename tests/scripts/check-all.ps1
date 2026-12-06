@@ -19,6 +19,14 @@ param(
   [switch]$SkipPosix
 )
 $ErrorActionPreference = "Continue"
+
+# The host may restrict %TEMP% for child processes (observed: MSBuild cannot create its
+# PostBuildEvent batch file, and cmake -S dies with MSB6003). Point the build at a directory
+# inside the workspace so the gate does not depend on the system temp being writable.
+$gateTmp = Join-Path $root "build\tmp"
+New-Item -ItemType Directory -Force -Path $gateTmp | Out-Null
+$env:TEMP = $gateTmp
+$env:TMP = $gateTmp
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Push-Location $repo
 $failures = New-Object System.Collections.Generic.List[string]
