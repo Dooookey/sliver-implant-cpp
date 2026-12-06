@@ -5,7 +5,6 @@
 src/rpc/dispatch.c:<file scope>
 src/rpc/dispatch.c:handle_execute_assembly
 src/rpc/dispatch.c:handle_migrate
-src/rpc/dispatch.c:handle_sideload
 src/rpc/dispatch.c:path_looks_mangled
 src/rpc/handlers/ext.c:<file scope>
 src/rpc/handlers/ext.c:ext_dir
