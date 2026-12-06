@@ -1,12 +1,11 @@
 # Layering allowlist (v0.28 W1 migration mode).
 # Keys are `path:function`: the migration unit is a function, and line numbers shift on every
-# unrelated edit. Remove the entry with the step that moves it; when no entries remain, delete
-# this file and let check-layering.py run as a normal gate step.
+# unrelated edit. Regenerate with: python3 build/regen_allow2.py
+# When no entries remain, delete this file and let check-layering.py run as a gate step.
 src/rpc/dispatch.c:<file scope>
 src/rpc/dispatch.c:handle_execute_assembly
 src/rpc/dispatch.c:handle_grep_v2
 src/rpc/dispatch.c:handle_migrate
-src/rpc/dispatch.c:handle_ping_impl
 src/rpc/dispatch.c:handle_reg_read_hive
 src/rpc/dispatch.c:handle_sideload
 src/rpc/dispatch.c:handle_ssh_command

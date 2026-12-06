@@ -34,6 +34,7 @@ def host_function(lines, idx):
 
 
 def main():
+    list_all = "--list-all" in sys.argv
     allow = set()
     if os.path.exists(ALLOW):
         for line in io.open(ALLOW, encoding="utf-8"):
@@ -59,6 +60,13 @@ def main():
     # migration list that rots after each commit is worse than none.
     unknown = [v for v in violations if "%s:%s" % (v[0], v[2]) not in allow]
     stale = [a for a in allow if a not in {"%s:%s" % (v[0], v[2]) for v in violations}]
+
+    if list_all:
+        # machine-readable, one "path:function" per line - used to regenerate the allowlist from
+        # the current facts instead of from whatever happens to be disallowed right now
+        for rel, line, fn in violations:
+            print("%s:%s" % (rel, fn))
+        return 0
 
     print("layering check: %d platform conditional(s) under src/rpc" % len(violations))
     if unknown:

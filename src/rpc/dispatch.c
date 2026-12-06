@@ -1,5 +1,6 @@
 /* src/rpc/dispatch.c - handler table and the first slice of Sliver RPCs. */
 #include "sliver/rpc.h"
+#include "sliver/unsupported.h"
 #include "sliver/tempfile.h"
 #include "sliver/ssh.h"
 #include "handlers/handlers.h"
@@ -1784,47 +1785,6 @@ static int handle_ping_impl(const sliver_envelope_t *req, sliver_buf_t *out) {
 }
 
 /* --- Windows-only commands on other platforms ---------------------------- */
-#if !defined(_WIN32)
-/* The platform stubs (registry/services/token/screenshot/privs/dllload) return a
- * bare -1, which surfaced as a generic "cannot ..." message. Name the real reason
- * instead: these features are Windows concepts, not implant bugs. The whole block
- * compiles out on Windows, so the verified build is untouched. */
-static const struct {
-  uint32_t type;
-  const char *name;
-} g_windows_only[] = {
-    {SLIVER_MSG_REGISTRY_READ_REQ, "registry read"},
-    {SLIVER_MSG_REGISTRY_WRITE_REQ, "registry write"},
-    {SLIVER_MSG_REGISTRY_CREATE_KEY_REQ, "registry create-key"},
-    {SLIVER_MSG_REGISTRY_SUBKEYS_LIST_REQ, "registry subkeys"},
-    {SLIVER_MSG_REGISTRY_LIST_VALUES_REQ, "registry values"},
-    {SLIVER_MSG_REGISTRY_DELETE_KEY_REQ, "registry delete-key"},
-    {SLIVER_MSG_REGISTRY_READ_HIVE_REQ, "registry read-hive"},
-    {SLIVER_MSG_SERVICES_REQ, "services"},
-    {SLIVER_MSG_SERVICE_DETAIL_REQ, "services info"},
-    {SLIVER_MSG_STOP_SERVICE_REQ, "services stop"},
-    {SLIVER_MSG_REMOVE_SERVICE_REQ, "services remove"},
-    {SLIVER_MSG_START_SERVICE_BY_NAME_REQ, "services start"},
-    {SLIVER_MSG_MAKE_TOKEN_REQ, "make-token"},
-    {SLIVER_MSG_REV_TO_SELF_REQ, "rev2self"},
-    {SLIVER_MSG_INVOKE_GETSYSTEM_REQ, "getsystem"},
-    {SLIVER_MSG_CURRENT_TOKEN_OWNER_REQ, "whoami"},
-    {SLIVER_MSG_SCREENSHOT_REQ, "screenshot"},
-    {SLIVER_MSG_SPAWN_DLL_REQ, "spawn-dll"},
-    {SLIVER_MSG_GETPRIVS_REQ, "getprivs"},
-    {SLIVER_MSG_MOUNT_REQ, "mount"},
-};
-
-static const char *windows_only_name(uint32_t type) {
-  size_t i;
-  for (i = 0; i < sizeof(g_windows_only) / sizeof(g_windows_only[0]); ++i) {
-    if (g_windows_only[i].type == type) {
-      return g_windows_only[i].name;
-    }
-  }
-  return NULL;
-}
-#endif
 
 void sliver_rpc_dispatch(const sliver_envelope_t *req, sliver_rpc_result_t *result) {
   size_t i;
@@ -1846,9 +1806,8 @@ void sliver_rpc_dispatch(const sliver_envelope_t *req, sliver_rpc_result_t *resu
     }
     {
       int hrc;
-#if !defined(_WIN32)
       {
-        const char *only = windows_only_name(req->type);
+        const char *only = sliver_platform_unsupported_name(req->type);
         if (only != NULL) {
           char only_msg[128];
           (void)snprintf(only_msg, sizeof(only_msg), "%s: unsupported on this platform", only);
@@ -1861,7 +1820,6 @@ void sliver_rpc_dispatch(const sliver_envelope_t *req, sliver_rpc_result_t *resu
           return;
         }
       }
-#endif
       /* Which handler a message id actually hits: `execute` and
        * `execute -o` arrive as ExecuteReq(44) and ExecuteWindowsReq(70)
        * respectively, and guessing wrong wasted a debugging round. */
