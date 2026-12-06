@@ -1,11 +1,13 @@
-/* src/platform/win32/tempfile.c - temp-file policy for Windows (v0.28 W1 step 4). */
+/* src/platform/win32/tempfile.c - temp-file policy for Windows (v0.28 W1 step 4, W3 stealth). */
 #if !defined(_WIN32)
 #error "src/platform/win32/tempfile.c must only be compiled for win32 targets"
 #endif
 
 #include "sliver/tempfile.h"
 
-#include <windows.h> /* GetTickCount */
+#include "sliver/crypto.h"
+
+#include <windows.h> /* GetTempPath */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,10 +27,12 @@ int sliver_temp_dir(char *out, size_t cap) {
 
 int sliver_temp_write(const char *suffix, const void *data, size_t len, char *path, size_t cap) {
   /* A locked-down host can deny %TEMP% (observed: errno 13), and a process can be started with an
-   * environment that points it somewhere read-only. Try the usual places in order, the way ext_dir()
-   * already does, and keep the first that accepts the file. */
+   * environment that points it somewhere read-only. Keep the first candidate that accepts the write.
+   *
+   * The name carries no marker on purpose: a distinctive prefix is how an implant gets found. */
   char candidates[3][512];
   size_t i;
+  int attempt;
 
   if (!sliver_temp_dir(candidates[0], sizeof(candidates[0]))) {
     return -1;
@@ -37,26 +41,40 @@ int sliver_temp_write(const char *suffix, const void *data, size_t len, char *pa
   candidates[2][0] = 0;
 
   for (i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
-    FILE *f;
-    size_t written;
     if (candidates[i][0] == 0) {
       continue;
     }
-    if (snprintf(path, cap, "%s\\sl-%u-%u%s", candidates[i], (unsigned)GetTickCount(),
-                 (unsigned)(len & 0xffffu), suffix ? suffix : "") >= (int)cap) {
-      continue;
+    for (attempt = 0; attempt < 8; ++attempt) {
+      unsigned char rnd[8];
+      char stem[17];
+      FILE *f;
+      size_t written;
+      int k;
+
+      if (sliver_random_bytes(rnd, sizeof(rnd)) != 0) {
+        return -1;
+      }
+      for (k = 0; k < 8; ++k) {
+        static const char hex[] = "0123456789abcdef";
+        stem[k * 2] = hex[rnd[k] >> 4];
+        stem[k * 2 + 1] = hex[rnd[k] & 0x0f];
+      }
+      stem[16] = 0;
+      if (snprintf(path, cap, "%s\\%s%s", candidates[i], stem, suffix ? suffix : "") >= (int)cap) {
+        continue;
+      }
+      f = fopen(path, "wb");
+      if (f == NULL) {
+        continue; /* taken, or this directory refuses writes - try the next name */
+      }
+      written = fwrite(data, 1, len, f);
+      (void)fclose(f);
+      if (written != len) {
+        (void)remove(path);
+        continue;
+      }
+      return 0;
     }
-    f = fopen(path, "wb");
-    if (f == NULL) {
-      continue;
-    }
-    written = fwrite(data, 1, len, f);
-    (void)fclose(f);
-    if (written != len) {
-      (void)remove(path);
-      continue;
-    }
-    return 0;
   }
   return -1;
 }
