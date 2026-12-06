@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Verify every Linux-host channel. Run from the repo root inside WSL:
+#   wsl -- bash implant-cpp/tests/scripts/verify-linux-channels.sh
+#
+# Channels: native gcc, native clang, native musl, MinGW (-> Windows PE), aarch64 cross.
+# Each one is checked by artifact SHAPE, not just exit code: a toolchain that quietly emits the
+# host format still exits 0 and only fails later, on the target.
+set -u
+SRC=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$SRC" || exit 1
+
+OUT=build/verify-linux-channels
+rm -rf "$OUT"
+mkdir -p "$OUT"
+
+artifact_of() {
+  # Windows targets produce implant.exe, Linux targets implant.
+  for cand in "$1/bin/implant" "$1/bin/implant.exe"; do
+    [ -f "$cand" ] && { echo "$cand"; return; }
+  done
+}
+
+run_channel() {
+  local name="$1"; shift
+  local dir="$OUT/$name"
+  printf '\n=== %s ===\n' "$name"
+  if ! cmake -S . -B "$dir" -G Ninja -DBUILD_TESTING=OFF "$@" >"$OUT/$name.cfg.log" 2>&1; then
+    echo "configure FAILED - last lines:"
+    tail -n 12 "$OUT/$name.cfg.log"
+    return
+  fi
+  grep -E '^-- sliver (target|toolchain)' "$OUT/$name.cfg.log" | sed 's/^/    /'
+  if ! cmake --build "$dir" >>"$OUT/$name.build.log" 2>&1; then
+    echo "build FAILED - last lines:"
+    tail -n 12 "$OUT/$name.build.log"
+    return
+  fi
+  local art
+  art=$(artifact_of "$dir")
+  if [ -n "$art" ]; then
+    printf '    artifact: %s bytes\n' "$(stat -c%s "$art")"
+    file -b "$art" | sed 's/^/    file: /'
+  else
+    echo "    artifact missing"
+  fi
+}
+
+run_channel gcc-x64
+run_channel clang-x64 -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+# musl-gcc reports itself as GNU gcc, so the target detection has to be told; otherwise the slug
+# says "gnu" for an artifact that links against musl and cannot load glibc .so files.
+run_channel musl-x64 -DCMAKE_C_COMPILER=musl-gcc -DSLIVER_TGT_LIBC=musl
+run_channel mingw-x64 -DCMAKE_TOOLCHAIN_FILE="$SRC/cmake/toolchains/linux-mingw-w64.cmake" -DSLIVER_TARGET_ARCH=amd64
+run_channel aarch64 -DCMAKE_TOOLCHAIN_FILE="$SRC/cmake/toolchains/linux-aarch64-cross.cmake"
+
+printf '\n=== summary ===\n'
+for d in "$OUT"/*/; do
+  art=$(artifact_of "$d")
+  [ -n "$art" ] || continue
+  printf '%-14s %9s bytes  %s\n' "$(basename "$d")" "$(stat -c%s "$art")" "$(file -b "$art" | cut -c1-58)"
+done
