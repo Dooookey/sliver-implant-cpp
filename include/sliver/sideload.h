@@ -21,8 +21,9 @@ extern "C" {
 
 /* Runs `lib_path` with `entry` as its entry point, capturing stdout/stderr.
  * Returns SLIVER_SIDELOAD_UNSUPPORTED when the platform has no loader to drive. */
-int sliver_sideload_run(const char *lib_path, const char *entry, sliver_buf_t *captured,
-                        sliver_buf_t *err, uint32_t *pid, uint32_t *status);
+/* `args` is the operator's argument string for the loaded library and may be NULL or empty. */
+int sliver_sideload_run(const char *lib_path, const char *entry, const char *args,
+                        sliver_buf_t *captured, sliver_buf_t *err, uint32_t *pid, uint32_t *status);
 
 #ifdef __cplusplus
 }

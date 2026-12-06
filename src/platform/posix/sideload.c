@@ -5,10 +5,12 @@
 
 #include "sliver/sideload.h"
 
-int sliver_sideload_run(const char *lib_path, const char *entry, sliver_buf_t *captured,
-                        sliver_buf_t *err, uint32_t *pid, uint32_t *status) {
+int sliver_sideload_run(const char *lib_path, const char *entry, const char *args,
+                        sliver_buf_t *captured, sliver_buf_t *err, uint32_t *pid,
+                        uint32_t *status) {
   (void)lib_path;
   (void)entry;
+  (void)args;
   (void)captured;
   (void)err;
   (void)pid;

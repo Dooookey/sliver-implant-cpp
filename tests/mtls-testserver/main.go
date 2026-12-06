@@ -1792,6 +1792,18 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fmt.Printf("P2 PROCDUMP ok: %d bytes, magic MDMP\n", len(data[0]))
 	}
 
+	// v0.28 W2 item 2: SideloadReq's ProcessName/Args/ProcessArgs.
+	{
+		remote := append(protoSub(2, []byte("explorer.exe")), protoSub(1, []byte("MZfake"))...)
+		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 710, 38, remote, 39); err != nil {
+			fail("sideload: remote request: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "not implemented") {
+			fail("sideload: ProcessName was not refused explicitly (got %q)", e)
+		} else {
+			fmt.Printf("P2 SIDELOAD-REMOTE ok: refused with %q\n", e)
+		}
+	}
+
 	// v0.28 W2: SpawnDllReq used to be ignored entirely (four fields unread). Now Data is what gets
 	// loaded and ProcessName is refused when set, so the operator never gets a false "ok".
 	{

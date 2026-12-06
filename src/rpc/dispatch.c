@@ -1261,6 +1261,9 @@ static int handle_sideload(const sliver_envelope_t *req, sliver_buf_t *out) {
   const unsigned char *data = NULL;
   size_t data_len = 0;
   char entry[128];
+  char process_name[256];
+  char args[512];
+  char process_args[512];
   char path[512];
   sliver_buf_t captured;
   sliver_buf_t stderr_buf;
@@ -1271,6 +1274,9 @@ static int handle_sideload(const sliver_envelope_t *req, sliver_buf_t *out) {
   uint32_t field, wire;
 
   entry[0] = 0;
+  process_name[0] = 0;
+  args[0] = 0;
+  process_args[0] = 0;
   sliver_reader_init(&r, req->data, req->data_len);
   while (sliver_reader_next(&r, &field, &wire) == 0) {
     if (field == 1 && wire == 2) {
@@ -1292,9 +1298,41 @@ static int handle_sideload(const sliver_envelope_t *req, sliver_buf_t *out) {
       entry[n] = 0;
       continue;
     }
+    {
+      /* ProcessName(2), Args(3) and ProcessArgs(11) are strings like EntryPoint. */
+      char *dst = NULL;
+      size_t cap = 0;
+      switch (field) {
+        case 2: dst = process_name; cap = sizeof(process_name); break;
+        case 3: dst = args; cap = sizeof(args); break;
+        case 11: dst = process_args; cap = sizeof(process_args); break;
+        default: break;
+      }
+      if (dst != NULL && wire == 2) {
+        size_t n = 0;
+        const uint8_t *bytes = NULL;
+        if (sliver_reader_bytes(&r, &bytes, &n) != 0) {
+          return sliver_empty_response_encode(out, "sideload: malformed request");
+        }
+        if (n >= cap) {
+          n = cap - 1;
+        }
+        memcpy(dst, bytes, n);
+        dst[n] = 0;
+        continue;
+      }
+    }
     if (sliver_reader_skip(&r, wire) != 0) {
       return sliver_empty_response_encode(out, "sideload: malformed request");
     }
+  }
+  if (process_name[0] != 0) {
+    /* The DLL would have to be injected into that process; this implant cannot do it, and launching
+     * rundll32 anyway would report success for work that never reached the target. */
+    LOG_WARN("sideload: remote injection into '%s' is not supported", process_name);
+    return sliver_empty_response_encode(
+        out, "sideload: injecting into another process is not implemented "
+             "(ProcessName must be empty)");
   }
   if (data == NULL || data_len == 0) {
     return sliver_empty_response_encode(out, "sideload: Data is required");
@@ -1305,7 +1343,7 @@ static int handle_sideload(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_buf_init(&captured);
   sliver_buf_init(&stderr_buf);
   /* Which loader exists is a platform fact; src/platform/<os>/sideload.c decides. */
-  loader_rc = sliver_sideload_run(path, entry, &captured, &stderr_buf, &pid, &status);
+  loader_rc = sliver_sideload_run(path, entry, args, &captured, &stderr_buf, &pid, &status);
   (void)remove(path);
   if (loader_rc == SLIVER_SIDELOAD_UNSUPPORTED) {
     sliver_buf_free(&captured);
