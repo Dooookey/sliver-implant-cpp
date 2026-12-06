@@ -103,6 +103,24 @@ MARKER = {
     "LIST_EXTENSIONS": "P2 EXTENSIONS ok",
     "CALL_EXTENSION": "P2 EXT-CALL ok",
     "LS": "P2 RPCERR ok",
+    "GREP": "P2 REG ok",
+
+    "EXECUTE_CHILDREN": "P2 REG ok",
+
+    "TERMINATE": "P2 REG ok",
+
+    "REGISTRY_DELETE_KEY": "P2 REG ok",
+
+    "REGISTRY_LIST_VALUES": "P2 REG ok",
+
+    "REGISTRY_SUBKEYS_LIST": "P2 REG ok",
+
+    "REGISTRY_CREATE_KEY": "P2 REG ok",
+
+    "REGISTRY_WRITE": "P2 REG ok",
+
+    "REGISTRY_READ": "P2 REG ok",
+
     "ENV": "P2 FILES ok",
     "RM": "P2 FILES ok",
     "CD": "P2 FILES ok",

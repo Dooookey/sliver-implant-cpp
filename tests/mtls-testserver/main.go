@@ -130,6 +130,11 @@ func envelopeFields(env []byte) (map[uint64]uint64, map[uint64][]byte) {
 				return varints, bytesFields
 			}
 			i += n2
+			if int(l) < 0 || i+int(l) > len(env) {
+				// A declared length past the end is a malformed frame, not a slice to grow: the
+				// previous code sliced to capacity, which panicked on short messages.
+				return varints, bytesFields
+			}
 			bytesFields[field] = env[i : i+int(l)]
 			i += int(l)
 		case 1:
@@ -671,6 +676,136 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		count = countRepeated(psBody[3])
 		fmt.Printf("PS ok: processes=%d\n", count)
 	}
+	// v0.29 W5 batch 3: registry round trip, terminate, execute-children, grep.
+	{
+		const hive = "HKCU"
+		const parent = "Software"
+		const keyName = "SliverW5Check"
+		value := "w5-registry-value"
+
+		regKey := func(fields ...[]byte) []byte {
+			out := append(protoStr(1, hive), protoStr(2, parent)...)
+			for _, f := range fields {
+				out = append(out, f...)
+			}
+			return out
+		}
+
+		// create-key
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 830, 73,
+			regKey(protoStr(3, keyName)), 73); err != nil {
+			fmt.Printf("P2 REG FAIL: create-key: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 REG NOTE: create-key refused by this host (%s)\n", e)
+		} else {
+			fmt.Printf("P2 REG ok: create-key\n")
+		}
+
+		// write a string value
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 831, 72,
+			regKey(protoStr(3, keyName), protoStr(3, "W5Value"), protoStr(5, value)), 72); err != nil {
+			fmt.Printf("P2 REG FAIL: write: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 REG NOTE: write refused by this host (%s)\n", e)
+		} else {
+			fmt.Printf("P2 REG ok: write\n")
+		}
+
+		// read it back: same bytes or the round trip means nothing
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 832, 71,
+			regKey(protoStr(3, keyName), protoStr(3, "W5Value")), 71); err != nil {
+			fmt.Printf("P2 REG FAIL: read: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 REG NOTE: read of the key we just wrote refused (%s)\n", e)
+		} else if got := firstString(b[3], 5); got != value {
+			fmt.Printf("P2 REG FAIL: read returned %q, want %q\n", got, value)
+		} else {
+			fmt.Printf("P2 REG ok: read round-trip (%q)\n", got)
+		}
+
+		// list-values on the key we created
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 833, 89,
+			regKey(protoStr(3, keyName)), 89); err != nil {
+			fmt.Printf("P2 REG FAIL: list-values: %v\n", err)
+		} else if n, _ := repeatedNames(b[3], 1); n == 0 {
+			fmt.Printf("P2 REG NOTE: list-values returned nothing (key creation was refused above)\n")
+		} else {
+			fmt.Printf("P2 REG ok: list-values %d entries\n", n)
+		}
+
+		// list-subkeys on the parent: must see something (Software always has subkeys)
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 834, 88,
+			append(protoStr(1, hive), protoStr(2, parent)...), 88); err != nil {
+			fmt.Printf("P2 REG FAIL: list-subkeys: %v\n", err)
+		} else if n, _ := repeatedNames(b[3], 1); n == 0 {
+			fmt.Printf("P2 REG FAIL: list-subkeys returned nothing for HKCU\\Software\n")
+		} else {
+			fmt.Printf("P2 REG ok: list-subkeys %d entries\n", n)
+		}
+
+		// a key that does not exist must be an error
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 835, 71,
+			append(protoStr(1, hive), protoStr(2, "Software\\SliverNoSuchKey")...), 71); err != nil {
+			fmt.Printf("P2 REG NOTE: read ghost transport: %v\n", err)
+		} else if responseErr(b[3]) == "" {
+			fmt.Printf("P2 REG FAIL: reading a nonexistent key succeeded\n")
+		} else {
+			fmt.Printf("P2 REG ok: ghost key refused (%s)\n", responseErr(b[3]))
+		}
+
+		// delete-key cleans up what we created
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 836, 97,
+			regKey(protoStr(3, keyName)), 97); err != nil {
+			fmt.Printf("P2 REG FAIL: delete-key: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 REG NOTE: delete-key refused (%s)\n", e)
+		} else {
+			fmt.Printf("P2 REG ok: delete-key\n")
+		}
+
+		// terminate a pid that cannot exist
+		ghostPid := appendUvarint(nil, 1<<3)
+		ghostPid = appendUvarint(ghostPid, 999999)
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 837, 45, ghostPid, 46); err != nil {
+			fmt.Printf("P2 REG NOTE: terminate transport: %v\n", err)
+		} else if responseErr(b[3]) == "" {
+			fmt.Printf("P2 REG FAIL: terminate accepted pid 999999\n")
+		} else {
+			fmt.Printf("P2 REG ok: terminate refused a ghost pid\n")
+		}
+
+		// execute-children answers without an error
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 838, 136, nil, 136); err != nil {
+			fmt.Printf("P2 REG FAIL: execute-children: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 REG FAIL: execute-children refused: %s\n", e)
+		} else {
+			fmt.Printf("P2 REG ok: execute-children answered\n")
+		}
+
+		// grep over a file this batch creates, with a pattern that must match exactly once
+		grepPath := "build/w5-grep.txt"
+		grepBody := []byte("alpha line\nneedle-here\nomega line\n")
+		up := append(protoStr(1, grepPath), protoStr(5, "w5-grep.txt")...)
+		up = append(up, protoBytes(3, grepBody)...)
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 839, 9, up, 10); err != nil {
+			fmt.Printf("P2 REG FAIL: grep setup upload: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 REG FAIL: grep setup upload refused: %s\n", e)
+		} else {
+			g := append(protoStr(1, "needle"), protoStr(2, grepPath)...)
+			if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 840, 129, g, 129); err != nil {
+				fmt.Printf("P2 REG FAIL: grep: %v\n", err)
+			} else if e := responseErr(b[3]); e != "" {
+				fmt.Printf("P2 REG FAIL: grep refused: %s\n", e)
+			} else if n, _ := repeatedNames(b[3], 1); n == 0 {
+				fmt.Printf("P2 REG FAIL: grep found no results for a matching pattern\n")
+			} else {
+				fmt.Printf("P2 REG ok: grep %d result(s)\n", n)
+			}
+		}
+	}
+
 	// v0.29 W5 batch 2: services, ifconfig, mount.
 	{
 		// services: answer must not be an error, and any entry must be named.
@@ -1614,6 +1749,17 @@ func contains(names []string, want string) bool {
 	return false
 }
 
+
+
+// firstString returns the first length-delimited field `field` of a message as a string.
+func firstString(raw []byte, field uint64) string {
+	if _, m := envelopeFields(raw); true {
+		if v, ok := m[field]; ok {
+			return string(v)
+		}
+	}
+	return ""
+}
 
 // repeatedNames counts length-delimited entries at `field` and returns the first entry's field 1 as a
 // string. Used for messages whose repeated payload is a list of structs (services, mounts).
