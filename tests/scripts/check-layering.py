@@ -78,7 +78,10 @@ def main():
         for entry in stale:
             print("  %s" % entry)
     if not unknown and not stale:
-        print("ok: nothing outside the allowlist, no stale entries")
+        if allow:
+            print("ok: nothing outside the allowlist, no stale entries")
+        else:
+            print("ok: no platform conditionals in src/rpc (no allowlist in use)")
         return 0
     return 1
 
