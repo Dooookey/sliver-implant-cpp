@@ -18,3 +18,7 @@ build/
 # SLIVER_EXT_DIR. Neither belongs in the tree.
 /ext-out-test/
 /sliver-ext/
+
+# Python bytecode from the test tools
+__pycache__/
+*.pyc
