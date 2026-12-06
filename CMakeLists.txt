@@ -7,6 +7,9 @@ project(sliver_implant
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 include(SliverOptions)
+# Describe host/target/ABI once; toolchains record SLIVER_TGT_LIBC before this runs.
+include(SliverTargetDetect)
+
 include(SliverWarnings)
 
 # --- HTTP session encoder pin ---------------------------------------------
@@ -258,7 +261,7 @@ if(IMPLANT_CRYPTO)
     src/modes/portfwd.c)
   # A beacon artifact never runs the session scheduler, so drop it (and vice
   # versa is blocked today: the ctest beacon_queue selftest needs beacon.c in
-  # every build). See docs/refactor/25-handoff.md 鎼? F2.
+  # every build). See docs/refactor/25-handoff.md 閹? F2.
   if(SLIVER_BUILD_MODE_BEACON)
     list(REMOVE_ITEM SLIVER_CORE_SOURCES src/modes/session.c)
   endif()
