@@ -427,12 +427,22 @@ func runHTTP(addr, certDir string, useTLS bool, clientPub ed25519.PublicKey, ser
 	}
 }
 
+// Soak knobs (v0.28 W4a). Package-level because the loop lives in handle(), which main only spawns.
+var (
+	soakMinutes  int
+	soakInterval int
+)
+
 func main() {
 	addr := flag.String("addr", "127.0.0.1:9446", "listen address")
 	agePriv := flag.String("age-priv", "", "age private key string the implant uses")
 	outDir := flag.String("out", "build/mtls-fixtures", "fixture directory")
 	emptyCA := flag.Bool("empty-ca", false, "generate the CA with an empty subject/issuer (Sliver style)")
 	beaconMode := flag.Bool("beacon", false, "serve the beacon register/check-in flow instead of the session script")
+
+	flag.IntVar(&soakMinutes, "soak-minutes", 0,
+		"after the checks, keep the session alive this long, issuing ping+ls every interval")
+	flag.IntVar(&soakInterval, "soak-interval", 30, "seconds between soak ticks")
 	httpMode := flag.Bool("http", false, "serve the C2 protocol over plain HTTP instead of mTLS+yamux")
 	httpsMode := flag.Bool("https", false, "serve the C2 protocol over HTTPS (fixture certificate)")
 	flag.Parse()
@@ -940,6 +950,38 @@ closeEnv := makeEnvelope(54, 23, appendUvarint(appendUvarint(nil, 8<<3), tunnel)
 	 * the first round (full RPC script + shell) keeps its coverage. */
 	p0Checks(sess, serverPriv, serverPub, clientPub, round)
 	p2Checks(sess, serverPriv, serverPub, clientPub, round)
+	// --- v0.28 W4a: soak ------------------------------------------------------------------
+	// A leak shows up as monotonic growth across hundreds of ticks, which no short test can see.
+	// The peer drives the traffic because it is the only component that speaks the protocol; the
+	// harness samples the implant's RSS and handle count while this loop runs.
+	if soakMinutes > 0 {
+		deadline := time.Now().Add(time.Duration(soakMinutes) * time.Minute)
+		tick := 0
+		fmt.Printf("SOAK begin: %d min, every %d s (sampling should start after warm-up)\n",
+			soakMinutes, soakInterval)
+		for time.Now().Before(deadline) {
+			tick++
+			nonce := uint64(70000 + tick)
+			pingBody := appendUvarint(appendUvarint(nil, 1<<3), nonce) // Ping{Nonce}
+			if body, err := rpcCallRaw(sess, serverPriv, serverPub, clientPub,
+				uint64(20000+tick), 3, pingBody, 3); err != nil {
+				fmt.Printf("SOAK tick %d FAIL ping: %v\n", tick, err)
+				break
+			} else if v, _ := envelopeFields(body); v[1] != nonce {
+				fmt.Printf("SOAK tick %d FAIL ping: nonce %d, want %d\n", tick, v[1], nonce)
+				break
+			}
+			if _, err := rpcCallRaw(sess, serverPriv, serverPub, clientPub, uint64(30000+tick), 5,
+				protoSub(1, []byte(".")), 6); err != nil {
+				fmt.Printf("SOAK tick %d FAIL ls: %v\n", tick, err)
+				break
+			}
+			fmt.Printf("SOAK tick %d ok\n", tick)
+			time.Sleep(time.Duration(soakInterval) * time.Second)
+		}
+		fmt.Printf("SOAK done: %d tick(s)\n", tick)
+	}
+
 	dsp := newRouter(sess)
 	execwConcurrencyCheck(dsp, sess, serverPriv, serverPub, clientPub, round)
 	if round >= 2 {

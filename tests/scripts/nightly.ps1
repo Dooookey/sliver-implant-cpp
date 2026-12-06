@@ -21,6 +21,9 @@ param(
   # in v0.23 has never reproduced (30 consecutive clean runs), so this belongs in the nightly
   # rather than in the gate: repetition is cheap here and it keeps the gate short.
   [int]$SoakRepeat = 0,
+  # v0.28 W4a: minutes to keep one implant session busy after the gate (0 = skip). The gate stays
+  # short on purpose; a leak needs hundreds of ticks, which only a nightly can afford.
+  [int]$ImplantSoakMinutes = 30,
   [int]$BasePort = 0
 )
 $ErrorActionPreference = "Continue"
@@ -70,7 +73,27 @@ try {
   if ($SoakRepeat -gt 0) {
     $dnsLog = Join-Path (Split-Path -Parent $log) "nightly-dns-soak.log"
     Remove-Item -Force $dnsLog -ErrorAction SilentlyContinue
-    $dnsFails = 0
+    # --- implant soak (v0.28 W4a) -------------------------------------------------------------
+  $implantSoakText = "skipped"
+  $implantSoakOk = $true
+  if ($ImplantSoakMinutes -gt 0) {
+    $soakLog = Join-Path (Split-Path -Parent $log) "nightly-implant-soak.log"
+    Remove-Item -Force $soakLog -ErrorAction SilentlyContinue
+    $soakArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                  ".\tests\scripts\inject-config-selftest.ps1",
+                  "-Port", ($BasePort + 300), "-SoakMinutes", "$ImplantSoakMinutes",
+                  "-SoakInterval", "30", "-SoakWarmupSeconds", "60")
+    $soakProc = Start-Process -FilePath "powershell" -ArgumentList $soakArgs -NoNewWindow -Wait -PassThru `
+      -RedirectStandardOutput $soakLog -RedirectStandardError "$soakLog.err"
+    $verdictLine = (Get-Content $soakLog -ErrorAction SilentlyContinue |
+      Select-String -Pattern "soak samples:|SOAK ok|SOAK LEAK" | Select-Object -Last 2 |
+      ForEach-Object { $_.Line.Trim() }) -join " | "
+    $implantSoakOk = ($soakProc.ExitCode -eq 0)
+    $implantSoakText = if ($verdictLine) { $verdictLine } else { "no verdict (see $soakLog)" }
+    if (-not $implantSoakOk) { $failed = "$failed; implant soak FAILED" }
+  }
+
+  $dnsFails = 0
     for ($i = 1; $i -le $SoakRepeat; $i++) {
       Get-Process sliver-server, gzipfix, mockdns -ErrorAction SilentlyContinue |
         Stop-Process -Force -ErrorAction SilentlyContinue
@@ -116,9 +139,9 @@ try {
     if ($results) { $soakText = $results } else { $soakText = "no-result (see $soakLog)" }
   }
 
-  $verdict = if ($gateOk -and $soakOk -and ($dnsFails -eq 0)) { "PASS" } else { "FAIL" }
-  $line = "{0}  {1}  gates={2}  soak={3}  dns={4}  port={5}" -f $stamp, $verdict,
-    $(if ($gateOk) { "ok" } else { $failed }), $soakText, $dnsText, $BasePort
+  $verdict = if ($gateOk -and $soakOk -and ($dnsFails -eq 0) -and $implantSoakOk) { "PASS" } else { "FAIL" }
+  $line = "{0}  {1}  gates={2}  soak={3}  dns={4}  implant={5}  port={6}" -f $stamp, $verdict,
+    $(if ($gateOk) { "ok" } else { $failed }), $soakText, $dnsText, $implantSoakText, $BasePort
   Add-Content -Path $log -Value $line
   Write-Host $line
   if ($verdict -eq "FAIL") { exit 1 }
