@@ -78,6 +78,13 @@ if(MSVC)
   add_compile_options("/Gy" "/Gw")
   add_link_options("/OPT:REF" "/OPT:ICF")
 
+  # Reproducibility: /Brepro replaces the PE header timestamp with a hash of the inputs, which is the
+  # single largest source of "same source, different bytes". It is unconditional because it changes no
+  # semantics - with identical inputs the artifact is identical, and with different inputs it differs
+  # anyway. Both compilers accept the spelling; /pathmap (below) is the one only real MSVC accepts.
+  add_compile_options("/Brepro")
+  add_link_options("/Brepro")
+
   if(IMPLANT_LTO)
     if(_sliver_is_real_msvc)
       add_compile_options("/GL")
@@ -101,6 +108,20 @@ if(MSVC)
 else()
   add_compile_options("-ffunction-sections" "-fdata-sections")
   add_link_options("-Wl,--gc-sections")
+
+  # MinGW writes a timestamp into the PE header; --no-insert-timestamp is the documented way to make
+  # two identical builds produce identical bytes. It has no effect on ELF, so it is guarded by the
+  # target OS rather than by the compiler.
+  # WIN32, not SLIVER_TGT_OS: SliverOptions is included before SliverTargetDetect, so the latter is
+  # still empty here. WIN32 comes from CMAKE_SYSTEM_NAME, which the toolchain file has already set -
+  # including for cross builds, which is exactly the case that needs this flag.
+  if(WIN32)
+    add_link_options("-Wl,--no-insert-timestamp")
+  endif()
+
+  # Absolute paths end up in the artifact through __FILE__ and assertion strings; mapping them to a
+  # fixed prefix keeps two builds on different checkouts comparable.
+  add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/src")
   # A shared library must stay dynamic; a standalone implant must not depend on
   # the target's glibc version, so link it statically.
   if(IMPLANT_STATIC_LINK AND IMPLANT_FORMAT STREQUAL "exe")
