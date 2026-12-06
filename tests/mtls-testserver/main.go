@@ -671,6 +671,26 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		count = countRepeated(psBody[3])
 		fmt.Printf("PS ok: processes=%d\n", count)
 	}
+	// v0.29 W2: ps must fill Owner and CmdLine. A count-only check cannot see the old defect, where
+	// the command succeeded and returned blank columns.
+	if _, psBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 49, 18, nil, 19); err != nil {
+		fmt.Printf("P2 PS-FIELDS FAIL: second call: %v\n", err)
+	} else {
+		owners, cmds, archs, total := psFieldStats(psBody[3])
+		if total == 0 {
+			fmt.Printf("P2 PS-FIELDS FAIL: no processes returned\n")
+		} else if owners == 0 {
+			fmt.Printf("P2 PS-FIELDS FAIL: no owner in %d processes\n", total)
+		} else if cmds == 0 {
+			fmt.Printf("P2 PS-FIELDS FAIL: no command line in %d processes\n", total)
+		} else if archs == 0 {
+			fmt.Printf("P2 PS-FIELDS FAIL: no architecture in %d processes\n", total)
+		} else {
+			fmt.Printf("P2 PS-FIELDS ok: %d/%d owners, %d/%d cmdlines, %d/%d archs\n",
+				owners, total, cmds, total, archs, total)
+		}
+	}
+
 	if _, envBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 47, 66, nil, 67); err != nil {
 		log.Printf("env failed: %v", err)
 	} else {
@@ -1048,6 +1068,86 @@ func reconfigureReconnect(sess *yamux.Session, priv ed25519.PrivateKey, pub, cli
 // acceptCount counts accepted connections; the harness waits on it instead of guessing how
 // long a reconnect will take (v0.28 W4a C3).
 var acceptCount int32
+
+
+// psFieldStats walks Ps.Processes (repeated ProcessInfo) and counts how many entries carry a
+// non-empty Owner (field 4), CmdLine (field 6) and Arch (field 7).
+func psFieldStats(ps []byte) (owners, cmds, archs, total int) {
+	i := 0
+	for i < len(ps) {
+		key, n := binary.Uvarint(ps[i:])
+		if n <= 0 {
+			break
+		}
+		i += n
+		field, wire := key>>3, key&7
+		if wire != 2 {
+			if wire == 0 {
+				_, n2 := binary.Uvarint(ps[i:])
+				if n2 <= 0 {
+					break
+				}
+				i += n2
+			}
+			continue
+		}
+		l, n2 := binary.Uvarint(ps[i:])
+		if n2 <= 0 {
+			break
+		}
+		i += n2
+		if i+int(l) > len(ps) {
+			break
+		}
+		entry := ps[i : i+int(l)]
+		i += int(l)
+		if field != 1 {
+			continue
+		}
+		total++
+		j := 0
+		for j < len(entry) {
+			k, kn := binary.Uvarint(entry[j:])
+			if kn <= 0 {
+				break
+			}
+			j += kn
+			f, w := k>>3, k&7
+			if w != 2 {
+				if w == 0 {
+					_, jn := binary.Uvarint(entry[j:])
+					if jn <= 0 {
+						break
+					}
+					j += jn
+				}
+				continue
+			}
+			sl, sn := binary.Uvarint(entry[j:])
+			if sn <= 0 {
+				break
+			}
+			j += sn
+			if j+int(sl) > len(entry) {
+				break
+			}
+			val := entry[j : j+int(sl)]
+			j += int(sl)
+			if len(val) == 0 {
+				continue
+			}
+			switch f {
+			case 4:
+				owners++
+			case 6:
+				cmds++
+			case 7:
+				archs++
+			}
+		}
+	}
+	return owners, cmds, archs, total
+}
 
 // sessionRounds counts completed session scripts (see the kill check in handle).
 var sessionRounds int32

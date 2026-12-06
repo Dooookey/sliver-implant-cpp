@@ -21,6 +21,132 @@
 #define SLIVER_MAX_PROCS 4096
 #define SLIVER_MAX_ENV 1024
 
+/* --- per-process fields --------------------------------------------------- */
+
+/* Token user of a process as "DOMAIN\user". An unreadable token is normal (protected processes,
+ * lower integrity), so this returns 0 and leaves `out` untouched instead of failing the whole call. */
+static int proc_owner(DWORD pid, char *out, size_t cap) {
+  HANDLE proc;
+  HANDLE token;
+  TOKEN_USER *user = NULL;
+  DWORD size = 0;
+  char domain[256];
+  char name[256];
+  DWORD domain_len = sizeof(domain);
+  DWORD name_len = sizeof(name);
+  SID_NAME_USE use;
+  int ok = 0;
+
+  proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (proc == NULL) {
+    return 0;
+  }
+  if (!OpenProcessToken(proc, TOKEN_QUERY, &token)) {
+    (void)CloseHandle(proc);
+    return 0;
+  }
+  (void)GetTokenInformation(token, TokenUser, NULL, 0, &size);
+  if (size > 0) {
+    user = (TOKEN_USER *)malloc(size);
+  }
+  if (user != NULL && GetTokenInformation(token, TokenUser, user, size, &size)) {
+    if (LookupAccountSidA(NULL, user->User.Sid, name, &name_len, domain, &domain_len, &use)) {
+      if (domain[0] != 0) {
+        (void)snprintf(out, cap, "%s\\%s", domain, name);
+      } else {
+        (void)snprintf(out, cap, "%s", name);
+      }
+      ok = 1;
+    }
+  }
+  free(user);
+  (void)CloseHandle(token);
+  (void)CloseHandle(proc);
+  return ok;
+}
+
+/* "x86" / "x64" for that process. A WOW64 process on a 64-bit host is 32-bit; on a 32-bit host
+ * everything is. An unreadable process answers "?" rather than the implant's own architecture. */
+static const char *proc_arch(DWORD pid) {
+  HANDLE proc;
+  BOOL wow64 = FALSE;
+  SYSTEM_INFO si;
+
+  proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (proc == NULL) {
+    return "?";
+  }
+  if (!IsWow64Process(proc, &wow64)) {
+    (void)CloseHandle(proc);
+    return "?";
+  }
+  (void)CloseHandle(proc);
+  if (wow64) {
+    return "x86";
+  }
+  GetNativeSystemInfo(&si);
+  return si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ? "x64" : "x86";
+}
+
+/* Command line from the target's PEB. NtQueryInformationProcess is used because it needs no symbol
+ * lookups and has been stable for two decades; failure is expected for protected processes. */
+typedef struct {
+  LONG ExitStatus;
+  PVOID PebBaseAddress;
+  ULONG_PTR AffinityMask;
+  LONG BasePriority;
+  ULONG_PTR UniqueProcessId;
+  ULONG_PTR InheritedFromUniqueProcessId;
+} proc_basic_info_t;
+
+typedef long(NTAPI *nt_query_info_fn)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+
+static void proc_cmdline(DWORD pid, char *out, size_t cap) {
+  static nt_query_info_fn query = NULL;
+  static int resolved = 0;
+  HANDLE proc;
+  proc_basic_info_t info;
+  ULONG got = 0;
+  ULONG_PTR params_ptr = 0;
+  USHORT len = 0;
+  ULONG_PTR buf_ptr = 0;
+  size_t bytes;
+
+  if (!resolved) {
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    if (ntdll != NULL) {
+      query = (nt_query_info_fn)(void *)GetProcAddress(ntdll, "NtQueryInformationProcess");
+    }
+    resolved = 1;
+  }
+  if (query == NULL) {
+    return;
+  }
+  proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+  if (proc == NULL) {
+    return;
+  }
+  memset(&info, 0, sizeof(info));
+  if (query(proc, 0 /* ProcessBasicInformation */, &info, sizeof(info), &got) == 0 &&
+      info.PebBaseAddress != NULL) {
+    /* PEB->ProcessParameters is the 4th pointer-sized field after the PEB header */
+    if (ReadProcessMemory(proc, (PBYTE)info.PebBaseAddress + 0x20, &params_ptr, sizeof(params_ptr),
+                          NULL) &&
+        params_ptr != 0) {
+      /* RTL_USER_PROCESS_PARAMETERS: CommandLine is UNICODE_STRING at offset 0x70 */
+      if (ReadProcessMemory(proc, (PBYTE)params_ptr + 0x70, &len, sizeof(len), NULL) &&
+          ReadProcessMemory(proc, (PBYTE)params_ptr + 0x78, &buf_ptr, sizeof(buf_ptr), NULL) &&
+          len > 0 && buf_ptr != 0) {
+        bytes = len < (cap - 1) * sizeof(WCHAR) ? len : (cap - 1) * sizeof(WCHAR);
+        if (ReadProcessMemory(proc, (PVOID)buf_ptr, out, bytes, NULL)) {
+          out[bytes] = 0;
+        }
+      }
+    }
+  }
+  (void)CloseHandle(proc);
+}
+
 int sliver_proc_list(sliver_proc_t **out, size_t *count) {
   HANDLE snap;
   PROCESSENTRY32 pe;
@@ -58,7 +184,9 @@ int sliver_proc_list(sliver_proc_t **out, size_t *count) {
         }
       }
       (void)snprintf(procs[n].arch, sizeof(procs[n].arch), "%s",
-                     sizeof(void *) == 8 ? "x64" : "x86");
+                     proc_arch((DWORD)pe.th32ProcessID));
+      (void)proc_owner((DWORD)pe.th32ProcessID, procs[n].owner, sizeof(procs[n].owner));
+      proc_cmdline((DWORD)pe.th32ProcessID, procs[n].cmdline, sizeof(procs[n].cmdline));
       n++;
     } while (Process32Next(snap, &pe));
   }

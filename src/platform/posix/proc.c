@@ -9,6 +9,7 @@
 #include "sliver/proc.h"
 
 #include <dirent.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,34 @@ static int read_file_line(const char *path, char *buf, size_t cap) {
   (void)fclose(f);
   buf[strcspn(buf, "\r\n")] = '\0';
   return 0;
+}
+
+/* Architecture of another process, from the ELF header of its executable.
+ * EI_CLASS sits at offset 4: 1 = ELFCLASS32, 2 = ELFCLASS64. An unreadable or non-ELF target answers
+ * "?" rather than a guess - a wrong arch is worse than a missing one. */
+static const char *proc_arch(long pid) {
+  char path[64];
+  unsigned char hdr[5];
+  FILE *f;
+  size_t got;
+
+  (void)snprintf(path, sizeof(path), "/proc/%ld/exe", pid);
+  f = fopen(path, "rb");
+  if (f == NULL) {
+    return "?";
+  }
+  got = fread(hdr, 1, sizeof(hdr), f);
+  (void)fclose(f);
+  if (got < sizeof(hdr) || hdr[0] != 0x7f || hdr[1] != 'E' || hdr[2] != 'L' || hdr[3] != 'F') {
+    return "?";
+  }
+  if (hdr[4] == 1) {
+    return "x86";
+  }
+  if (hdr[4] == 2) {
+    return "x64";
+  }
+  return "?";
 }
 
 int sliver_proc_list(sliver_proc_t **out, size_t *count) {
@@ -84,7 +113,17 @@ int sliver_proc_list(sliver_proc_t **out, size_t *count) {
     }
     (void)snprintf(path, sizeof(path), "/proc/%ld", pid);
     if (stat(path, &st) == 0) {
-      (void)snprintf(procs[n].owner, sizeof(procs[n].owner), "%d", (int)st.st_uid);
+      /* Report the account name, not the number: every other column is readable, and "1000" forces
+       * the operator to do the lookup. Keep the number when the account is gone. */
+      struct passwd pw;
+      struct passwd *found = NULL;
+      char pwbuf[1024];
+      if (getpwuid_r(st.st_uid, &pw, pwbuf, sizeof(pwbuf), &found) == 0 && found != NULL &&
+          found->pw_name != NULL) {
+        (void)snprintf(procs[n].owner, sizeof(procs[n].owner), "%s", found->pw_name);
+      } else {
+        (void)snprintf(procs[n].owner, sizeof(procs[n].owner), "%d", (int)st.st_uid);
+      }
     }
     {
       char cmd[512];
@@ -103,7 +142,9 @@ int sliver_proc_list(sliver_proc_t **out, size_t *count) {
         (void)snprintf(procs[n].cmdline, sizeof(procs[n].cmdline), "%s", cmd);
       }
     }
-    (void)snprintf(procs[n].arch, sizeof(procs[n].arch), "%s", sizeof(void *) == 8 ? "x64" : "x86");
+    /* The ELF class of that process's executable, not the implant's own architecture: on a mixed
+     * 32/64-bit host the old answer was wrong for every process that was not our size. */
+    (void)snprintf(procs[n].arch, sizeof(procs[n].arch), "%s", proc_arch(pid));
     n++;
   }
   (void)closedir(dir);

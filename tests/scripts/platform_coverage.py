@@ -141,6 +141,12 @@ def main():
             verdict = "委托（worker/其他单元）" if delegated else "共享逻辑（无平台差异）"
         elif w_state == "impl" and p_state == "impl":
             verdict = "双平台实现"
+        elif "impl" in (w_state, p_state) and "stub" in (w_state, p_state):
+            # One side really implements it and the other cannot (screenshot needs a display;
+            # injection needs a target we can write to). That is a platform fact, not a gap -
+            # calling it "needs work" was wrong and hid the difference between "missing" and
+            # "correctly refused on this platform".
+            verdict = "平台专属（另一侧合理拒绝）"
         elif "missing" in (w_state, p_state):
             verdict = "**需补（平台缺失）**"
         elif "stub" in (w_state, p_state):
