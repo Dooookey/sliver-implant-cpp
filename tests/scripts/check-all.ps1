@@ -20,15 +20,26 @@ param(
 )
 $ErrorActionPreference = "Continue"
 
-# The host may restrict %TEMP% for child processes (observed: MSBuild cannot create its
-# PostBuildEvent batch file, and cmake -S dies with MSB6003). Point the build at a directory
-# inside the workspace so the gate does not depend on the system temp being writable.
-$gateTmp = Join-Path $root "build\tmp"
+
+
+# $repo has to exist before anything derives a path from it. It used to be defined below this block,
+# so Join-Path received $null and the TEMP assignment silently never happened - the gate then ran with
+# the system temp, which this host denies to child processes, and every stub step failed inside
+# MSBuild with "Failed to run MSBuild command to get the value of VCTargetsPath".
+$repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+
+# The host may restrict %TEMP% for child processes (observed: MSBuild cannot create its PostBuildEvent
+# batch file, and cmake -S dies with MSB6003). Point the build at a directory inside the workspace so
+# the gate does not depend on the system temp being writable.
+$gateTmp = Join-Path $repo "build\tmp"
 New-Item -ItemType Directory -Force -Path $gateTmp | Out-Null
 $env:TEMP = $gateTmp
 $env:TMP = $gateTmp
-$repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-Push-Location $repo
+
+# MSBuild keeps worker nodes alive between invocations. A reused node carries the environment of
+# whoever started it, including TEMP, so a node started from another shell writes to a temp path this
+# host denies. Disabling reuse keeps the gate deterministic.
+$env:MSBUILDDISABLENODEREUSE = "1"
 $failures = New-Object System.Collections.Generic.List[string]
 
 function Test-PortBusy([int]$port, [string]$proto) {
