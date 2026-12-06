@@ -41,4 +41,14 @@ int handle_unsetenv(const sliver_envelope_t *req, sliver_buf_t *out);
 /* --- service start (dispatch.c, neutralised in v0.28 W1) --- */
 int handle_start_service(const sliver_envelope_t *req, sliver_buf_t *out);
 
+/* --- exec / chown / memfiles / kill (src/rpc/exec_rpc.c) --- */
+int handle_execute_windows_async_entry(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_chown(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_memfiles_unsupported(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_kill_session(const sliver_envelope_t *req, sliver_buf_t *out);
+
+/* Async replies (worker threads) go through this instead of reaching for dispatch.c's static
+ * sender: a handler that finishes on another thread must not link against internal state. */
+int sliver_rpc_send_async(uint64_t envelope_id, uint32_t msg_type, const void *data, size_t len);
+
 #endif

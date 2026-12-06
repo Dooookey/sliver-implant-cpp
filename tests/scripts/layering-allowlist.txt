@@ -9,6 +9,7 @@ src/rpc/dispatch.c:handle_execute_children
 src/rpc/dispatch.c:handle_grep_v2
 src/rpc/dispatch.c:handle_migrate
 src/rpc/dispatch.c:handle_ping_impl
+src/rpc/dispatch.c:handle_reconfigure
 src/rpc/dispatch.c:handle_reg_read_hive
 src/rpc/dispatch.c:handle_screenshot
 src/rpc/dispatch.c:handle_sideload
@@ -20,4 +21,3 @@ src/rpc/dispatch.c:write_temp_payload
 src/rpc/handlers/ext.c:<file scope>
 src/rpc/handlers/ext.c:ext_dir
 src/rpc/handlers/token.c:<file scope>
-src/rpc/dispatch.c:handle_reconfigure

@@ -278,6 +278,7 @@ list(APPEND SLIVER_CORE_SOURCES src/rpc/handlers/ext.c)
 list(APPEND SLIVER_CORE_SOURCES src/rpc/handlers/token.c)
 list(APPEND SLIVER_CORE_SOURCES src/rpc/registry_rpc.c)
 list(APPEND SLIVER_CORE_SOURCES src/rpc/services_rpc.c)
+list(APPEND SLIVER_CORE_SOURCES src/rpc/exec_rpc.c)
 
 add_library(sliver_core STATIC ${SLIVER_CORE_SOURCES} "${SLIVER_GEN_DIR}/implant_secrets.c"
     "${SLIVER_GEN_DIR}/implant_http_c2.c")
