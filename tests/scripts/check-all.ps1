@@ -1,4 +1,4 @@
-# tests/scripts/check-all.ps1 - one command that reproduces the release gate.
+﻿# tests/scripts/check-all.ps1 - one command that reproduces the release gate.
 #
 #   .\tests\scripts\check-all.ps1                 # ctest + three harnesses + size gate
 #   .\tests\scripts\check-all.ps1 -WithSoak       # also runs a short four-channel soak
@@ -250,6 +250,14 @@ if (-not $SkipPosix) {
       & wsl.exe -- bash -lc "cmake -S /mnt/d/GOPATH/src/C2/sliver/implant-cpp -B /tmp/werr -DIMPLANT_WERROR=ON >/dev/null 2>&1 && cmake --build /tmp/werr -j8 >/dev/null 2>&1"
     }
   }
+}
+
+# Build-channel matrix: proves each toolchain still produces the right artifact kind. Runs the
+# "quick" profile (one channel per host) so the gate stays affordable - the full matrix belongs to
+# nightly.ps1. A missing tool is SKIP, not failure: a gate that fails because a developer lacks zig
+# teaches people to ignore the gate.
+Step "build-channel matrix (quick)" {
+  & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\verify-build-matrix.ps1 -Profile quick
 }
 
 if ($WithSoak) {

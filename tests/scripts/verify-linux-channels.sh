@@ -5,6 +5,19 @@
 # Channels: native gcc, native clang, native musl, MinGW (-> Windows PE), aarch64 cross.
 # Each one is checked by artifact SHAPE, not just exit code: a toolchain that quietly emits the
 # host format still exits 0 and only fails later, on the target.
+# --only=<name,name> limits the run to the named channels (used by the gate, which cannot afford all
+# five). Unknown names are reported rather than silently ignored.
+ONLY=""
+for arg in "$@"; do
+  case "$arg" in
+    --only=*) ONLY="${arg#--only=}" ;;
+  esac
+done
+selected() {
+  [ -z "$ONLY" ] && return 0
+  case ",$ONLY," in *",$1,"*) return 0 ;; *) return 1 ;; esac
+}
+
 set -u
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$SRC" || exit 1
@@ -22,6 +35,7 @@ artifact_of() {
 
 run_channel() {
   local name="$1"; shift
+  if ! selected "$name"; then return; fi
   local dir="$OUT/$name"
   printf '\n=== %s ===\n' "$name"
   if ! cmake -S . -B "$dir" -G Ninja -DBUILD_TESTING=OFF "$@" >"$OUT/$name.cfg.log" 2>&1; then
