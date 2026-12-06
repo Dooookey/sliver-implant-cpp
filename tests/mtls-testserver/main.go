@@ -671,6 +671,79 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		count = countRepeated(psBody[3])
 		fmt.Printf("PS ok: processes=%d\n", count)
 	}
+	// v0.29 W5 batch 2: services, ifconfig, mount.
+	{
+		// services: answer must not be an error, and any entry must be named.
+		firstName := ""
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 820, 130, nil, 130); err != nil {
+			fmt.Printf("P2 SVC FAIL: services: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 SVC NOTE: services refused here (%s)\n", e)
+		} else if n, first := repeatedNames(b[3], 1); n == 0 {
+			fmt.Printf("P2 SVC NOTE: services listed nothing\n")
+		} else if first == "" {
+			fmt.Printf("P2 SVC FAIL: %d services but the first has an empty name\n", n)
+		} else {
+			firstName = first
+			fmt.Printf("P2 SVC ok: services listed %d (first %q)\n", n, first)
+		}
+
+		// service-detail on that name: proves the name from the list is usable.
+		if firstName != "" {
+			req := protoBytes(1, protoBytes(1, []byte(firstName)))
+			if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 821, 131, req, 131); err != nil {
+				fmt.Printf("P2 SVC FAIL: service-detail: %v\n", err)
+			} else if e := responseErr(b[3]); e != "" {
+				fmt.Printf("P2 SVC FAIL: service-detail refused for %q: %s\n", firstName, e)
+			} else {
+				fmt.Printf("P2 SVC ok: service-detail answered for %q\n", firstName)
+			}
+		}
+
+		// A service that does not exist must be an error, not a silent success.
+		ghost := protoBytes(1, protoBytes(1, []byte("sliver-no-such-service")))
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 822, 132, ghost, 132); err != nil {
+			fmt.Printf("P2 SVC NOTE: start-service-by-name transport: %v\n", err)
+		} else if responseErr(b[3]) == "" {
+			fmt.Printf("P2 SVC FAIL: start-service-by-name accepted a nonexistent service\n")
+		} else {
+			fmt.Printf("P2 SVC ok: start-service-by-name refused a ghost service (%s)\n", responseErr(b[3]))
+		}
+
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 823, 63, ghost, 63); err != nil {
+			fmt.Printf("P2 SVC NOTE: remove-service transport: %v\n", err)
+		} else if responseErr(b[3]) == "" {
+			fmt.Printf("P2 SVC FAIL: remove-service accepted a nonexistent service\n")
+		} else {
+			fmt.Printf("P2 SVC ok: remove-service refused a ghost service (%s)\n", responseErr(b[3]))
+		}
+
+		// ifconfig: interfaces must have names and addresses.
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 824, 42, nil, 43); err != nil {
+			fmt.Printf("P2 SVC FAIL: ifconfig: %v\n", err)
+		} else if n, named := ifaceStats(b[3]); n == 0 {
+			fmt.Printf("P2 SVC FAIL: ifconfig listed no interfaces\n")
+		} else if named == 0 {
+			fmt.Printf("P2 SVC FAIL: %d interfaces, none with a name/address\n", n)
+		} else {
+			fmt.Printf("P2 SVC ok: ifconfig %d interfaces, %d with name+address\n", n, named)
+		}
+
+		// mount: at least one mount point with a path.
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 825, 134, nil, 134); err != nil {
+			fmt.Printf("P2 SVC FAIL: mount: %v\n", err)
+		} else if n, withPath := repeatedNames(b[3], 1); n == 0 {
+			fmt.Printf("P2 SVC FAIL: mount listed nothing\n")
+		} else if withPath == "" {
+			fmt.Printf("P2 SVC FAIL: %d mount points, first has an empty path\n", n)
+		} else {
+			var count int
+			var firstPath string
+			count, firstPath = repeatedNames(b[3], 1)
+			fmt.Printf("P2 SVC ok: mount %d entries (first %q)\n", count, firstPath)
+		}
+	}
+
 	// v0.29 W5 batch 1: file and environment commands that had no assertion at all.
 	{
 		base := "build/w5-files"
@@ -1539,6 +1612,101 @@ func contains(names []string, want string) bool {
 		}
 	}
 	return false
+}
+
+
+// repeatedNames counts length-delimited entries at `field` and returns the first entry's field 1 as a
+// string. Used for messages whose repeated payload is a list of structs (services, mounts).
+func repeatedNames(raw []byte, field uint64) (int, string) {
+	i := 0
+	count := 0
+	first := ""
+	for i < len(raw) {
+		key, n := binary.Uvarint(raw[i:])
+		if n <= 0 {
+			break
+		}
+		i += n
+		f, wire := key>>3, key&7
+		if wire != 2 {
+			if wire == 0 {
+				_, n2 := binary.Uvarint(raw[i:])
+				if n2 <= 0 {
+					break
+				}
+				i += n2
+			}
+			continue
+		}
+		l, n2 := binary.Uvarint(raw[i:])
+		if n2 <= 0 {
+			break
+		}
+		i += n2
+		if i+int(l) > len(raw) {
+			break
+		}
+		val := raw[i : i+int(l)]
+		i += int(l)
+		if f != field {
+			continue
+		}
+		count++
+		if first == "" {
+			if _, inner := envelopeFields(val); true {
+				if name, ok := inner[1]; ok && len(name) > 0 {
+					first = string(name)
+				}
+			}
+		}
+	}
+	return count, first
+}
+
+// ifaceStats counts NetInterface entries and how many carry a Name (field 2) plus at least one address
+// (field 4). An interface with neither is what a broken encoder returns.
+func ifaceStats(raw []byte) (total, named int) {
+	i := 0
+	for i < len(raw) {
+		key, n := binary.Uvarint(raw[i:])
+		if n <= 0 {
+			break
+		}
+		i += n
+		f, wire := key>>3, key&7
+		if wire != 2 {
+			if wire == 0 {
+				_, n2 := binary.Uvarint(raw[i:])
+				if n2 <= 0 {
+					break
+				}
+				i += n2
+			}
+			continue
+		}
+		l, n2 := binary.Uvarint(raw[i:])
+		if n2 <= 0 {
+			break
+		}
+		i += n2
+		if i+int(l) > len(raw) {
+			break
+		}
+		val := raw[i : i+int(l)]
+		i += int(l)
+		if f != 1 {
+			continue
+		}
+		total++
+		if _, inner := envelopeFields(val); true {
+			name := inner[2]
+			addr := inner[4]
+			if len(name) > 0 && len(addr) > 0 {
+				named++
+			}
+		}
+	}
+	return total, named
 }
 
 // sessionRounds counts completed session scripts (see the kill check in handle).

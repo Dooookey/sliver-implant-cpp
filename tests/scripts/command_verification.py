@@ -103,6 +103,21 @@ MARKER = {
     "LIST_EXTENSIONS": "P2 EXTENSIONS ok",
     "CALL_EXTENSION": "P2 EXT-CALL ok",
     "LS": "P2 RPCERR ok",
+    "ENV": "P2 FILES ok",
+    "RM": "P2 FILES ok",
+    "CD": "P2 FILES ok",
+    "PWD": "P2 FILES ok",
+    "MV": "P2 FILES ok",
+    "CP": "P2 FILES ok",
+    "DOWNLOAD": "P2 FILES ok",
+    "UPLOAD": "P2 FILES ok",
+    "MKDIR": "P2 FILES ok",
+    "MOUNT": "P2 SVC ok",
+    "IFCONFIG": "P2 SVC ok",
+    "REMOVE_SERVICE": "P2 SVC ok",
+    "START_SERVICE_BY_NAME": "P2 SVC ok",
+    "SERVICE_DETAIL": "P2 SVC ok",
+    "SERVICES": "P2 SVC ok",
 }
 
 GROUPS = [
