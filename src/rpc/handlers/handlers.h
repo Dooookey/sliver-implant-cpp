@@ -51,4 +51,8 @@ int handle_kill_session(const sliver_envelope_t *req, sliver_buf_t *out);
  * sender: a handler that finishes on another thread must not link against internal state. */
 int sliver_rpc_send_async(uint64_t envelope_id, uint32_t msg_type, const void *data, size_t len);
 
+/* --- procdump + reconfigure (src/rpc/misc_rpc.c) --- */
+int handle_procdump(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_reconfigure(const sliver_envelope_t *req, sliver_buf_t *out);
+
 #endif

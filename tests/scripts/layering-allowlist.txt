@@ -4,15 +4,11 @@
 # this file and let check-layering.py run as a normal gate step.
 src/rpc/dispatch.c:<file scope>
 src/rpc/dispatch.c:handle_execute_assembly
-src/rpc/dispatch.c:handle_execute_children
 src/rpc/dispatch.c:handle_grep_v2
 src/rpc/dispatch.c:handle_migrate
 src/rpc/dispatch.c:handle_ping_impl
-src/rpc/dispatch.c:handle_reconfigure
 src/rpc/dispatch.c:handle_reg_read_hive
-src/rpc/dispatch.c:handle_screenshot
 src/rpc/dispatch.c:handle_sideload
-src/rpc/dispatch.c:handle_spawn_dll
 src/rpc/dispatch.c:handle_ssh_command
 src/rpc/dispatch.c:path_looks_mangled
 src/rpc/handlers/ext.c:<file scope>
