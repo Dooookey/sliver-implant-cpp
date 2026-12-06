@@ -5,6 +5,8 @@
 
 #include "sliver/tempfile.h"
 
+#include <windows.h> /* GetTickCount */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

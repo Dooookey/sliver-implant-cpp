@@ -33,7 +33,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "sliver/os.h" /* per-OS standard headers */
+#include "sliver/os.h"
+#include "sliver/osname.h" /* per-OS standard headers */
 
 /* --- v0.22 W5: extension registry (G4.1) and call stub (G4.2) -----------
  *
@@ -98,6 +99,46 @@ static int ext_dir(char *out, size_t cap) {
 }
 
 /* A name becomes a file name, so anything that can escape the directory is refused. */
+/* The OS field is a list ("windows,linux"). Matching is case-insensitive and accepts commas or
+ * spaces as separators, which is how the reference implementation fills it in. */
+static int ext_os_matches(const char *declared) {
+  const char *want = sliver_platform_os_name();
+  size_t want_len = strlen(want);
+  const char *p = declared;
+
+  while (*p != 0) {
+    const char *start;
+    size_t len;
+    while (*p == ',' || *p == ' ' || *p == ';') {
+      p++;
+    }
+    start = p;
+    while (*p != 0 && *p != ',' && *p != ' ' && *p != ';') {
+      p++;
+    }
+    len = (size_t)(p - start);
+    if (len == want_len) {
+      size_t i;
+      int same = 1;
+      for (i = 0; i < len; ++i) {
+        char a = start[i];
+        char b = want[i];
+        if (a >= 'A' && a <= 'Z') {
+          a = (char)(a - 'A' + 'a');
+        }
+        if (a != b) {
+          same = 0;
+          break;
+        }
+      }
+      if (same) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 static int ext_name_ok(const char *name) {
   size_t i;
   if (name == NULL || name[0] == 0 || strlen(name) > 96) {
@@ -136,6 +177,8 @@ int handle_register_extension(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_reader_t r;
   uint32_t field, wire;
   char name[128];
+  char declared_os[128];
+  char init_name[128];
   const unsigned char *data = NULL;
   size_t data_len = 0;
   char dir[512];
@@ -143,6 +186,8 @@ int handle_register_extension(const sliver_envelope_t *req, sliver_buf_t *out) {
   char index_path[640];
 
   name[0] = 0;
+  declared_os[0] = 0;
+  init_name[0] = 0;
   sliver_reader_init(&r, req->data, req->data_len);
   while (sliver_reader_next(&r, &field, &wire) == 0) {
     if (wire == 2 && field == 1) {
@@ -164,6 +209,24 @@ int handle_register_extension(const sliver_envelope_t *req, sliver_buf_t *out) {
       }
       continue;
     }
+    {
+      /* OS(3) and Init(4) are strings. */
+      char *dst = (field == 3) ? declared_os : ((field == 4) ? init_name : NULL);
+      size_t cap = (field == 3) ? sizeof(declared_os) : sizeof(init_name);
+      if (dst != NULL && wire == 2) {
+        size_t n = 0;
+        const uint8_t *bytes = NULL;
+        if (sliver_reader_bytes(&r, &bytes, &n) != 0) {
+          return sliver_empty_response_encode(out, "register-extension: malformed request");
+        }
+        if (n >= cap) {
+          n = cap - 1;
+        }
+        memcpy(dst, bytes, n);
+        dst[n] = 0;
+        continue;
+      }
+    }
     if (sliver_reader_skip(&r, wire) != 0) {
       return sliver_empty_response_encode(out, "register-extension: malformed request");
     }
@@ -174,6 +237,19 @@ int handle_register_extension(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   if (data == NULL || data_len == 0) {
     return sliver_empty_response_encode(out, "register-extension: Data is required");
+  }
+  if (init_name[0] != 0) {
+    /* The WASI runner calls the module's `_start`; a separate init export is not a concept it has.
+     * Registering anyway would leave the operator believing an init ran. */
+    return sliver_empty_response_encode(
+        out, "register-extension: Init entry points are not supported by the WASI runtime");
+  }
+  if (declared_os[0] != 0 && !ext_os_matches(declared_os)) {
+    char err[256];
+    (void)snprintf(err, sizeof(err),
+                   "register-extension: module declares OS \"%s\" but this implant runs on %s",
+                   declared_os, sliver_platform_os_name());
+    return sliver_empty_response_encode(out, err);
   }
   if (ext_dir(dir, sizeof(dir)) != 0) {
     return sliver_empty_response_encode(out, "register-extension: no usable temp directory");

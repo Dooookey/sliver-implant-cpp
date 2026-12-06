@@ -1792,6 +1792,29 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fmt.Printf("P2 PROCDUMP ok: %d bytes, magic MDMP\n", len(data[0]))
 	}
 
+	// v0.28 W2 item 4: RegisterExtensionReq's OS and Init.
+	{
+		badOS := append(protoSub(2, []byte("x")), protoSub(3, []byte("plan9"))...)
+		badOS = append(protoSub(1, []byte("extos")), badOS...)
+		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 730, 90, badOS, 90); err != nil {
+			fail("register-extension: OS request: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "declares OS") {
+			fail("register-extension: OS was not checked (got %q)", e)
+		} else {
+			fmt.Printf("P2 REGEXT-OS ok: refused with %q\n", e)
+		}
+
+		withInit := append(protoSub(2, []byte("x")), protoSub(4, []byte("my_init"))...)
+		withInit = append(protoSub(1, []byte("extinit")), withInit...)
+		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 731, 90, withInit, 90); err != nil {
+			fail("register-extension: Init request: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "Init entry points are not supported") {
+			fail("register-extension: Init was silently accepted (got %q)", e)
+		} else {
+			fmt.Printf("P2 REGEXT-INIT ok: refused with %q\n", e)
+		}
+	}
+
 	// v0.28 W2 item 3: InvokeExecuteAssemblyReq's Process/ProcessArgs.
 	{
 		remote := append(protoSub(2, []byte("explorer.exe")), protoSub(1, []byte("MZfake"))...)
