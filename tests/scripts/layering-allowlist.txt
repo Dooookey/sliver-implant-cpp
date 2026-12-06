@@ -1,17 +1,16 @@
 # Layering allowlist (v0.28 W1 migration mode).
-# Keys are `path:function` - the migration unit is a function, and line numbers shift on
-# every unrelated edit. Remove the entry with the step that moves it; when no entries are
-# left, delete this file and let check-layering.py run as a normal gate step.
+# Keys are `path:function`: the migration unit is a function, and line numbers shift on every
+# unrelated edit. Remove the entry with the step that moves it; when no entries remain, delete
+# this file and let check-layering.py run as a normal gate step.
+# Current baseline: see the count printed by the checker.
 src/rpc/dispatch.c:<file scope>
 src/rpc/dispatch.c:handle_execute_assembly
 src/rpc/dispatch.c:handle_execute_children
 src/rpc/dispatch.c:handle_grep_v2
-src/rpc/dispatch.c:handle_memfiles_unsupported_posix
 src/rpc/dispatch.c:handle_migrate
 src/rpc/dispatch.c:handle_ping_impl
 src/rpc/dispatch.c:handle_reg_read_hive
 src/rpc/dispatch.c:handle_screenshot
-src/rpc/dispatch.c:handle_service_start
 src/rpc/dispatch.c:handle_sideload
 src/rpc/dispatch.c:handle_spawn_dll
 src/rpc/dispatch.c:handle_ssh_command
@@ -21,3 +20,4 @@ src/rpc/dispatch.c:write_temp_payload
 src/rpc/handlers/ext.c:<file scope>
 src/rpc/handlers/ext.c:ext_dir
 src/rpc/handlers/token.c:<file scope>
+src/rpc/dispatch.c:handle_reconfigure

@@ -34,6 +34,9 @@
 
 #if defined(_WIN32)
 #include <direct.h> /* _mkdir */
+#else
+#include <sys/stat.h> /* mkdir */
+#include <sys/types.h>
 #endif
 
 /* --- v0.22 W5: extension registry (G4.1) and call stub (G4.2) -----------
@@ -44,7 +47,7 @@
  * extension needs the WASM runtime, which is the SLIVER_ENABLE_WASM_EXT build (W5b); with
  * the gate off the call is answered with a clear "not enabled" instead of hanging.
  */
-int ext_dir(char *out, size_t cap) {
+static int ext_dir(char *out, size_t cap) {
   /* The directory has to be somewhere we can actually write. $TEMP is the first choice but a
    * harness can point it at a directory that does not exist yet (mkdir is not recursive), and a
    * locked-down host may deny it entirely - so fall back to the working directory and then to
@@ -118,7 +121,7 @@ int ext_dir(char *out, size_t cap) {
 }
 
 /* A name becomes a file name, so anything that can escape the directory is refused. */
-int ext_name_ok(const char *name) {
+static int ext_name_ok(const char *name) {
   size_t i;
   if (name == NULL || name[0] == 0 || strlen(name) > 96) {
     return 0;
@@ -132,7 +135,7 @@ int ext_name_ok(const char *name) {
   return 1;
 }
 
-int ext_index_contains(const char *index_path, const char *name) {
+static int ext_index_contains(const char *index_path, const char *name) {
   char line[128];
   FILE *f = fopen(index_path, "r");
   if (f == NULL) {

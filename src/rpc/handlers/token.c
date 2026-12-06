@@ -58,7 +58,7 @@ int handle_rev2self(const sliver_envelope_t *req, sliver_buf_t *out) {
   return sliver_empty_response_encode(out, NULL);
 }
 
-int sliver_maketoken_decode(const void *data, size_t len, char *user, size_t ucap,
+static int sliver_maketoken_decode(const void *data, size_t len, char *user, size_t ucap,
                                    char *pass, size_t pcap, char *domain, size_t dcap,
                                    uint32_t *logon_type) {
   sliver_reader_t r;
@@ -120,7 +120,7 @@ int handle_getsystem(const sliver_envelope_t *req, sliver_buf_t *out) {
 }
 
 /* ImpersonateReq { string Username = 1; } -> re-activate the token make-token cached. */
-int sliver_impersonate_decode(const void *data, size_t len, char *user, size_t cap) {
+static int sliver_impersonate_decode(const void *data, size_t len, char *user, size_t cap) {
   sliver_reader_t r;
   uint32_t field, wire;
   int rc;
@@ -156,9 +156,12 @@ int handle_impersonate(const sliver_envelope_t *req, sliver_buf_t *out) {
   if (sliver_impersonate_cached(user) != 0) {
     unsigned long code = sliver_token_last_error();
     char err[192];
+    /* The trailing %s is always empty (kept for the historical message shape), and the user name
+     * is bounded so the format cannot truncate - the POSIX build compiles this file with -Werror
+     * and format-truncation is a real finding, not noise. */
     (void)snprintf(err, sizeof(err),
-                   "impersonate: no cached token for '%s' (run make-token first)%s", user,
-                   code != 0 ? "" : "");
+                   "impersonate: no cached token for '%.120s' (run make-token first)", user);
+    (void)code;
     return sliver_empty_response_encode(out, err);
   }
   LOG_DEBUG("rpc: impersonate %s ok", user);

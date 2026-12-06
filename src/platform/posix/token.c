@@ -17,3 +17,10 @@ int sliver_token_owner(char *out, size_t cap) {
   (void)cap;
   return -1;
 }
+/* The Windows token cache has no POSIX counterpart; the handler stays platform-neutral and this
+ * layer answers "not supported", exactly like the other stubs in this file. */
+int sliver_impersonate_cached(const char *username) {
+  (void)username;
+  return -1;
+}
+

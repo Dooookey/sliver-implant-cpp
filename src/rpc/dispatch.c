@@ -841,47 +841,9 @@ static int handle_execute_children(const sliver_envelope_t *req, sliver_buf_t *o
 
 /* --- services ----------------------------------------------------------- */
 #if defined(_WIN32)
-static int handle_services(const sliver_envelope_t *req, sliver_buf_t *out) {
-  /* Static because 256 entries are too big for the stack, and safe because handlers run
-   * only on the session/beacon read loop. Dispatch must never call this from a worker
-   * thread; make it per-call the moment that changes. */
-  static sliver_service_t svcs[256];
-  int n;
-  (void)req;
-  n = sliver_services_list(svcs, 256);
-  LOG_DEBUG("rpc: services -> %d", n);
-  if (n < 0) {
-    return sliver_services_encode(out, NULL, 0, "services: SCM enumeration failed");
-  }
-  return sliver_services_encode(out, svcs, n, NULL);
-}
 
 /* --- P2: setenv / unsetenv / services stop|remove ----------------------- */
-static int handle_setenv(const sliver_envelope_t *req, sliver_buf_t *out) {
-  char key[512];
-  char value[4096];
-  if (sliver_setenv_req_decode(req->data, req->data_len, key, sizeof(key), value,
-                               sizeof(value)) != 0) {
-    return sliver_empty_response_encode(out, "setenv: missing variable");
-  }
-  if (sliver_env_set(key, value) != 0) {
-    return sliver_empty_response_encode(out, "setenv: cannot set the variable");
-  }
-  LOG_DEBUG("setenv: %s set (%u bytes)", key, (unsigned)strlen(value));
-  return sliver_empty_response_encode(out, NULL);
-}
 
-static int handle_unsetenv(const sliver_envelope_t *req, sliver_buf_t *out) {
-  char name[512];
-  if (sliver_unsetenv_req_decode(req->data, req->data_len, name, sizeof(name)) != 0) {
-    return sliver_empty_response_encode(out, "unsetenv: missing variable name");
-  }
-  if (sliver_env_unset(name) != 0) {
-    return sliver_empty_response_encode(out, "unsetenv: cannot unset the variable");
-  }
-  LOG_DEBUG("unsetenv: %s", name);
-  return sliver_empty_response_encode(out, NULL);
-}
 
 static int name_eq_nocase(const char *a, const char *b) {
   while (*a != '\0' && *b != '\0') {
@@ -897,37 +859,7 @@ static int name_eq_nocase(const char *a, const char *b) {
 }
 
 
-static int handle_service_stop(const sliver_envelope_t *req, sliver_buf_t *out) {
-  char name[256];
-  char hostname[256];
-  if (sliver_service_info_req_decode(req->data, req->data_len, name, sizeof(name), hostname,
-                                     sizeof(hostname)) != 0) {
-    return sliver_empty_response_encode(out, "service-stop: missing service name");
-  }
-  /* The SCM handle is opened for the local machine: a remote hostname is accepted
-   * but answered locally (remote SCM is not implemented). */
-  LOG_DEBUG("service-stop: %s (hostname %s)", name, hostname);
-  if (sliver_service_stop(name) != 0) {
-    return sliver_empty_response_encode(out, "service-stop: cannot stop the service");
-  }
-  LOG_DEBUG("service-stop: %s", name);
-  return sliver_empty_response_encode(out, NULL);
-}
 
-static int handle_service_remove(const sliver_envelope_t *req, sliver_buf_t *out) {
-  char name[256];
-  char hostname[256];
-  if (sliver_service_info_req_decode(req->data, req->data_len, name, sizeof(name), hostname,
-                                     sizeof(hostname)) != 0) {
-    return sliver_empty_response_encode(out, "service-remove: missing service name");
-  }
-  LOG_DEBUG("service-remove: %s (hostname %s)", name, hostname);
-  if (sliver_service_remove(name) != 0) {
-    return sliver_empty_response_encode(out, "service-remove: cannot remove the service");
-  }
-  LOG_DEBUG("service-remove: %s", name);
-  return sliver_empty_response_encode(out, NULL);
-}
 
 /* --- P2: execute -o (PPID spoofing) / chown ----------------------------- */
 /* ExecuteWindows runs on a worker: the same shape as the plain execute path, because a
@@ -1134,32 +1066,7 @@ static int handle_reconfigure(const sliver_envelope_t *req, sliver_buf_t *out) {
   return sliver_empty_response_encode(out, err);
 }
 
-static int handle_service_detail(const sliver_envelope_t *req, sliver_buf_t *out) {
-  sliver_service_t svc;
-  char name[256];
-  (void)req;
-  memset(&svc, 0, sizeof(svc));
-  name[0] = 0;
-  if (sliver_service_name_decode(req->data, req->data_len, name, sizeof(name)) != 0 || name[0] == 0) {
-    return sliver_service_detail_encode(out, NULL, NULL, "service-detail: missing service name");
-  }
-  if (sliver_service_detail(name, &svc) != 0) {
-    return sliver_service_detail_encode(out, NULL, NULL, "service-detail: cannot query service");
-  }
-  return sliver_service_detail_encode(out, &svc, NULL, NULL);
-}
 
-static int handle_service_start(const sliver_envelope_t *req, sliver_buf_t *out) {
-  char name[256];
-  name[0] = 0;
-  if (sliver_service_name_decode(req->data, req->data_len, name, sizeof(name)) != 0 || name[0] == 0) {
-    return sliver_empty_response_encode(out, "start-service: missing service name");
-  }
-  if (sliver_service_start(name) != 0) {
-    return sliver_empty_response_encode(out, "start-service: StartService failed");
-  }
-  return sliver_empty_response_encode(out, NULL);
-}
 
 #endif
 
@@ -1347,33 +1254,7 @@ static int handle_kill_session_posix(const sliver_envelope_t *req, sliver_buf_t 
   return -2; /* the reference implant never answers this message */
 }
 
-static int handle_setenv_posix(const sliver_envelope_t *req, sliver_buf_t *out) {
-  char key[512];
-  char value[4096];
 
-  if (sliver_setenv_req_decode(req->data, req->data_len, key, sizeof(key), value,
-                              sizeof(value)) != 0) {
-    return sliver_empty_response_encode(out, "setenv: missing variable");
-  }
-  if (sliver_env_set(key, value) != 0) {
-    return sliver_empty_response_encode(out, "setenv: cannot set the variable");
-  }
-  LOG_DEBUG("setenv: %s set (%u bytes)", key, (unsigned)strlen(value));
-  return sliver_empty_response_encode(out, NULL);
-}
-
-static int handle_unsetenv_posix(const sliver_envelope_t *req, sliver_buf_t *out) {
-  char name[512];
-
-  if (sliver_unsetenv_req_decode(req->data, req->data_len, name, sizeof(name)) != 0) {
-    return sliver_empty_response_encode(out, "unsetenv: missing variable name");
-  }
-  if (sliver_env_unset(name) != 0) {
-    return sliver_empty_response_encode(out, "unsetenv: cannot unset the variable");
-  }
-  LOG_DEBUG("unsetenv: %s", name);
-  return sliver_empty_response_encode(out, NULL);
-}
 
 static int handle_memfiles_unsupported_posix(const sliver_envelope_t *req, sliver_buf_t *out) {
   (void)req;
@@ -1384,11 +1265,8 @@ static int handle_memfiles_unsupported_posix(const sliver_envelope_t *req, slive
 #endif /* !_WIN32 */
 
 /* --- v0.22: impersonate (cached token) and create-start service ------- */
-#if defined(_WIN32)
-
-
 /* StartServiceReq { ServiceName=1, ServiceDescription=2, BinPath=3, Arguments=5 } */
-static int handle_start_service(const sliver_envelope_t *req, sliver_buf_t *out) {
+int handle_start_service(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_reader_t r;
   uint32_t field, wire;
   int rc;
@@ -1440,19 +1318,6 @@ static int handle_start_service(const sliver_envelope_t *req, sliver_buf_t *out)
   LOG_DEBUG("rpc: start-service %s ok", name);
   return sliver_empty_response_encode(out, NULL);
 }
-#else
-static int handle_impersonate(const sliver_envelope_t *req, sliver_buf_t *out) {
-  (void)req;
-  return sliver_empty_response_encode(out, "impersonate: not supported on this platform");
-}
-
-static int handle_start_service(const sliver_envelope_t *req, sliver_buf_t *out) {
-  (void)req;
-  return sliver_empty_response_encode(out,
-                                      "start-service: creating a unit is not implemented on this "
-                                      "platform yet (systemd path scheduled in W2)");
-}
-#endif
 
 
 /* --- v0.22 W2: RunAs (28 -> 29) and TaskReq (2 -> 2, shellcode injection) ---- */
@@ -2087,6 +1952,8 @@ static int handle_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
 }
 
 static const rpc_entry_t g_handlers[] = {
+  {SLIVER_MSG_SET_ENV_REQ, SLIVER_MSG_SET_ENV, handle_setenv},
+  {SLIVER_MSG_UNSET_ENV_REQ, SLIVER_MSG_UNSET_ENV, handle_unsetenv},
     /* PING is platform agnostic; it used to live inside the _WIN32 block, so a
      * POSIX build answered no liveness probe at all (the server then declared the
      * session dead while the implant was perfectly healthy). */
@@ -2138,8 +2005,6 @@ static const rpc_entry_t g_handlers[] = {
      handle_reg_read_hive},
     {SLIVER_MSG_SERVICES_REQ, SLIVER_MSG_SERVICES_REQ, handle_services},
     {SLIVER_MSG_SERVICE_DETAIL_REQ, SLIVER_MSG_SERVICE_DETAIL_REQ, handle_service_detail},
-    {SLIVER_MSG_SET_ENV_REQ, SLIVER_MSG_SET_ENV, handle_setenv},
-    {SLIVER_MSG_UNSET_ENV_REQ, SLIVER_MSG_UNSET_ENV, handle_unsetenv},
     {SLIVER_MSG_STOP_SERVICE_REQ, SLIVER_MSG_STOP_SERVICE, handle_service_stop},
     {SLIVER_MSG_REMOVE_SERVICE_REQ, SLIVER_MSG_REMOVE_SERVICE, handle_service_remove},
     {SLIVER_MSG_KILL_SESSION_REQ, 0, handle_kill_session},
@@ -2159,9 +2024,7 @@ static const rpc_entry_t g_handlers[] = {
 #endif
 #if !defined(_WIN32)
     {SLIVER_MSG_KILL_SESSION_REQ, 0, handle_kill_session_posix},
-    {SLIVER_MSG_SET_ENV_REQ, SLIVER_MSG_SET_ENV, handle_setenv_posix},
-    {SLIVER_MSG_UNSET_ENV_REQ, SLIVER_MSG_UNSET_ENV, handle_unsetenv_posix},
-    {SLIVER_MSG_IMPERSONATE_REQ, SLIVER_MSG_IMPERSONATE, handle_impersonate},
+        {SLIVER_MSG_IMPERSONATE_REQ, SLIVER_MSG_IMPERSONATE, handle_impersonate},
     {SLIVER_MSG_START_SERVICE_REQ, SLIVER_MSG_START_SERVICE, handle_start_service},
     {SLIVER_MSG_RUNAS_REQ, SLIVER_MSG_RUNAS, handle_runas},
     {SLIVER_MSG_TASK_REQ, SLIVER_MSG_TASK_REQ, handle_task},
