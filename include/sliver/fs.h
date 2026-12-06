@@ -36,6 +36,10 @@ int sliver_fs_getcwd(char *buf, size_t cap);
 int sliver_fs_chdir(const char *path);
 /* Creates one directory level. Returns 0 on success (existing dir counts). */
 int sliver_fs_mkdir(const char *path);
+
+/* Creates one directory with owner-only permissions. Used by components that keep
+ * private state, e.g. the extension registry. An existing directory is fine. */
+int sliver_fs_mkdir_private(const char *path);
 /* Removes a file or directory. recursive walks subdirectories; force ignores
  * read-only/permission quirks where the platform allows it. */
 int sliver_fs_remove(const char *path, int recursive, int force);
@@ -80,6 +84,9 @@ typedef struct {
   uint64_t free_space;
   uint64_t total_space;
 } sliver_mount_t;
+
+/* 1 when `p` is malformed in a platform-specific way (for example C:foo). */
+int sliver_fs_path_looks_mangled(const char *p);
 
 int sliver_fs_mounts(sliver_mount_t *out, int max);
 int sliver_mount_encode(sliver_buf_t *out, const sliver_mount_t *mounts, int count,

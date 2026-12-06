@@ -29,9 +29,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(_WIN32)
-#include <direct.h> /* _mkdir */
-#endif
+/* Per-OS standard headers, in one place (v0.28 W1). */
+#include "sliver/os.h"
 
 int handle_getprivs(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_priv_t privs[64];

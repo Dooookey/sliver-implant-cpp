@@ -349,3 +349,25 @@ int sliver_chown(const char *path, const char *uid, const char *gid) {
   sliver_chown_last_error = (unsigned long)errno;
   return -1;
 }
+
+/* A path like "C:foo" is malformed on Windows and means nothing elsewhere - the rule travels with
+ * the platform that has drive letters. */
+int sliver_fs_path_looks_mangled(const char *p) {
+#if defined(_WIN32)
+  if (p != NULL && p[0] != 0 && p[1] == ':' && p[2] != 0 && p[2] != '\\' && p[2] != '/') {
+    return 1;
+  }
+#else
+  (void)p;
+#endif
+  return 0;
+}
+
+/* Private directory creation: the flag differs (nothing vs 0700), the intent does not. */
+int sliver_fs_mkdir_private(const char *path) {
+#if defined(_WIN32)
+  return _mkdir(path);
+#else
+  return mkdir(path, 0700);
+#endif
+}

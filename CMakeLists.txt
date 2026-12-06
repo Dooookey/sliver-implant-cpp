@@ -231,6 +231,8 @@ set(SLIVER_CORE_SOURCES
   src/platform/${SLIVER_PLATFORM_DIR}/ssh.c
   src/platform/${SLIVER_PLATFORM_DIR}/unsupported.c
   src/platform/${SLIVER_PLATFORM_DIR}/sideload.c
+  src/platform/${SLIVER_PLATFORM_DIR}/migrate.c
+  src/platform/${SLIVER_PLATFORM_DIR}/shellhost.c
   src/platform/${SLIVER_PLATFORM_DIR}/dllload.c
 )
 if(IMPLANT_CRYPTO)

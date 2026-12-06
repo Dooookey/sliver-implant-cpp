@@ -11,6 +11,7 @@
 
 #include "sliver/runtime.h"
 #include "sliver/fs.h"
+#include "sliver/tempfile.h"
 #include "sliver/log.h"
 #include "sliver/platform.h"
 #include "sliver/privs.h"
@@ -32,12 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(_WIN32)
-#include <direct.h> /* _mkdir */
-#else
-#include <sys/stat.h> /* mkdir */
-#include <sys/types.h>
-#endif
+#include "sliver/os.h" /* per-OS standard headers */
 
 /* --- v0.22 W5: extension registry (G4.1) and call stub (G4.2) -----------
  *
@@ -48,64 +44,45 @@
  * the gate off the call is answered with a clear "not enabled" instead of hanging.
  */
 static int ext_dir(char *out, size_t cap) {
-  /* The directory has to be somewhere we can actually write. $TEMP is the first choice but a
-   * harness can point it at a directory that does not exist yet (mkdir is not recursive), and a
-   * locked-down host may deny it entirely - so fall back to the working directory and then to
-   * the platform default. The first candidate that accepts a probe file wins. */
-  const char *candidates[3];
+  /* Where temp files live is a platform policy (src/platform/<os>/tempfile.c); this function only
+   * adds "the registry lives in <temp>/sliver-ext" and the SLIVER_EXT_DIR override. Candidates are
+   * tried in order and the first one that accepts a probe file wins - a harness can point TEMP at a
+   * directory that does not exist yet, and a locked-down host may deny it entirely. */
+  char platform_temp[512];
+  const char *override = getenv("SLIVER_EXT_DIR");
+  char base[512];
+  char candidates[2][512];
   size_t i;
 
-  /* SLIVER_EXT_DIR wins when set: it removes the guesswork for a harness (and for an operator
-   * who wants the registry somewhere specific). The value is used as the directory itself, not
-   * as a parent. */
-  if (getenv("SLIVER_EXT_DIR") != NULL && getenv("SLIVER_EXT_DIR")[0] != 0) {
-    char probe[640];
-    FILE *f;
-    if (snprintf(out, cap, "%s", getenv("SLIVER_EXT_DIR")) >= (int)cap) {
+  if (override != NULL && override[0] != 0) {
+    if (snprintf(candidates[0], sizeof(candidates[0]), "%s", override) < 0) {
       return -1;
     }
-#if defined(_WIN32)
-    (void)_mkdir(out);
-#else
-    (void)mkdir(out, 0700);
-#endif
-    if (snprintf(probe, sizeof(probe), "%s/.probe", out) >= (int)sizeof(probe)) {
+    candidates[1][0] = 0;
+  } else {
+    if (!sliver_temp_dir(platform_temp, sizeof(platform_temp))) {
       return -1;
     }
-    f = fopen(probe, "wb");
-    if (f == NULL) {
+    if (snprintf(candidates[0], sizeof(candidates[0]), "%s/sliver-ext", platform_temp) < 0) {
       return -1;
     }
-    (void)fclose(f);
-    (void)remove(probe);
-    return 0;
+    /* the working directory remains the last resort it always was */
+    if (snprintf(candidates[1], sizeof(candidates[1]), ".%ssliver-ext", "") < 0) {
+      return -1;
+    }
   }
-#if defined(_WIN32)
-  candidates[0] = getenv("TEMP");
-  if (candidates[0] == NULL || candidates[0][0] == 0) {
-    candidates[0] = getenv("TMP");
-  }
-  candidates[1] = ".";
-  candidates[2] = NULL;
-#else
-  candidates[0] = getenv("TMPDIR");
-  candidates[1] = ".";
-  candidates[2] = "/tmp";
-#endif
+
   for (i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
     char probe[640];
     FILE *f;
-    if (candidates[i] == NULL || candidates[i][0] == 0) {
+    if (candidates[i][0] == 0) {
       continue;
     }
-    if (snprintf(out, cap, "%s/sliver-ext", candidates[i]) >= (int)cap) {
+    (void)snprintf(base, sizeof(base), "%s", candidates[i]);
+    if (snprintf(out, cap, "%s", base) >= (int)cap) {
       continue;
     }
-#if defined(_WIN32)
-    (void)_mkdir(out); /* already exists is fine */
-#else
-    (void)mkdir(out, 0700);
-#endif
+    (void)sliver_fs_mkdir_private(out); /* already exists is fine */
     if (snprintf(probe, sizeof(probe), "%s/.probe", out) >= (int)sizeof(probe)) {
       continue;
     }

@@ -3,6 +3,8 @@
 #include "sliver/unsupported.h"
 #include "sliver/tempfile.h"
 #include "sliver/ssh.h"
+#include "sliver/migrate.h"
+#include "sliver/shellhost.h"
 #include "sliver/sideload.h"
 #include "handlers/handlers.h"
 #include "sliver/runtime.h"
@@ -29,12 +31,7 @@
 /* Largest argument blob a caller may hand an extension. */
 #define EXT_ARGS_MAX (64u * 1024u)
 #include "sliver/crypto.h"
-#if defined(_WIN32)
-#include <direct.h>
-#else
-#include <sys/stat.h>
-#include <sys/types.h>
-#endif
+#include "sliver/os.h"
 #include "sliver/proc.h"
 
 /* Forward declaration: the handler table lives above the implementations. */
@@ -542,17 +539,9 @@ int sliver_rpc_handle_token_owner(const sliver_envelope_t *req, sliver_buf_t *ou
 /* --- Cp / Mv / Chmod / Chtimes ----------------------------------------- */
 /* A Windows path whose separators were eaten before reaching us arrives as
  * "C:Windowswin.ini". Report that clearly instead of a bare copy failure. */
-static int path_looks_mangled(const char *p) {
-  if (p == NULL || p[0] == 0) {
-    return 0;
-  }
-#if defined(_WIN32)
-  if (p[1] == ':' && p[2] != 0 && p[2] != '\\' && p[2] != '/') {
-    return 1;
-  }
-#endif
-  return 0;
-}
+/* Whether a path is malformed in a way only this platform can recognise (`C:foo`) is a platform
+ * question; src/platform/<os>/fs.c answers it. */
+#define path_looks_mangled(p) sliver_fs_path_looks_mangled(p)
 
 static int handle_cp_entry(const sliver_envelope_t *req, sliver_buf_t *out) {
   char src[1024];
@@ -1242,15 +1231,10 @@ static int handle_execute_assembly(const sliver_envelope_t *req, sliver_buf_t *o
                  "-NoProfile -NonInteractive -Command \"$a=[Reflection.Assembly]::LoadFile('%s');"
                  "if($a.EntryPoint){$a.EntryPoint.Invoke($null,@(,@()))}\"",
                  path);
-#if defined(_WIN32)
-  argv[0] = "powershell.exe";
+  /* Which PowerShell is installed is a platform fact (Windows PowerShell 5 vs pwsh). */
+  argv[0] = sliver_shell_host();
   argv[1] = script;
   argv[2] = NULL;
-#else
-  argv[0] = "pwsh";
-  argv[1] = script;
-  argv[2] = NULL;
-#endif
   sliver_buf_init(&captured);
   sliver_buf_init(&stderr_buf);
   rc = sliver_proc_exec(argv[0], argv + 1, 1, 1, &captured, &stderr_buf, &pid, &status, 0, NULL, 0);
@@ -1386,11 +1370,16 @@ static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
   if (pid == 0 || data == NULL || data_len == 0) {
     return sliver_empty_response_encode(out, "migrate: Pid and Data are required");
   }
-#if defined(_WIN32)
-  if (sliver_inject_shellcode(pid, data, data_len, 1) != 0) {
-    char err[160];
-    (void)snprintf(err, sizeof(err), "migrate: injection into pid %u failed", (unsigned)pid);
-    return sliver_empty_response_encode(out, err);
+  {
+    int injected = sliver_migrate_inject(pid, data, data_len);
+    if (injected == 0) {
+      return sliver_empty_response_encode(out, "migrate: not implemented on this platform");
+    }
+    if (injected < 0) {
+      char err[160];
+      (void)snprintf(err, sizeof(err), "migrate: injection into pid %u failed", (unsigned)pid);
+      return sliver_empty_response_encode(out, err);
+    }
   }
   LOG_DEBUG("rpc: migrate injected %u bytes into pid %u (old session left running)",
             (unsigned)data_len, (unsigned)pid);
@@ -1398,9 +1387,6 @@ static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
     return -1;
   }
   return sliver_buf_put_uint32(out, 2, pid);
-#else
-  return sliver_empty_response_encode(out, "migrate: not implemented on this platform");
-#endif
 }
 
 

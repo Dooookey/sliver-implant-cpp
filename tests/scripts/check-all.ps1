@@ -163,6 +163,12 @@ Step "wasm extension runner (gated build)" {
   $global:LASTEXITCODE = $LASTEXITCODE
 }
 
+Step "rpc layering (no platform forks)" {
+  # v0.28 W1: src/rpc/** must not fork on the operating system. The migration is finished, so
+  # there is no allowlist any more - a new #if in the RPC layer fails the gate.
+  & python tests/scripts/check-layering.py
+}
+
 Step "wasm ABI cross-runtime (wazero reference)" {
   # The C shim is only correct if the same module behaves identically on the reference
   # runtime (wazero, which is what the Go implant uses). That test lives in the sliver repo
