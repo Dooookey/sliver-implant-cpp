@@ -1196,8 +1196,11 @@ static int handle_task(const sliver_envelope_t *req, sliver_buf_t *out) {
 static int handle_execute_assembly(const sliver_envelope_t *req, sliver_buf_t *out) {
   const unsigned char *data = NULL;
   size_t data_len = 0;
+  char process[256];
+  char process_args[512];
+  char escaped[1024];
   char path[512];
-  char script[1200];
+  char script[2600]; /* path + escaped args + the PowerShell wrapper */
   const char *argv[6];
   sliver_buf_t captured;
   sliver_buf_t stderr_buf;
@@ -1207,6 +1210,8 @@ static int handle_execute_assembly(const sliver_envelope_t *req, sliver_buf_t *o
   sliver_reader_t r;
   uint32_t field, wire;
 
+  process[0] = 0;
+  process_args[0] = 0;
   sliver_reader_init(&r, req->data, req->data_len);
   while (sliver_reader_next(&r, &field, &wire) == 0) {
     if (field == 1 && wire == 2) {
@@ -1215,9 +1220,35 @@ static int handle_execute_assembly(const sliver_envelope_t *req, sliver_buf_t *o
       }
       continue;
     }
+    {
+      /* Process(2) and ProcessArgs(11) are strings. */
+      char *dst = (field == 2) ? process : ((field == 11) ? process_args : NULL);
+      size_t cap = (field == 2) ? sizeof(process) : sizeof(process_args);
+      if (dst != NULL && wire == 2) {
+        size_t n = 0;
+        const uint8_t *bytes = NULL;
+        if (sliver_reader_bytes(&r, &bytes, &n) != 0) {
+          return sliver_empty_response_encode(out, "execute-assembly: malformed request");
+        }
+        if (n >= cap) {
+          n = cap - 1;
+        }
+        memcpy(dst, bytes, n);
+        dst[n] = 0;
+        continue;
+      }
+    }
     if (sliver_reader_skip(&r, wire) != 0) {
       return sliver_empty_response_encode(out, "execute-assembly: malformed request");
     }
+  }
+  if (process[0] != 0) {
+    /* Running inside another process needs a CLR host we do not have; pretending otherwise would
+     * hide the fact that nothing ran there. */
+    LOG_WARN("execute-assembly: Process '%s' is not supported", process);
+    return sliver_empty_response_encode(
+        out, "execute-assembly: running inside another process is not implemented "
+             "(Process must be empty)");
   }
   if (data == NULL || data_len == 0) {
     return sliver_empty_response_encode(out, "execute-assembly: Data is required");
@@ -1225,12 +1256,30 @@ static int handle_execute_assembly(const sliver_envelope_t *req, sliver_buf_t *o
   if (sliver_temp_write(".dll", data, data_len, path, sizeof(path)) != 0) {
     return sliver_empty_response_encode(out, "execute-assembly: cannot write the assembly");
   }
-  /* EntryPoint.Invoke with no arguments: enough for the common "Main()" assemblies and it
-   * keeps the command line short. Arguments are passed through -ProcessArgs when needed. */
-  (void)snprintf(script, sizeof(script),
-                 "-NoProfile -NonInteractive -Command \"$a=[Reflection.Assembly]::LoadFile('%s');"
-                 "if($a.EntryPoint){$a.EntryPoint.Invoke($null,@(,@()))}\"",
-                 path);
+  /* EntryPoint.Invoke. ProcessArgs, when present, becomes a single string argument: splitting it on
+   * whitespace would change what the operator asked for. Single quotes are doubled so a value cannot
+   * break out of the PowerShell literal. */
+  if (process_args[0] != 0) {
+    size_t i = 0;
+    size_t n = 0;
+    while (process_args[i] != 0 && n + 2 < sizeof(escaped)) {
+      escaped[n++] = process_args[i];
+      if (process_args[i] == '\'') {
+        escaped[n++] = '\''; /* PowerShell escapes a quote by doubling it */
+      }
+      i++;
+    }
+    escaped[n] = 0;
+    (void)snprintf(script, sizeof(script),
+                   "-NoProfile -NonInteractive -Command \"$a=[Reflection.Assembly]::LoadFile('%s');"
+                   "if($a.EntryPoint){$a.EntryPoint.Invoke($null,@(,[string[]]@('%s')))}\"",
+                   path, escaped);
+  } else {
+    (void)snprintf(script, sizeof(script),
+                   "-NoProfile -NonInteractive -Command \"$a=[Reflection.Assembly]::LoadFile('%s');"
+                   "if($a.EntryPoint){$a.EntryPoint.Invoke($null,@(,@()))}\"",
+                   path);
+  }
   /* Which PowerShell is installed is a platform fact (Windows PowerShell 5 vs pwsh). */
   argv[0] = sliver_shell_host();
   argv[1] = script;
