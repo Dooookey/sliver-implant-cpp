@@ -79,10 +79,14 @@ if(MSVC)
   add_link_options("/OPT:REF" "/OPT:ICF")
 
   # Reproducibility: /Brepro replaces the PE header timestamp with a hash of the inputs, which is the
-  # single largest source of "same source, different bytes". It is unconditional because it changes no
-  # semantics - with identical inputs the artifact is identical, and with different inputs it differs
-  # anyway. Both compilers accept the spelling; /pathmap (below) is the one only real MSVC accepts.
-  add_compile_options("/Brepro")
+  # single largest source of "same source, different bytes".
+  #
+  # Link side: unconditional. It only affects the image header.
+  # Compile side: only when symbols are dropped. On a /Zi (debug) build the compiler-side switch
+  # collides with the shared PDB and the build dies with
+  #   error C1090: PDB API call failed, error code 3
+  # reproduced on mbedtls with IMPLANT_DEBUG_LOG=1. Release builds still get it, so the reproducible
+  # guarantee is unaffected - debug builds are not the artifacts anyone compares byte for byte.
   add_link_options("/Brepro")
 
   if(IMPLANT_LTO)
@@ -97,13 +101,23 @@ if(MSVC)
 
   if(IMPLANT_STRIP)
     add_link_options("/DEBUG:NONE")
-    # Path scrubbing: same intent, different spelling per compiler. /pathmap rewrites the PDB path
-    # and breaks debug builds (C1090), so it is only applied when symbols are dropped.
+    # Path scrubbing and compile-side determinism rewrite the PDB path, which is fatal for a build that
+    # still produces PDBs: "error C1090: PDB API call failed, error code 3: src\build\...pdb".
+    #
+    # The config has to decide, not the option alone: with a multi-config generator (Visual Studio)
+    # CMAKE_BUILD_TYPE is empty at configure time, so a plain if() cannot tell a debug build from a
+    # release one - and `generate-cpp --debug` produces exactly that case. Generator expressions see the
+    # configuration being built, so the flags land only where symbols are actually dropped.
+    set(_sliver_repro "$<$<NOT:$<CONFIG:Debug>>:")
     if(_sliver_is_real_msvc)
-      add_compile_options("/experimental:deterministic" "/pathmap:${CMAKE_SOURCE_DIR}=/src")
+      add_compile_options(
+        "$<$<NOT:$<CONFIG:Debug>>:/experimental:deterministic>"
+        "$<$<NOT:$<CONFIG:Debug>>:/pathmap:${CMAKE_SOURCE_DIR}=/src>"
+        "$<$<NOT:$<CONFIG:Debug>>:/Brepro>")
     else()
-      add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/src")
+      add_compile_options("$<$<NOT:$<CONFIG:Debug>>:-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/src>")
     endif()
+    unset(_sliver_repro)
   endif()
 else()
   add_compile_options("-ffunction-sections" "-fdata-sections")
@@ -120,8 +134,9 @@ else()
   endif()
 
   # Absolute paths end up in the artifact through __FILE__ and assertion strings; mapping them to a
-  # fixed prefix keeps two builds on different checkouts comparable.
-  add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/src")
+  # fixed prefix keeps two builds on different checkouts comparable. Debug is excluded for the same
+  # reason as the MSVC pathmap above: it rewrites paths the debug info still needs.
+  add_compile_options("$<$<NOT:$<CONFIG:Debug>>:-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/src>")
   # A shared library must stay dynamic; a standalone implant must not depend on
   # the target's glibc version, so link it statically.
   if(IMPLANT_STATIC_LINK AND IMPLANT_FORMAT STREQUAL "exe")
