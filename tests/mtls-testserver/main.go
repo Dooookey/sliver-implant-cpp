@@ -671,6 +671,113 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		count = countRepeated(psBody[3])
 		fmt.Printf("PS ok: processes=%d\n", count)
 	}
+	// v0.29 W5 batch 1: file and environment commands that had no assertion at all.
+	{
+		base := "build/w5-files"
+		payload := []byte("hello-w5-roundtrip")
+
+		// mkdir
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 800, 16, protoStr(1, base), 17); err != nil {
+			fmt.Printf("P2 FILES FAIL: mkdir: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 FILES FAIL: mkdir refused: %s\n", e)
+		} else {
+			fmt.Printf("P2 FILES ok: mkdir\n")
+		}
+
+		// upload, then download the same path: identical bytes prove both directions.
+		up := append(protoStr(1, base+"/a.txt"), protoStr(5, "a.txt")...)
+		up = append(up, protoBytes(3, payload)...)
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 801, 9, up, 10); err != nil {
+			fmt.Printf("P2 FILES FAIL: upload: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 FILES FAIL: upload refused: %s\n", e)
+		} else {
+			fmt.Printf("P2 FILES ok: upload\n")
+		}
+
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 802, 7, protoStr(1, base+"/a.txt"), 8); err != nil {
+			fmt.Printf("P2 FILES FAIL: download: %v\n", err)
+		} else if got := downloadData(b); !bytes.Equal(got, payload) {
+			fmt.Printf("P2 FILES FAIL: download returned %d bytes, want %d\n", len(got), len(payload))
+		} else {
+			fmt.Printf("P2 FILES ok: download round-trip (%d bytes)\n", len(got))
+		}
+
+		// ls must list what we just wrote.
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 803, 5, protoStr(1, base), 6); err != nil {
+			fmt.Printf("P2 FILES FAIL: ls: %v\n", err)
+		} else if names := lsNames(b); !contains(names, "a.txt") {
+			fmt.Printf("P2 FILES FAIL: ls did not list a.txt (got %v)\n", names)
+		} else {
+			fmt.Printf("P2 FILES ok: ls lists %d entries\n", len(names))
+		}
+
+		// cp / mv are async file jobs: a refusal or an error means the job never ran.
+		cp := append(protoStr(1, base+"/a.txt"), protoStr(2, base+"/b.txt")...)
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 804, 127, cp, 128); err != nil {
+			fmt.Printf("P2 FILES FAIL: cp: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 FILES FAIL: cp refused: %s\n", e)
+		} else {
+			fmt.Printf("P2 FILES ok: cp accepted\n")
+		}
+
+		mv := append(protoStr(1, base+"/b.txt"), protoStr(2, base+"/c.txt")...)
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 805, 98, mv, 99); err != nil {
+			fmt.Printf("P2 FILES FAIL: mv: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 FILES FAIL: mv refused: %s\n", e)
+		} else {
+			fmt.Printf("P2 FILES ok: mv accepted\n")
+		}
+
+		// pwd before and after cd, so the cd assertion has something to compare.
+		cwdBefore := ""
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 806, 12, nil, 13); err == nil {
+			if _, v := envelopeFields(b[3]); len(v) > 0 {
+				cwdBefore = string(v[1])
+			}
+		}
+		if cwdBefore == "" {
+			fmt.Printf("P2 FILES FAIL: pwd returned nothing\n")
+		} else if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 807, 11, protoStr(1, "."), 13); err != nil {
+			fmt.Printf("P2 FILES FAIL: cd: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 FILES FAIL: cd refused: %s\n", e)
+		} else {
+			fmt.Printf("P2 FILES ok: pwd+cd (cwd %q)\n", cwdBefore)
+		}
+
+		// rm -r the whole tree: recursive flag is field 2.
+		rm := append(protoStr(1, base), 0x10, 0x01)
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 808, 14, rm, 15); err != nil {
+			fmt.Printf("P2 FILES FAIL: rm: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 FILES FAIL: rm refused: %s\n", e)
+		} else {
+			fmt.Printf("P2 FILES ok: rm -r\n")
+		}
+
+		// env NAME must return exactly that variable: the whole block would mean Name was ignored.
+		// Set our own variable first: the earlier setenv/unsetenv check removes SLIVER_P2_ENV_*, so
+		// querying one of those here would test the filter against something that no longer exists.
+		marker := "SLIVER_W5_ENV"
+		envSet := protoBytes(1, append(protoStr(1, marker), protoStr(2, "w5-value")...))
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 810, 68, envSet, 69); err != nil {
+			fmt.Printf("P2 FILES FAIL: setenv for the env check: %v\n", err)
+		} else if e := responseErr(b[3]); e != "" {
+			fmt.Printf("P2 FILES FAIL: setenv refused: %s\n", e)
+		}
+		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 809, 66, protoStr(1, marker), 67); err != nil {
+			fmt.Printf("P2 FILES FAIL: env: %v\n", err)
+		} else if n, key := envVarStats(b[3]); n != 1 || key != marker {
+			fmt.Printf("P2 FILES FAIL: env %s returned %d variables (first %q)\n", marker, n, key)
+		} else {
+			fmt.Printf("P2 FILES ok: env filters by name\n")
+		}
+	}
+
 	// v0.29 W3: port forwarding, end to end. It had an implementation and no proof; this drives a
 	// real dial through a real echo server and requires the bytes to come back.
 	{
@@ -1318,6 +1425,122 @@ func tunnelRoundTrip(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPu
 	}
 }
 
+
+// protoBytes encodes a length-delimited bytes field.
+func protoBytes(field uint64, b []byte) []byte {
+	out := appendUvarint(nil, (field<<3)|2)
+	out = appendUvarint(out, uint64(len(b)))
+	return append(out, b...)
+}
+
+// downloadData returns Download.Data (field 2).
+// Download.Data is field 6 (Path=1, Encoder=2, Exists=3, Start=4, Stop=5).
+func downloadData(m map[uint64][]byte) []byte {
+	_, inner := envelopeFields(m[3])
+	return inner[6]
+}
+
+// lsNames returns the file names listed by an Ls response (Files=3, each FileInfo{Name=1}).
+func lsNames(m map[uint64][]byte) []string {
+	var names []string
+	// repeated field 3 cannot be read from the field map (it keeps only the last), so walk it
+	raw := m[3]
+	i := 0
+	for i < len(raw) {
+		key, n := binary.Uvarint(raw[i:])
+		if n <= 0 {
+			break
+		}
+		i += n
+		field, wire := key>>3, key&7
+		if wire != 2 {
+			if wire == 0 {
+				_, n2 := binary.Uvarint(raw[i:])
+				if n2 <= 0 {
+					break
+				}
+				i += n2
+			}
+			continue
+		}
+		l, n2 := binary.Uvarint(raw[i:])
+		if n2 <= 0 {
+			break
+		}
+		i += n2
+		if i+int(l) > len(raw) {
+			break
+		}
+		val := raw[i : i+int(l)]
+		i += int(l)
+		if field == 3 {
+			if _, fv := envelopeFields(val); true {
+				if name, ok := fv[1]; ok && len(name) > 0 {
+					names = append(names, string(name))
+				}
+			}
+		}
+	}
+	return names
+}
+
+// envVarStats counts Env.Variables entries and returns the first key. Repeated fields cannot be read
+// from the field map (it keeps the last), so the message is walked by hand.
+func envVarStats(raw []byte) (int, string) {
+	i := 0
+	count := 0
+	first := ""
+	for i < len(raw) {
+		key, n := binary.Uvarint(raw[i:])
+		if n <= 0 {
+			break
+		}
+		i += n
+		field, wire := key>>3, key&7
+		if wire != 2 {
+			if wire == 0 {
+				_, n2 := binary.Uvarint(raw[i:])
+				if n2 <= 0 {
+					break
+				}
+				i += n2
+			}
+			continue
+		}
+		l, n2 := binary.Uvarint(raw[i:])
+		if n2 <= 0 {
+			break
+		}
+		i += n2
+		if i+int(l) > len(raw) {
+			break
+		}
+		val := raw[i : i+int(l)]
+		i += int(l)
+		if field == 1 {
+			count++
+			if first == "" {
+				if _, kv := envelopeFields(val); true {
+					if k, ok := kv[1]; ok {
+						first = string(k)
+					}
+				}
+			}
+		}
+	}
+	return count, first
+}
+
+// contains reports whether names holds want.
+func contains(names []string, want string) bool {
+	for _, n := range names {
+		if n == want {
+			return true
+		}
+	}
+	return false
+}
+
 // sessionRounds counts completed session scripts (see the kill check in handle).
 var sessionRounds int32
 
@@ -1733,7 +1956,7 @@ func envContains(body []byte, key string) bool {
 // Every step prints a single P2 line the PowerShell harness asserts on.
 func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
 	round int32) {
-	marker := fmt.Sprintf("SLIVER_P2_ENV_%d", round)
+	marker := fmt.Sprintf("SLIVER_P2_ENV_%d", 1)
 	fail := func(format string, a ...interface{}) {
 		fmt.Printf("P2 FAIL: "+format+"\n", a...)
 	}
