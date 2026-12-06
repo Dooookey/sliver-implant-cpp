@@ -1,6 +1,10 @@
 {
   "version": 6,
-  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
   "configurePresets": [
     {
       "name": "base",
@@ -29,7 +33,9 @@
       "inherits": "base",
       "generator": "Visual Studio 17 2022",
       "architecture": "x64",
-      "cacheVariables": { "IMPLANT_FORMAT": "exe" }
+      "cacheVariables": {
+        "IMPLANT_FORMAT": "exe"
+      }
     },
     {
       "name": "msvc-x64-debug",
@@ -38,14 +44,18 @@
       "generator": "Visual Studio 17 2022",
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build/msvc-x64-debug",
-      "cacheVariables": { "IMPLANT_FORMAT": "exe" }
+      "cacheVariables": {
+        "IMPLANT_FORMAT": "exe"
+      }
     },
     {
       "name": "msvc-x64-dll",
       "displayName": "MSVC 2022 x64 shared library",
       "inherits": "msvc-x64",
       "binaryDir": "${sourceDir}/build/msvc-x64-dll",
-      "cacheVariables": { "IMPLANT_FORMAT": "shared" }
+      "cacheVariables": {
+        "IMPLANT_FORMAT": "shared"
+      }
     },
     {
       "name": "mingw-x64",
@@ -66,7 +76,9 @@
       "displayName": "Linux gcc (WSL, static)",
       "inherits": "base",
       "generator": "Ninja",
-      "cacheVariables": { "CMAKE_C_COMPILER": "gcc" }
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc"
+      }
     },
     {
       "name": "wsl-gcc-debug",
@@ -85,33 +97,133 @@
       "displayName": "Linux clang (WSL)",
       "inherits": "wsl-gcc",
       "binaryDir": "${sourceDir}/build/wsl-clang",
-      "cacheVariables": { "CMAKE_C_COMPILER": "clang" }
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang"
+      }
     },
     {
       "name": "wsl-musl",
       "displayName": "Linux gcc via musl-gcc (KB-sized static ELF)",
       "inherits": "wsl-gcc",
       "binaryDir": "${sourceDir}/build/wsl-musl",
-      "cacheVariables": { "CMAKE_C_COMPILER": "musl-gcc" }
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "musl-gcc"
+      }
+    },
+    {
+      "name": "zig-linux-x64",
+      "displayName": "Windows host | zig cc | linux/x64 (cross)",
+      "description": "Windows 主机产出 Linux x86_64 ELF；需要 zig >= 0.13",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/windows-zig-linux.cmake",
+      "cacheVariables": {
+        "SLIVER_TARGET_ARCH": "amd64",
+        "BUILD_TESTING": "OFF"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "zig-linux-arm64",
+      "displayName": "Windows host | zig cc | linux/arm64 (cross)",
+      "description": "Windows 主机产出 Linux aarch64 ELF；需要 zig >= 0.13",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/windows-zig-linux.cmake",
+      "cacheVariables": {
+        "SLIVER_TARGET_ARCH": "arm64",
+        "BUILD_TESTING": "OFF"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "msvc-x64", "configurePreset": "msvc-x64", "configuration": "Release" },
-    { "name": "msvc-x64-debug", "configurePreset": "msvc-x64-debug", "configuration": "Debug" },
-    { "name": "msvc-x64-dll", "configurePreset": "msvc-x64-dll", "configuration": "Release" },
-    { "name": "mingw-x64", "configurePreset": "mingw-x64" },
-    { "name": "clang-cl-x64", "configurePreset": "clang-cl-x64" },
-    { "name": "wsl-gcc", "configurePreset": "wsl-gcc" },
-    { "name": "wsl-gcc-debug", "configurePreset": "wsl-gcc-debug" },
-    { "name": "wsl-clang", "configurePreset": "wsl-clang" },
-    { "name": "wsl-musl", "configurePreset": "wsl-musl" }
+    {
+      "name": "msvc-x64",
+      "configurePreset": "msvc-x64",
+      "configuration": "Release"
+    },
+    {
+      "name": "msvc-x64-debug",
+      "configurePreset": "msvc-x64-debug",
+      "configuration": "Debug"
+    },
+    {
+      "name": "msvc-x64-dll",
+      "configurePreset": "msvc-x64-dll",
+      "configuration": "Release"
+    },
+    {
+      "name": "mingw-x64",
+      "configurePreset": "mingw-x64"
+    },
+    {
+      "name": "clang-cl-x64",
+      "configurePreset": "clang-cl-x64"
+    },
+    {
+      "name": "wsl-gcc",
+      "configurePreset": "wsl-gcc"
+    },
+    {
+      "name": "wsl-gcc-debug",
+      "configurePreset": "wsl-gcc-debug"
+    },
+    {
+      "name": "wsl-clang",
+      "configurePreset": "wsl-clang"
+    },
+    {
+      "name": "wsl-musl",
+      "configurePreset": "wsl-musl"
+    },
+    {
+      "name": "zig-linux-x64-build",
+      "configurePreset": "zig-linux-x64"
+    },
+    {
+      "name": "zig-linux-arm64-build",
+      "configurePreset": "zig-linux-arm64"
+    }
   ],
   "testPresets": [
-    { "name": "wsl-gcc", "configurePreset": "wsl-gcc", "output": { "outputOnFailure": true } },
-    { "name": "wsl-gcc-debug", "configurePreset": "wsl-gcc-debug", "output": { "outputOnFailure": true } },
-    { "name": "msvc-x64", "configurePreset": "msvc-x64", "configuration": "Release",
-      "output": { "outputOnFailure": true } },
-    { "name": "msvc-x64-debug", "configurePreset": "msvc-x64-debug", "configuration": "Debug",
-      "output": { "outputOnFailure": true } }
+    {
+      "name": "wsl-gcc",
+      "configurePreset": "wsl-gcc",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "wsl-gcc-debug",
+      "configurePreset": "wsl-gcc-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "msvc-x64",
+      "configurePreset": "msvc-x64",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "msvc-x64-debug",
+      "configurePreset": "msvc-x64-debug",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
   ]
 }

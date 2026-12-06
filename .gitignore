@@ -22,3 +22,6 @@ build/
 # Python bytecode from the test tools
 __pycache__/
 *.pyc
+
+# zig caches (written next to the wrappers, never committed)
+.zig-cache/
