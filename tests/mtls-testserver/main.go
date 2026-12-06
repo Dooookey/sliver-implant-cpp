@@ -989,6 +989,7 @@ closeEnv := makeEnvelope(54, 23, appendUvarint(appendUvarint(nil, 8<<3), tunnel)
 		fmt.Printf("SOAK done: %d tick(s)\n", tick)
 	}
 
+
 	dsp := newRouter(sess)
 	execwConcurrencyCheck(dsp, sess, serverPriv, serverPub, clientPub, round)
 	if round >= 2 {
@@ -1789,6 +1790,36 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fail("procdump: error %q", e)
 	} else {
 		fmt.Printf("P2 PROCDUMP ok: %d bytes, magic MDMP\n", len(data[0]))
+	}
+
+	// v0.28 W2: SpawnDllReq used to be ignored entirely (four fields unread). Now Data is what gets
+	// loaded and ProcessName is refused when set, so the operator never gets a false "ok".
+	{
+		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 700, 40, nil, 41); err != nil {
+			fail("spawn-dll: empty request: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "Data is required") {
+			fail("spawn-dll: expected a Data-required error, got %q", e)
+		} else {
+			fmt.Printf("P2 SPAWN-DLL ok: empty request refused with %q\n", e)
+		}
+
+		remote := append(protoSub(2, []byte("explorer.exe")), protoSub(1, []byte("MZfake"))...)
+		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 701, 40, remote, 41); err != nil {
+			fail("spawn-dll: remote request: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "not implemented") {
+			fail("spawn-dll: ProcessName was not refused explicitly (got %q)", e)
+		} else {
+			fmt.Printf("P2 SPAWN-DLL ok: remote injection refused with %q\n", e)
+		}
+
+		local := protoSub(1, []byte("MZnot-a-real-dll"))
+		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 702, 40, local, 41); err != nil {
+			fail("spawn-dll: local load: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "cannot load the payload") {
+			fail("spawn-dll: the payload was not used (got %q)", e)
+		} else {
+			fmt.Printf("P2 SPAWN-DLL ok: Data is handed to the loader (%q)\n", e)
+		}
 	}
 }
 func rpcCall(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
