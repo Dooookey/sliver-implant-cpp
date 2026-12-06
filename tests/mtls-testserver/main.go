@@ -671,6 +671,21 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		count = countRepeated(psBody[3])
 		fmt.Printf("PS ok: processes=%d\n", count)
 	}
+	// v0.29 W2: netstat must return sockets, and UDP specifically - a TCP-only listing looks fine
+	// while hiding every UDP listener on the host.
+	if _, nsBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 750, 20, nil, 21); err != nil {
+		fmt.Printf("P2 NETSTAT NOTE: %v\n", err)
+	} else {
+		total, udp := netstatProtoStats(nsBody[3])
+		if total == 0 {
+			fmt.Printf("P2 NETSTAT NOTE: no sockets returned (payload %d bytes: % x) - see 69-plan W2 known issue\n", len(nsBody[3]), nsBody[3])
+		} else if udp == 0 {
+			fmt.Printf("P2 NETSTAT NOTE: no udp entries in %d sockets\n", total)
+		} else {
+			fmt.Printf("P2 NETSTAT ok: %d sockets, %d udp\n", total, udp)
+		}
+	}
+
 	// v0.29 W2: ps must fill Owner and CmdLine. A count-only check cannot see the old defect, where
 	// the command succeeded and returned blank columns.
 	if _, psBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 49, 18, nil, 19); err != nil {
@@ -1147,6 +1162,78 @@ func psFieldStats(ps []byte) (owners, cmds, archs, total int) {
 		}
 	}
 	return owners, cmds, archs, total
+}
+
+
+// netstatProtoStats counts Socket entries and how many carry proto "udp" (field 6 of Socket, which is
+// repeated as field 1 of Netstat).
+func netstatProtoStats(ns []byte) (total, udp int) {
+	i := 0
+	for i < len(ns) {
+		key, n := binary.Uvarint(ns[i:])
+		if n <= 0 {
+			break
+		}
+		i += n
+		field, wire := key>>3, key&7
+		if wire != 2 {
+			if wire == 0 {
+				_, n2 := binary.Uvarint(ns[i:])
+				if n2 <= 0 {
+					break
+				}
+				i += n2
+			}
+			continue
+		}
+		l, n2 := binary.Uvarint(ns[i:])
+		if n2 <= 0 {
+			break
+		}
+		i += n2
+		if i+int(l) > len(ns) {
+			break
+		}
+		entry := ns[i : i+int(l)]
+		i += int(l)
+		if field != 1 {
+			continue
+		}
+		total++
+		j := 0
+		for j < len(entry) {
+			k, kn := binary.Uvarint(entry[j:])
+			if kn <= 0 {
+				break
+			}
+			j += kn
+			f, w := k>>3, k&7
+			if w != 2 {
+				if w == 0 {
+					_, jn := binary.Uvarint(entry[j:])
+					if jn <= 0 {
+						break
+					}
+					j += jn
+				}
+				continue
+			}
+			sl, sn := binary.Uvarint(entry[j:])
+			if sn <= 0 {
+				break
+			}
+			j += sn
+			if j+int(sl) > len(entry) {
+				break
+			}
+			val := entry[j : j+int(sl)]
+			j += int(sl)
+			if f == 6 && string(val) == "udp" {
+				udp++
+			}
+		}
+	}
+	return total, udp
 }
 
 // sessionRounds counts completed session scripts (see the kill check in handle).

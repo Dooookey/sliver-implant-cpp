@@ -817,8 +817,15 @@ static int handle_netstat(const sliver_envelope_t *req, sliver_buf_t *out) {
   (void)req;
   n = sliver_net_sockets(socks, (int)(sizeof(socks) / sizeof(socks[0])));
   LOG_DEBUG("rpc: netstat -> %d entries", n);
-  return sliver_netstat_encode(out, socks, n > 0 ? n : 0,
-                               n < 0 ? "netstat: enumeration failed" : NULL);
+  if (n <= 0) {
+    /* An empty table is reported as such: "0 sockets" is a fact the operator should see, not an
+     * empty list they have to interpret. Negative means the platform call failed. */
+    char err[96];
+    (void)snprintf(err, sizeof(err), "netstat: %s (%d entries)",
+                   n < 0 ? "enumeration failed" : "no sockets found", n);
+    return sliver_netstat_encode(out, socks, 0, err);
+  }
+  return sliver_netstat_encode(out, socks, n, NULL);
 }
 
 static int handle_mount(const sliver_envelope_t *req, sliver_buf_t *out) {

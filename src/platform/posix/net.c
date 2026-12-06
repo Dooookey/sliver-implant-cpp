@@ -445,5 +445,9 @@ int sliver_net_sockets(sliver_sock_t *out, int max) {
   }
   count = read_net_file("/proc/net/tcp", "tcp", out, max, 0, 0);
   count = read_net_file("/proc/net/tcp6", "tcp6", out, max, 1, count);
+  /* UDP matters too: a listener the operator cannot see is a listener they will not investigate.
+   * The files share the tcp layout, so the same reader serves both. */
+  count = read_net_file("/proc/net/udp", "udp", out, max, 0, count);
+  count = read_net_file("/proc/net/udp6", "udp6", out, max, 1, count);
   return count;
 }
