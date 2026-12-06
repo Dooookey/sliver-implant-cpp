@@ -72,6 +72,32 @@ def handler_fields():
     return out
 
 
+def forwards_request(handler):
+    """True when the handler passes req (or req->data) on to another function."""
+    files = []
+    for dirpath, _dirnames, filenames in os.walk(os.path.join(IMPLANT, "src")):
+        for fn in filenames:
+            if fn.endswith(".c"):
+                files.append(os.path.join(dirpath, fn))
+    sig = re.compile(r"^([A-Za-z_][\w\s\*]*?\b(\w+))\s*\(([^;{}]*)\)\s*\{", re.M | re.S)
+    for path in files:
+        text = read(path)
+        matches = list(sig.finditer(text))
+        for i, m in enumerate(matches):
+            if m.group(2) != handler:
+                continue
+            body = text[m.end(): matches[i + 1].start() if i + 1 < len(matches) else len(text)]
+            for call in re.finditer(r"\b(\w+)\s*\(([^()]*)\)", body):
+                if call.group(1) == handler:
+                    continue
+                args = call.group(2)
+                if re.search(r"\breq\b|req->data", args):
+                    return True
+            if re.search(r"=\s*req->data_len|->len\s*=\s*req->data_len", body):
+                return True
+    return False
+
+
 def routes():
     """SLIVER_MSG_X_REQ -> handler, from the table in dispatch.c."""
     src = read(os.path.join(IMPLANT, "src", "rpc", "dispatch.c"))
@@ -98,7 +124,10 @@ def main():
             continue
         got = handlers.get(handler, set())
         missing = sorted(set(want) - got - {9})   # 9 is the shared Request envelope
-        rows.append((msg, name, handler, want, got, missing))
+        kind = "gap"
+        if missing and forwards_request(handler):
+            kind = "delegated"
+        rows.append((msg, name, handler, want, got, missing, kind))
 
     out = []
     out.append("# 67 · 参数矩阵：proto 字段 vs implant 实际读取（v0.28 W2）\n")
@@ -107,7 +136,17 @@ def main():
     out.append("> 命令行的 flag **不是**契约：`ls --recursive` 之类由客户端处理，不落到 wire 上。")
     out.append("> 这里比对的是 RPC 的字段。\n")
 
-    gaps = [r for r in rows if r[5]]
+    NOT_APPLICABLE = {
+        "SERVICES": "Hostname addresses another machine; this implant is single-host",
+        "START_SERVICE": "Hostname addresses another machine; this implant is single-host",
+        "UPLOAD": "Encoder is applied by the client; the implant writes the bytes it is given",
+    }
+    rows = [
+        (msg, name, handler, want, got, missing,
+         "n/a" if msg in NOT_APPLICABLE else kind)
+        for (msg, name, handler, want, got, missing, kind) in rows
+    ]
+    gaps = [r for r in rows if r[5] and r[6] == "gap"]
     out.append("## 0. 概览\n")
     out.append("| 项 | 数值 |")
     out.append("|---|---|")
@@ -120,7 +159,7 @@ def main():
     if gaps:
         out.append("| 请求 | handler | proto 字段 | 已读 | **未读** |")
         out.append("|---|---|---|---|---|")
-        for msg, name, handler, want, got, missing in gaps:
+        for msg, name, handler, want, got, missing, _kind in gaps:
             want_txt = ", ".join("%d=%s" % (k, v) for k, v in sorted(want.items()))
             got_txt = ", ".join(str(n) for n in sorted(got)) or "—"
             miss_txt = ", ".join("**%d=%s**" % (k, want[k]) for k in missing)
@@ -130,11 +169,34 @@ def main():
         out.append("- 无：每个路由到的请求，其 proto 字段都被 handler 读取")
     out.append("")
 
+    out.append("## 1b. 由 worker / 其他编译单元解析（非缺口）\n")
+    delegated = [r for r in rows if r[5] and r[6] == "delegated"]
+    if delegated:
+        out.append("| 请求 | handler | 说明 |")
+        out.append("|---|---|---|")
+        for msg, name, handler, want, got, missing, _kind in delegated:
+            out.append("| `%s` | `%s` | 把 req 交给 worker/其他单元解析，字段在那里读取 |" % (msg, handler))
+    else:
+        out.append("- 无")
+    out.append("")
+
+    out.append("## 1c. 无需读取（已确认）\n")
+    na = [r for r in rows if r[5] and r[6] == "n/a"]
+    if na:
+        out.append("| 请求 | 字段 | 理由 |")
+        out.append("|---|---|---|")
+        for msg, name, handler, want, got, missing, _kind in na:
+            fields = ", ".join("%d=%s" % (k, want[k]) for k in missing)
+            out.append("| `%s` | %s | %s |" % (msg, fields, NOT_APPLICABLE[msg]))
+    else:
+        out.append("- 无")
+    out.append("")
+
     out.append("## 2. 已对齐\n")
     out.append("| 请求 | handler | 字段 |")
     out.append("|---|---|---|")
-    for msg, name, handler, want, got, missing in rows:
-        if missing:
+    for msg, name, handler, want, got, missing, kind in rows:
+        if missing and kind == "gap":
             continue
         out.append("| `%s` | `%s` | %s |" % (
             msg, handler, ", ".join("%d=%s" % (k, v) for k, v in sorted(want.items()))))

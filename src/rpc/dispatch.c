@@ -248,10 +248,37 @@ int sliver_rpc_handle_env(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_env_t *vars = NULL;
   sliver_env_pair_t *pairs = NULL;
   size_t count = 0;
+  size_t kept = 0;
   size_t i;
   int rc;
+  char wanted[256];
 
-  (void)req;
+  /* EnvReq { Name=1 }. With a name the operator asked for that variable; without one the whole
+   * block. The field was ignored before, so `env PATH` silently answered with everything. */
+  wanted[0] = 0;
+  if (req != NULL && req->data_len > 0) {
+    sliver_reader_t r;
+    uint32_t field, wire;
+    sliver_reader_init(&r, req->data, req->data_len);
+    while (sliver_reader_next(&r, &field, &wire) == 0) {
+      if (field == 1 && wire == 2) {
+        size_t n = 0;
+        const uint8_t *bytes = NULL;
+        if (sliver_reader_bytes(&r, &bytes, &n) != 0) {
+          return sliver_env_encode(out, NULL, 0, "env: malformed Name");
+        }
+        if (n >= sizeof(wanted)) {
+          n = sizeof(wanted) - 1;
+        }
+        memcpy(wanted, bytes, n);
+        wanted[n] = 0;
+        continue;
+      }
+      if (sliver_reader_skip(&r, wire) != 0) {
+        return sliver_env_encode(out, NULL, 0, "env: malformed request");
+      }
+    }
+  }
   if (sliver_env_list(&vars, &count) != 0) {
     return sliver_env_encode(out, NULL, 0, "env: cannot read environment");
   }
@@ -261,10 +288,14 @@ int sliver_rpc_handle_env(const sliver_envelope_t *req, sliver_buf_t *out) {
     return -1;
   }
   for (i = 0; i < count; ++i) {
-    pairs[i].key = vars[i].key;
-    pairs[i].value = vars[i].value;
+    if (wanted[0] != 0 && strcmp(vars[i].key, wanted) != 0) {
+      continue;
+    }
+    pairs[kept].key = vars[i].key;
+    pairs[kept].value = vars[i].value;
+    kept++;
   }
-  rc = sliver_env_encode(out, pairs, count, NULL);
+  rc = sliver_env_encode(out, pairs, kept, NULL);
   free(pairs);
   sliver_env_free(vars);
   return rc;
@@ -1425,13 +1456,48 @@ static int handle_sideload(const sliver_envelope_t *req, sliver_buf_t *out) {
  * reference behaviour (old session replaced by the new one) is the server's decision - it
  * can kill the old session once the new one registers. Documented in 48-plan §G1.
  */
+/* Case-insensitive substring match for process names: the OS reports them in whatever case it
+ * likes, and the operator's ProcName should not have to match exactly. */
+static int migrate_name_matches(const char *haystack, const char *needle) {
+  size_t needle_len = strlen(needle);
+  const char *p = haystack;
+
+  if (needle_len == 0) {
+    return 1;
+  }
+  while (*p != 0) {
+    size_t i = 0;
+    while (i < needle_len && p[i] != 0) {
+      char a = p[i];
+      char b = needle[i];
+      if (a >= 'A' && a <= 'Z') {
+        a = (char)(a - 'A' + 'a');
+      }
+      if (b >= 'A' && b <= 'Z') {
+        b = (char)(b - 'A' + 'a');
+      }
+      if (a != b) {
+        break;
+      }
+      i++;
+    }
+    if (i == needle_len) {
+      return 1;
+    }
+    p++;
+  }
+  return 0;
+}
+
 static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_reader_t r;
   uint32_t field, wire;
   uint32_t pid = 0;
+  char proc_name[256];
   const unsigned char *data = NULL;
   size_t data_len = 0;
 
+  proc_name[0] = 0;
   sliver_reader_init(&r, req->data, req->data_len);
   while (sliver_reader_next(&r, &field, &wire) == 0) {
     uint64_t v = 0;
@@ -1439,6 +1505,20 @@ static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
       if (sliver_reader_bytes(&r, &data, &data_len) != 0) {
         return sliver_empty_response_encode(out, "migrate: malformed Data");
       }
+      continue;
+    }
+    if (field == 3 && wire == 2) {
+      /* ProcName(3): the operator named the target instead of giving a pid. */
+      size_t n = 0;
+      const uint8_t *bytes = NULL;
+      if (sliver_reader_bytes(&r, &bytes, &n) != 0) {
+        return sliver_empty_response_encode(out, "migrate: malformed ProcName");
+      }
+      if (n >= sizeof(proc_name)) {
+        n = sizeof(proc_name) - 1;
+      }
+      memcpy(proc_name, bytes, n);
+      proc_name[n] = 0;
       continue;
     }
     if (wire != 0) {
@@ -1452,6 +1532,29 @@ static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
     }
     if (field == 1) {
       pid = (uint32_t)v;
+    }
+  }
+  if (pid == 0 && proc_name[0] != 0) {
+    /* Resolve the name the same way `ps` learns its list: case-insensitive substring, first hit
+     * wins. An unknown name is an error - silently doing nothing is what this used to do. */
+    sliver_proc_t *procs = NULL;
+    size_t count = 0;
+    size_t i;
+    if (sliver_proc_list(&procs, &count) != 0) {
+      return sliver_empty_response_encode(out, "migrate: cannot enumerate processes");
+    }
+    for (i = 0; i < count; ++i) {
+      const char *candidate = procs[i].exe;
+      if (candidate != NULL && candidate[0] != 0 && migrate_name_matches(candidate, proc_name)) {
+        pid = procs[i].pid;
+        break;
+      }
+    }
+    sliver_proc_free(procs);
+    if (pid == 0) {
+      char err[320];
+      (void)snprintf(err, sizeof(err), "migrate: no process named \"%s\"", proc_name);
+      return sliver_empty_response_encode(out, err);
     }
   }
   if (pid == 0 || data == NULL || data_len == 0) {

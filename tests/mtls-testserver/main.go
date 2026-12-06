@@ -1792,6 +1792,18 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fmt.Printf("P2 PROCDUMP ok: %d bytes, magic MDMP\n", len(data[0]))
 	}
 
+	// v0.28 W2: InvokeMigrateReq.ProcName resolved instead of ignored.
+	{
+		byName := append(protoSub(3, []byte("no-such-process-zzz")), protoSub(2, []byte("x"))...)
+		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 740, 37, byName, 37); err != nil {
+			fail("migrate: ProcName request: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "no process named") {
+			fail("migrate: ProcName was ignored (got %q)", e)
+		} else {
+			fmt.Printf("P2 MIGRATE-NAME ok: refused with %q\n", e)
+		}
+	}
+
 	// v0.28 W2 item 4: RegisterExtensionReq's OS and Init.
 	{
 		badOS := append(protoSub(2, []byte("x")), protoSub(3, []byte("plan9"))...)
