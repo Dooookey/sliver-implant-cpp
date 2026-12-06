@@ -67,17 +67,36 @@ endif()
 
 # --- size first -----------------------------------------------------------
 if(MSVC)
+  # clang-cl also sets MSVC=1, so this branch is entered by two different compilers. They accept
+  # mostly the same flags but not all of them: /pathmap:from=to is rejected by clang-cl (it treats it
+  # as an input file, "no such file or directory: '/pathmap:...'"), and /GL is LTO only under MSVC.
+  set(_sliver_is_real_msvc FALSE)
+  if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    set(_sliver_is_real_msvc TRUE)
+  endif()
+
   add_compile_options("/Gy" "/Gw")
   add_link_options("/OPT:REF" "/OPT:ICF")
+
   if(IMPLANT_LTO)
-    add_compile_options("/GL")
-    add_link_options("/LTCG")
+    if(_sliver_is_real_msvc)
+      add_compile_options("/GL")
+      add_link_options("/LTCG")
+    else()
+      add_compile_options("-flto")
+      add_link_options("-flto")
+    endif()
   endif()
+
   if(IMPLANT_STRIP)
     add_link_options("/DEBUG:NONE")
-    # /pathmap rewrites the compiler's PDB path, which breaks debug builds
-    # (C1090: PDB API call failed). Only scrub paths when symbols are dropped.
-    add_compile_options("/experimental:deterministic" "/pathmap:${CMAKE_SOURCE_DIR}=/src")
+    # Path scrubbing: same intent, different spelling per compiler. /pathmap rewrites the PDB path
+    # and breaks debug builds (C1090), so it is only applied when symbols are dropped.
+    if(_sliver_is_real_msvc)
+      add_compile_options("/experimental:deterministic" "/pathmap:${CMAKE_SOURCE_DIR}=/src")
+    else()
+      add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/src")
+    endif()
   endif()
 else()
   add_compile_options("-ffunction-sections" "-fdata-sections")

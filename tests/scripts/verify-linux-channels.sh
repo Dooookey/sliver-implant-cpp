@@ -53,6 +53,17 @@ run_channel musl-x64 -DCMAKE_C_COMPILER=musl-gcc -DSLIVER_TGT_LIBC=musl
 run_channel mingw-x64 -DCMAKE_TOOLCHAIN_FILE="$SRC/cmake/toolchains/linux-mingw-w64.cmake" -DSLIVER_TARGET_ARCH=amd64
 run_channel aarch64 -DCMAKE_TOOLCHAIN_FILE="$SRC/cmake/toolchains/linux-aarch64-cross.cmake"
 
+# MSVC-ABI Windows artifact without Wine or a Windows machine. Skipped with a reason when the
+# prerequisites are absent rather than reported as a failure.
+XWIN="${XWIN_ROOT:-$HOME/xwin}"
+if [ -d "$XWIN/crt/include" ] && command -v clang-cl >/dev/null 2>&1; then
+  run_channel xwin-x64 -DCMAKE_TOOLCHAIN_FILE="$SRC/cmake/toolchains/linux-clang-cl-xwin.cmake" \
+                       -DSLIVER_TARGET_ARCH=amd64 -DSLIVER_XWIN_ROOT="$XWIN"
+else
+  printf '\n=== xwin-x64 ===\n    skipped: %s\n' \
+    "$([ -d "$XWIN/crt/include" ] && echo "clang-cl missing" || echo "xwin data missing at $XWIN")"
+fi
+
 printf '\n=== summary ===\n'
 for d in "$OUT"/*/; do
   art=$(artifact_of "$d")
