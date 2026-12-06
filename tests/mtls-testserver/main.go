@@ -673,14 +673,14 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 	}
 	// v0.29 W2: netstat must return sockets, and UDP specifically - a TCP-only listing looks fine
 	// while hiding every UDP listener on the host.
-	if _, nsBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 750, 20, nil, 21); err != nil {
-		fmt.Printf("P2 NETSTAT NOTE: %v\n", err)
+	if _, nsBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 750, 49, nil, 49); err != nil {
+		fmt.Printf("P2 NETSTAT FAIL: %v\n", err)
 	} else {
 		total, udp := netstatProtoStats(nsBody[3])
 		if total == 0 {
-			fmt.Printf("P2 NETSTAT NOTE: no sockets returned (payload %d bytes: % x) - see 69-plan W2 known issue\n", len(nsBody[3]), nsBody[3])
+			fmt.Printf("P2 NETSTAT FAIL: no sockets returned (payload %d bytes: % x)\n", len(nsBody[3]), nsBody[3])
 		} else if udp == 0 {
-			fmt.Printf("P2 NETSTAT NOTE: no udp entries in %d sockets\n", total)
+			fmt.Printf("P2 NETSTAT FAIL: no udp entries in %d sockets\n", total)
 		} else {
 			fmt.Printf("P2 NETSTAT ok: %d sockets, %d udp\n", total, udp)
 		}
