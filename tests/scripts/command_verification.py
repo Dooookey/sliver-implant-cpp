@@ -156,6 +156,75 @@ MARKER = {
     "SERVICES": "P2 SVC ok",
 }
 
+# msg -> (example to type, pass criteria). The example is a concrete line an operator can paste; the
+# criteria is what must be observably true for the command to count as accepted. Written after the harness
+# markers were in place, so the wording matches what the harness actually checks.
+EXAMPLES = {
+    "LS": ("ls /tmp", "列出条目；每项 Name 非空，Mode 有值；同一路径再跑一次结果稳定"),
+    "PWD": ("pwd", "输出绝对路径；`cd /tmp` 后 `pwd` 显示 /tmp"),
+    "CD": ("cd /tmp", "返回 chdir 后的 cwd，且随后 `pwd` 与之一致；不存在的路径返回带标签错误"),
+    "RM": ("mkdir /tmp/v66 && rm /tmp/v66", "返回同一路径；删除后 `ls /tmp` 不再出现"),
+    "MKDIR": ("mkdir /tmp/v66dir", "返回路径且 `ls /tmp` 能看到；重复创建同名目录报错而不是假成功"),
+    "CP": ("cp /tmp/a.txt /tmp/b.txt", "返回任务结果；`ls` 能看到 b.txt 且内容与 a.txt 一致"),
+    "MV": ("mv /tmp/b.txt /tmp/c.txt", "返回任务结果；b.txt 消失、c.txt 存在"),
+    "CHMOD": ("chmod 600 /tmp/c.txt", "返回结果；`ls -l` 权限位变为 600"),
+    "CHTIMES": ("chtimes /tmp/c.txt", "返回结果；mtime 被更新"),
+    "CHOWN": ("chown root:root /tmp/c.txt", "有权限时成功并返回；无权限时返回带标签错误（win32/errno），不静默成功"),
+    "PS": ("ps", "PID/PPID/Owner/CmdLine/Arch 均非空；Arch 为 x86_64/arm64 之一"),
+    "TERMINATE": ("terminate <ps 里的 pid>", "目标进程消失；返回 pid；不存在的 pid 报错"),
+    "ENV": ("env PATH", "只返回 PATH 一行；`env` 返回全部且有 PATH"),
+    "SET_ENV": ("setenv SLIVER_V66 1", "随后 `execute -o env` 的子进程能看到 SLIVER_V66=1"),
+    "UNSET_ENV": ("unsetenv SLIVER_V66", "子进程看不到该变量"),
+    "DOWNLOAD": ("download /tmp/c.txt", "返回文件字节，长度与源文件一致（受 MaxBytes 限制时截断并注明）"),
+    "UPLOAD": ("upload ./local.txt /tmp/up.txt", "返回目标路径；`download /tmp/up.txt` 内容与本地一致"),
+    "EXECUTE": ("execute -o /bin/echo hi", "异步返回 stdout='hi'、status=0、pid>0"),
+    "EXECUTE_WINDOWS": ("execute -o cmd.exe /c echo hi", "stdout 含 hi；ping 在长命令期间仍有应答（P2 EXECW 断言）"),
+    "EXECUTE_CHILDREN": ("execute-children", "返回子进程列表；父 pid 与当前植入体一致"),
+    "SHELL": ("shell", "进入交互 shell；`whoami` 在同一条通道返回；`exit` 后回到控制台"),
+    "SHELL_RESIZE": ("（shell 内）窗口缩放", "无输出、通道不中断；随后的 shell 命令仍可用"),
+    "PORTFWD": ("portfwd add -r 127.0.0.1:8080", "本地端口可连；隧道 ID 非空；`portfwd rm` 后端口关闭"),
+    "SCREENSHOT": ("screenshot", "Windows：返回 PNG 字节（头部 89 50 4E 47）；Linux：明确报不支持"),
+    "GETPRIVS": ("getprivs", "Windows：令牌特权列表非空；Linux：返回 euid/capabilities"),
+    "IFCONFIG": ("ifconfig", "至少一块网卡，名称/地址/掩码/MTU 非空"),
+    "NETSTAT": ("netstat", "至少出现本机监听连接；字段含本地/远端/状态/pid"),
+    "MOUNT": ("mount", "返回挂载点列表，至少含根分区"),
+    "GREP": ("grep root /etc/passwd", "返回命中行与行号；不存在的模式返回空结果而非报错"),
+    "MAKE_TOKEN": ("make-token -u user -d DOMAIN -p pass", "Windows：返回令牌；密码错报错。Linux：明确报不支持"),
+    "IMPERSONATE": ("impersonate <make-token 返回的 token>", "`whoami` 变为目标用户；未知用户报错（P2 IMPERSONATE）"),
+    "REV_TO_SELF": ("rev2self", "`whoami` 恢复为原用户；Linux 明确报不支持"),
+    "CURRENT_TOKEN_OWNER": ("whoami", "Windows：返回 user/domain；Linux：返回 username/uid/gid"),
+    "INVOKE_GETSYSTEM": ("getsystem", "Windows：`whoami` 变为 SYSTEM；权限不足时报错而非静默。Linux 不支持"),
+    "RUNAS": ("runas user DOMAIN pass", "空参数被拒并给出『Username and ProcessName are required』（P2 RUNAS）"),
+    "INVOKE_EXECUTE_ASSEMBLY": ("execute-assembly ./asm.exe", "空请求被拒；`--process` 报『not implemented』（P2 EXECASSEMBLY）"),
+    "SIDELOAD": ("sideload ./x.dll Entry", "空请求被拒；`--process-name` 报未实现；正常时返回 loader 结果（P2 SIDELOAD）"),
+    "SPAWN_DLL": ("spawn-dll ./x.dll", "空 Data 被拒；远程注入被拒；本机加载失败时给出 loader 错误码（P2 SPAWN-DLL）"),
+    "INVOKE_MIGRATE": ("migrate -p explorer.exe", "名字解析成功；不存在的名字返回『no process named』（P2 MIGRATE-NAME）"),
+    "TASK": ("execute -t <b64>", "空请求被拒（把 Pid 与 Data 都要求的错误原文打出来，P2 TASK）"),
+    "REGISTRY_READ": ("registry read -k HKLM\\Software\\X -v Y", "Windows：返回值内容；键值不存在时报错。Linux：明确不支持"),
+    "REGISTRY_WRITE": ("registry write -k ... -v ... -d ...", "写入后 read 能读回同样的值"),
+    "REGISTRY_CREATE_KEY": ("registry create -k HKLM\\Software\\V66", "创建的键出现在 list-subkeys"),
+    "REGISTRY_SUBKEYS_LIST": ("registry list-subkeys -k HKLM\\Software", "返回子键名列表，含刚创建的 V66"),
+    "REGISTRY_LIST_VALUES": ("registry list-values -k HKLM\\Software\\V66", "返回值名列表，含刚写入的值"),
+    "REGISTRY_DELETE_KEY": ("registry delete -k HKLM\\Software\\V66", "随后 list-subkeys 不再包含 V66"),
+    "REGISTRY_READ_HIVE": ("registry read-hive -k HKLM\\SAM", "返回 hive 字节（非空）；无权限时报错"),
+    "SERVICES": ("services", "Windows：服务列表（Name/DisplayName/Status）；Linux：systemd 单元列表"),
+    "SERVICE_DETAIL": ("service-detail <name>", "返回该服务详情；不存在的服务报错"),
+    "START_SERVICE": ("start-service -n V66 -b <path>", "空参数被拒（P2 STARTSERVICE）；正常时服务状态为 running"),
+    "START_SERVICE_BY_NAME": ("start-service-by-name <name>", "服务状态变为 running；不存在的名字报错"),
+    "STOP_SERVICE": ("stop-service <name>", "Windows：状态变为 stopped；Linux 当前实现明确拒绝"),
+    "REMOVE_SERVICE": ("remove-service <name>", "服务从 `services` 列表消失"),
+    "PROCESS_DUMP": ("procdump <pid>", "返回 minidump，前 4 字节为 MDMP（P2 PROCDUMP）；无权限时报错"),
+    "RECONFIGURE": ("reconfigure --reconnect 5s", "返回新配置；植入体按新间隔重连"),
+    "SSH_COMMAND": ("ssh user@host whoami", "返回命令输出；连接失败给出错误（P2 SSH）"),
+    "REGISTER_EXTENSION": ("extensions register ./mod.so", "OS 不匹配报『module declares OS ... but this implant runs on ...』（P2 REGEXT-OS）"),
+    "LIST_EXTENSIONS": ("extensions list", "返回已注册模块名列表（P2 EXTENSIONS）"),
+    "CALL_EXTENSION": ("extensions call <name> <symbol>", "返回模块输出；未知符号报错（P2 EXT-CALL）"),
+    "MEMFILES_LIST": ("memfiles list", "明确报不支持（当前实现），不返回空列表冒充成功"),
+    "MEMFILES_ADD": ("memfiles add name data", "明确报不支持"),
+    "MEMFILES_RM": ("memfiles rm name", "明确报不支持"),
+    "KILL_SESSION": ("kill", "应答后植入体退出，会话从列表消失（peer 日志 KILL ok）"),
+}
+
 GROUPS = [
     ("文件与目录", ["LS", "PWD", "CD", "RM", "MKDIR", "CP", "MV", "CHMOD", "CHTIMES", "CHOWN",
                     "DOWNLOAD", "UPLOAD", "GREP"]),
@@ -213,6 +282,7 @@ def main():
     out = []
     out.append("# 66 · 命令验收文档（v0.29 W1）\n")
     out.append("> 用途：照着这份文档逐条验收，不需要看代码。")
+    out.append("> 「示例测试命令」列可以直接粘进控制台；「通过标准」列是可观察的判据，全部满足才算通过。")
     out.append("> 「断言」列 = harness 里是否有一条**会失败**的检查；`无` 表示目前没人验证过。\n")
     out.append("## 0. 怎么用\n")
     out.append("```")
@@ -234,15 +304,22 @@ def main():
 
     for title, msgs in GROUPS:
         out.append("## %s\n" % title)
-        out.append("| 客户端命令 | RPC (type) | Windows 预期 | Linux 预期 | 断言 |")
+        out.append("| 客户端命令 | RPC (type) | 示例测试命令 | 通过标准 | 断言 |")
         out.append("|---|---|---|---|---|")
         for msg in msgs:
             if msg not in by_msg and msg not in SPEC:
                 continue
-            client, win, lin = SPEC.get(msg, ("?", "?", "?"))
+            client, win, _lin = SPEC.get(msg, ("?", "?", "?"))
+            example, criteria = EXAMPLES.get(msg, ("（待补）", "（待补）"))
+            # The SPEC expectation is folded into the criteria cell so the row stays readable while
+            # keeping the platform difference visible.
+            if "Linux" in win or "不支持" in win:
+                verdict = "%s；Linux：%s" % (criteria, _lin)
+            else:
+                verdict = "%s" % criteria
             mark = "有" if has_marker(msg, markers) else "**无**"
-            out.append("| `%s` | `%s` (%s) | %s | %s | %s |" % (
-                client, msg, type_of.get(msg, "?"), win, lin, mark))
+            out.append("| `%s` | `%s` (%s) | `%s` | %s | %s |" % (
+                client, msg, type_of.get(msg, "?"), example, verdict, mark))
         out.append("")
 
     rest = [m for m in by_msg if m not in listed]
