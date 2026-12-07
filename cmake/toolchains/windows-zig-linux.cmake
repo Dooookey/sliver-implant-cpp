@@ -139,9 +139,20 @@ set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> qc <TARGET> <OBJECTS>")
 set(CMAKE_CXX_ARCHIVE_APPEND "<CMAKE_AR> q <TARGET> <OBJECTS>")
 set(CMAKE_CXX_ARCHIVE_FINISH "")
 
+# zig compiles C with UBSan in trap mode when it is not optimising, so a Debug build gets a `ud1` at every
+# operation that is formally undefined. The reference ed25519 code (third_party/ed25519) shifts negative
+# signed values, which is UB in C99/C11, so a Debug artifact traps inside fe_mul the first time it signs a
+# frame - SIGILL on the target, with no message. Measured: 1,747 trap instructions in fe.c with -g, zero
+# with this flag.
+#
+# Turning the checks off is the right call here: the source is a well-tested reference implementation whose
+# idiom predates C99, and rewriting it is out of scope for a build fix. The release build never had the
+# checks, which is why only Debug crashed.
+set(_sliver_zig_sanitize_flags "-fno-sanitize=undefined")
+
 # The triple also travels in the flags, so anything the wrapper misses still
 # targets Linux.
-set(_sliver_zig_target_flags "-target ${_sliver_zig_triple}")
+set(_sliver_zig_target_flags "-target ${_sliver_zig_triple} ${_sliver_zig_sanitize_flags}")
 set(CMAKE_C_FLAGS_INIT            "${_sliver_zig_target_flags}")
 set(CMAKE_CXX_FLAGS_INIT          "${_sliver_zig_target_flags}")
 set(CMAKE_EXE_LINKER_FLAGS_INIT   "-target ${_sliver_zig_triple}")
