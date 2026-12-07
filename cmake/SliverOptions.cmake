@@ -100,7 +100,10 @@ if(MSVC)
   endif()
 
   if(IMPLANT_STRIP)
-    add_link_options("/DEBUG:NONE")
+    # /DEBUG:NONE strips the debug directory; in a Debug configuration that would delete the reason the
+    # configuration exists. Guarded by config rather than by the option alone, for the same reason the pathmap
+    # flags are: --build-type=debug must produce a debuggable artifact even though IMPLANT_STRIP defaults ON.
+    add_link_options("$<$<NOT:$<CONFIG:Debug>>:/DEBUG:NONE>")
     # Path scrubbing and compile-side determinism rewrite the PDB path, which is fatal for a build that
     # still produces PDBs: "error C1090: PDB API call failed, error code 3: src\build\...pdb".
     #
