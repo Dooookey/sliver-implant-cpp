@@ -225,7 +225,9 @@ Step "Go implant templates (generate)" {
   Push-Location $sliverRoot
   $env:GOFLAGS = "-mod=mod"
   $env:GOPROXY = "off"
-  & go test -tags "server go_sqlite sliver_generate" ./server/generate `
+  # -count=1: without it a cached failure is replayed, and the cause can be long gone - the gate must test the
+# tree as it is now.
+& go test -count=1 -tags "server go_sqlite sliver_generate" ./server/generate `
       -run TestGoImplantTemplatesRender -timeout 20m 2>&1 |
     Select-String -Pattern "ok |FAIL|PASS" | ForEach-Object { Write-Host "    $($_.Line.Trim())" }
   $code = $LASTEXITCODE
