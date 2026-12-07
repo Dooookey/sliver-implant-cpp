@@ -65,6 +65,9 @@ run_channel clang-x64 -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 # says "gnu" for an artifact that links against musl and cannot load glibc .so files.
 run_channel musl-x64 -DCMAKE_C_COMPILER=musl-gcc -DSLIVER_TGT_LIBC=musl
 run_channel mingw-x64 -DCMAKE_TOOLCHAIN_FILE="$SRC/cmake/toolchains/linux-mingw-w64.cmake" -DSLIVER_TARGET_ARCH=amd64
+# 32-bit PE: same toolchain file, different prefix. Kept as its own channel because a host can have the x86_64
+# cross compiler and not the i686 one, and the artifact shape (PE32 vs PE32+) is what proves it worked.
+run_channel mingw-x86 -DCMAKE_TOOLCHAIN_FILE="$SRC/cmake/toolchains/linux-mingw-w64.cmake" -DSLIVER_TARGET_ARCH=x86
 run_channel aarch64 -DCMAKE_TOOLCHAIN_FILE="$SRC/cmake/toolchains/linux-aarch64-cross.cmake"
 
 # MSVC-ABI Windows artifact without Wine or a Windows machine. Skipped with a reason when the
