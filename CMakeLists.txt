@@ -188,7 +188,13 @@ find_package(Threads REQUIRED)
 set(SLIVER_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${SLIVER_GEN_DIR}")
 
-string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef SLIVER_BUILD_SEED)
+# The seed can be supplied by the build driver (which derives it from the injected configuration), so the
+# value is known and recordable instead of being a random number that only exists inside this configure run.
+# Left unset, behaviour is unchanged: a random seed is generated.
+set(SLIVER_BUILD_SEED "" CACHE STRING "build seed; derived from the config digest when driven by cppbuild")
+if(SLIVER_BUILD_SEED STREQUAL "")
+  string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef SLIVER_BUILD_SEED)
+endif()
 
 execute_process(
   COMMAND "${CMAKE_COMMAND}"
