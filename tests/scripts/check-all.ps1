@@ -195,6 +195,27 @@ Step "ascii guard (console literals)" {
   & wsl.exe -- bash -lc "cd /mnt/d/GOPATH/src/C2/sliver/implant-cpp && python3 tests/scripts/check-ascii.py --quiet"
 }
 
+# The manual lists the same channels the code defines. They drifted twice (an artifact size that was no longer
+# produced, a combination declared impossible that MinGW supports), both caught by a human. The catalog is dumped
+# with the Windows toolchain - the WSL one tries to download a toolchain this host cannot reach - and the compare
+# itself is plain file reading, so it cannot fail for its own reasons.
+Step "doc drift (channel table)" {
+  $env:SLIVER_CATALOG_JSON = Join-Path $repo "build\catalog.json"
+  Push-Location (Split-Path -Parent $repo)
+  $env:GOFLAGS = "-mod=mod"
+  $env:GOPROXY = "off"
+  & go test -count=1 -tags "go_sqlite,server" ./server/cppbuild -run TestDumpCatalog 2>&1 | Out-Null
+  $dumpCode = $LASTEXITCODE
+  Pop-Location
+  if ($dumpCode -eq 0) {
+    & wsl.exe -- bash -lc "cd /mnt/d/GOPATH/src/C2/sliver/implant-cpp && python3 tests/scripts/check-doc-drift.py"
+  } else {
+    Write-Host "    catalog dump failed; cannot compare the manual with it"
+    $global:LASTEXITCODE = 1
+  }
+}
+
+
 Step "rpc layering (no platform forks)" {
   # v0.28 W1: src/rpc/** must not fork on the operating system. The migration is finished, so
   # there is no allowlist any more - a new #if in the RPC layer fails the gate.
