@@ -54,6 +54,10 @@ run_channel() {
   if [ -n "$art" ]; then
     printf '    artifact: %s bytes\n' "$(stat -c%s "$art")"
     file -b "$art" | sed 's/^/    file: /'
+    # Path and digest are what the nightly report compares between runs: a channel that starts producing
+    # different bytes is worth noticing even when the shape is still an ELF.
+    printf '    path: %s\n' "$art"
+    printf '    sha256: %s\n' "$(sha256sum "$art" | cut -d' ' -f1)"
   else
     echo "    artifact missing"
   fi
@@ -85,5 +89,6 @@ printf '\n=== summary ===\n'
 for d in "$OUT"/*/; do
   art=$(artifact_of "$d")
   [ -n "$art" ] || continue
-  printf '%-14s %9s bytes  %s\n' "$(basename "$d")" "$(stat -c%s "$art")" "$(file -b "$art" | cut -c1-58)"
+  printf '%-14s %9s bytes  sha %s  %s\n' "$(basename "$d")" "$(stat -c%s "$art")" \
+    "$(sha256sum "$art" | cut -c1-12)" "$(file -b "$art" | cut -c1-40)"
 done

@@ -24,7 +24,9 @@ param(
   # v0.28 W4a: minutes to keep one implant session busy after the gate (0 = skip). The gate stays
   # short on purpose; a leak needs hundreds of ticks, which only a nightly can afford.
   [int]$ImplantSoakMinutes = 30,
-  [int]$BasePort = 0
+  [int]$BasePort = 0,
+  # The full matrix costs 15-20 minutes; a quick nightly (or a host without WSL) can skip it.
+  [switch]$SkipMatrix
 )
 $ErrorActionPreference = "Continue"
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -140,9 +142,31 @@ try {
     if ($results) { $soakText = $results } else { $soakText = "no-result (see $soakLog)" }
   }
 
-  $verdict = if ($gateOk -and $soakOk -and ($dnsFails -eq 0) -and $implantSoakOk) { "PASS" } else { "FAIL" }
-  $line = "{0}  {1}  gates={2}  soak={3}  dns={4}  implant={5}  port={6}" -f $stamp, $verdict,
-    $(if ($gateOk) { "ok" } else { $failed }), $soakText, $dnsText, $implantSoakText, $BasePort
+  # Full channel matrix. Not in the gate (it costs 15-20 minutes), and the reason a nightly exists: shape *and*
+  # bytes are recorded per channel, so a toolchain that starts producing something different shows up the next
+  # morning instead of at release time. A CHANGED verdict is a signal, not a failure.
+  $matrixOk = $true
+  $matrixText = "skipped"
+  if (-not $SkipMatrix) {
+    $matrixLog = Join-Path (Split-Path -Parent $log) "nightly-matrix.log"
+    Remove-Item -Force $matrixLog -ErrorAction SilentlyContinue
+    $matrixArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ".\tests\scripts\verify-build-matrix.ps1",
+      "-Profile", "full", "-ReportDir", (Join-Path (Split-Path -Parent $log) "nightly"))
+    $matrixProc = Start-Process -FilePath "powershell" -ArgumentList $matrixArgs -NoNewWindow -Wait -PassThru `
+      -RedirectStandardOutput $matrixLog -RedirectStandardError "$matrixLog.err"
+    $matrixOk = ($matrixProc.ExitCode -eq 0)
+    $matrixSummary = (Get-Content $matrixLog -ErrorAction SilentlyContinue |
+      Select-String -Pattern "summary: (.*)$" | Select-Object -Last 1)
+    if ($matrixSummary) {
+      $matrixText = $matrixSummary.Matches[0].Groups[1].Value.Trim()
+    } else {
+      $matrixText = "no-summary (see $matrixLog)"
+    }
+  }
+
+  $verdict = if ($gateOk -and $matrixOk -and $soakOk -and ($dnsFails -eq 0) -and $implantSoakOk) { "PASS" } else { "FAIL" }
+  $line = "{0}  {1}  gates={2}  matrix=[{3}]  soak={4}  dns={5}  implant={6}  port={7}" -f $stamp, $verdict,
+    $(if ($gateOk) { "ok" } else { $failed }), $matrixText, $soakText, $dnsText, $implantSoakText, $BasePort
   Add-Content -Path $log -Value $line
   Write-Host $line
   if ($verdict -eq "FAIL") { exit 1 }
