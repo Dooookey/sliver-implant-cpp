@@ -182,6 +182,13 @@ Step "wasm extension runner (gated build)" {
   $global:LASTEXITCODE = $LASTEXITCODE
 }
 
+# Console strings must be ASCII: the terminal codepage is not ours, and a valid UTF-8 character arrives as
+# mojibake ("鈥?", "路"). Three field reports in one week came from literals written through a GBK path; this
+# step turns the fourth into a red gate instead of a bug report.
+Step "ascii guard (console literals)" {
+  & wsl.exe -- bash -lc "cd /mnt/d/GOPATH/src/C2/sliver/implant-cpp && python3 tests/scripts/check-ascii.py --quiet"
+}
+
 Step "rpc layering (no platform forks)" {
   # v0.28 W1: src/rpc/** must not fork on the operating system. The migration is finished, so
   # there is no allowlist any more - a new #if in the RPC layer fails the gate.

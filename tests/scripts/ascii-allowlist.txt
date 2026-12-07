@@ -1,0 +1,10 @@
+# ascii-allowlist.txt - exceptions for tests/scripts/check-ascii.py
+#
+# Every entry is "path:line" relative to the sliver repository root, as printed by the checker.
+# An entry is a claim that the operator's terminal will render this literal correctly, so it needs a
+# reason: which terminal, and why ASCII is not enough. Without a reason, use ASCII instead.
+#
+# Format:
+#   path/to/file.go:123    # short reason
+#
+# (no entries yet - the codebase currently has none)
