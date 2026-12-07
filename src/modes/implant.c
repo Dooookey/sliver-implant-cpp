@@ -117,14 +117,6 @@ int sliver_session_config_build(sliver_session_config_t *cfg, char *host_buf,
   cfg->reg = reg;
 
   LOG_INFO("starting from injected config: %s:%u (%s)", host_buf, (unsigned)cfg->port, c2);
-  /* Say once, at startup, whether debug output is compiled in. Without it "is this a debug build?" is
-   * answered by waiting for a line that may never come (the first DEBUG line is emitted by the transport or
-   * the RPC dispatcher, so an implant that fails to connect looks identical to one built without logs). */
-#if defined(SLIVER_DEBUG_LOG) && SLIVER_DEBUG_LOG
-  LOG_DEBUG("debug logging enabled at build time (SLIVER_DEBUG_LOG=1)");
-#else
-  LOG_INFO("debug logging disabled at build time; rebuild with --build-type=debug or --debug");
-#endif
   return 0;
 }
 
