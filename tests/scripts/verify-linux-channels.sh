@@ -23,6 +23,11 @@ SRC=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$SRC" || exit 1
 
 OUT=build/verify-linux-channels
+# Release by default: it is what ships, and it is the only configuration whose bytes can be compared between
+# runs. A Debug artifact carries a PDB signature (the RSDS GUID in the debug directory) that changes on every
+# link, so a byte comparison of Debug builds reports every channel as CHANGED - which is exactly what the nightly
+# did for xwin-x64 before this was understood. Override with SLIVER_CHANNEL_BUILD_TYPE=Debug when debugging.
+SLIVER_CHANNEL_BUILD_TYPE="${SLIVER_CHANNEL_BUILD_TYPE:-Release}"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
@@ -38,7 +43,7 @@ run_channel() {
   if ! selected "$name"; then return; fi
   local dir="$OUT/$name"
   printf '\n=== %s ===\n' "$name"
-  if ! cmake -S . -B "$dir" -G Ninja -DBUILD_TESTING=OFF "$@" >"$OUT/$name.cfg.log" 2>&1; then
+  if ! cmake -S . -B "$dir" -G Ninja -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE="${SLIVER_CHANNEL_BUILD_TYPE:-Release}" "$@" >"$OUT/$name.cfg.log" 2>&1; then
     echo "configure FAILED - last lines:"
     tail -n 12 "$OUT/$name.cfg.log"
     printf 'RESULT %s FAIL 0 - configure-failed\n' "$name"
