@@ -40,6 +40,12 @@ $env:TMP = $gateTmp
 # whoever started it, including TEMP, so a node started from another shell writes to a temp path this
 # host denies. Disabling reuse keeps the gate deterministic.
 $env:MSBUILDDISABLENODEREUSE = "1"
+
+# Same class of restriction, different symptom: sliver keeps its state (and its sqlite database) under the
+# user profile, and a host that denies writes there makes the database tests fail with "attempt to write a
+# readonly database" - which reads like a code defect and is not one. Point the state root at the workspace.
+$env:SLIVER_ROOT_DIR = Join-Path $repo "build\sliver-root"
+New-Item -ItemType Directory -Force -Path $env:SLIVER_ROOT_DIR | Out-Null
 $failures = New-Object System.Collections.Generic.List[string]
 
 function Test-PortBusy([int]$port, [string]$proto) {
