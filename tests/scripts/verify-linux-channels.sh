@@ -41,25 +41,35 @@ run_channel() {
   if ! cmake -S . -B "$dir" -G Ninja -DBUILD_TESTING=OFF "$@" >"$OUT/$name.cfg.log" 2>&1; then
     echo "configure FAILED - last lines:"
     tail -n 12 "$OUT/$name.cfg.log"
+    printf 'RESULT %s FAIL 0 - configure-failed\n' "$name"
     return
   fi
   grep -E '^-- sliver (target|toolchain)' "$OUT/$name.cfg.log" | sed 's/^/    /'
   if ! cmake --build "$dir" >>"$OUT/$name.build.log" 2>&1; then
     echo "build FAILED - last lines:"
     tail -n 12 "$OUT/$name.build.log"
+    printf 'RESULT %s FAIL 0 - build-failed\n' "$name"
     return
   fi
   local art
   art=$(artifact_of "$dir")
   if [ -n "$art" ]; then
-    printf '    artifact: %s bytes\n' "$(stat -c%s "$art")"
-    file -b "$art" | sed 's/^/    file: /'
+    local size sha shape
+    size=$(stat -c%s "$art")
+    sha=$(sha256sum "$art" | cut -d' ' -f1)
+    shape=$(file -b "$art" | cut -c1-40)
+    printf '    artifact: %s bytes\n' "$size"
+    printf '    file: %s\n' "$shape"
     # Path and digest are what the nightly report compares between runs: a channel that starts producing
     # different bytes is worth noticing even when the shape is still an ELF.
     printf '    path: %s\n' "$art"
-    printf '    sha256: %s\n' "$(sha256sum "$art" | cut -d' ' -f1)"
+    printf '    sha256: %s\n' "$sha"
+    # One line the caller can parse per channel. Printing the results and hoping the caller splits on the
+    # "=== name ===" headers works until someone adds a header.
+    printf 'RESULT %s PASS %s %s %s\n' "$name" "$size" "$sha" "$shape"
   else
     echo "    artifact missing"
+    printf 'RESULT %s FAIL 0 - artifact-missing\n' "$name"
   fi
 }
 

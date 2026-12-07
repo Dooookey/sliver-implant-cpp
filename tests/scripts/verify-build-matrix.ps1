@@ -129,23 +129,31 @@ function Test-WslChannel {
     $script = "$WslRepo/tests/scripts/verify-linux-channels.sh"
     $output = & wsl -- bash -c "cd $WslRepo && bash $script --only=$Only" 2>&1 | Out-String
 
-    $size = ''
-    $sha = ''
-    if ($output -match 'artifact: (\d+) bytes') { $size = $Matches[1] }
-    if ($output -match 'sha256: ([0-9a-f]{64})') { $sha = $Matches[1] }
-
-    if ($size) {
-        $shape = 'artifact'
-        if ($output -match 'file: (PE32\+?|ELF [^\r\n]+)') { $shape = $Matches[1].Trim() }
-        Add-Result "lin->$Only" 'PASS' $shape -Bytes $size -SHA $sha
+    # The shell prints one RESULT line per channel; a single aggregated row for "gcc,clang,mingw,..." would
+    # lose exactly the per-channel detail the report exists for.
+    $rows = [regex]::Matches($output, 'RESULT (\S+) (PASS|FAIL) (\d+) (\S+) (.*)')
+    if ($rows.Count -eq 0) {
+        if ($output -match 'skipped: (.+)') {
+            Add-Result "lin->$Only" 'SKIP' $Matches[1].Trim()
+            return
+        }
+        $tail = ($output -split "`n" | Select-Object -Last 3) -join ' '
+        Add-Result "lin->$Only" 'FAIL' $tail.Trim()
         return
     }
-    if ($output -match 'skipped: (.+)') {
-        Add-Result "lin->$Only" 'SKIP' $Matches[1].Trim()
-        return
+    foreach ($row in $rows) {
+        $name = $row.Groups[1].Value
+        $state = $row.Groups[2].Value
+        $bytes = $row.Groups[3].Value
+        $sha = $row.Groups[4].Value
+        $shape = $row.Groups[5].Value.Trim()
+        if ($sha -eq '-') { $sha = '' }
+        if ($state -eq 'PASS') {
+            Add-Result "lin->$name" 'PASS' $shape -Bytes $bytes -SHA $sha
+        } else {
+            Add-Result "lin->$name" 'FAIL' $shape
+        }
     }
-    $tail = ($output -split "`n" | Select-Object -Last 3) -join ' '
-    Add-Result "lin->$Only" 'FAIL' $tail.Trim()
 }
 
 # --- reports ------------------------------------------------------------------------------------
