@@ -227,6 +227,34 @@ Step "Go implant templates (generate)" {
   $env:GOPROXY = "off"
   # -count=1: without it a cached failure is replayed, and the cause can be long gone - the gate must test the
 # tree as it is now.
+    # Provision the workspace state root before the generate test.
+    #
+    # A real server does this on first start; the gate cannot wait for one, and without it the test dies three
+    # different ways - "Invalid ca type (mtls-implant): file does not exist" (certs.go calls Fatalf, so the
+    # failure has no test name), "invalid compiler target" (no Go toolchain assets) and "failed to initialize
+    # build cache ... Access is denied" (the cache lives under a read-only junction).
+    #
+    # The toolchain is linked per subdirectory rather than as a whole: the assets live under the user profile,
+    # which this host denies for writes, so `go/cache` has to stay a real directory in the workspace.
+    $stateRoot = $env:SLIVER_ROOT_DIR
+    if ($stateRoot) {
+      $toolchain = Join-Path $env:USERPROFILE ".sliver\go"
+      $goDir = Join-Path $stateRoot "go"
+      if ((Test-Path $toolchain) -and -not (Test-Path (Join-Path $goDir "bin"))) {
+        New-Item -ItemType Directory -Force (Join-Path $goDir "cache") | Out-Null
+        foreach ($sub in @("bin", "lib", "pkg", "src")) {
+          $src = Join-Path $toolchain $sub
+          if (Test-Path $src) {
+            New-Item -ItemType Junction -Path (Join-Path $goDir $sub) -Target $src | Out-Null
+          }
+        }
+        Write-Host "    provisioned Go toolchain links under $goDir"
+      }
+      Remove-Item -Recurse -Force (Join-Path $stateRoot "slivers") -ErrorAction SilentlyContinue
+      & go test -count=1 -tags "server go_sqlite sliver_generate" ./server/certs -run TestProvisionGateRoot 2>&1 |
+        Select-String -Pattern "ok |FAIL" | ForEach-Object { Write-Host "    $($_.Line.Trim())" }
+    }
+
 & go test -count=1 -tags "server go_sqlite sliver_generate" ./server/generate `
       -run TestGoImplantTemplatesRender -timeout 20m 2>&1 |
     Select-String -Pattern "ok |FAIL|PASS" | ForEach-Object { Write-Host "    $($_.Line.Trim())" }
