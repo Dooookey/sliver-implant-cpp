@@ -8,6 +8,12 @@ function(sliver_apply_warnings target)
   else()
     target_compile_options(${target} PRIVATE
       -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes)
+    # Always errors, never warnings, regardless of the compiler's default. GCC 14 turned implicit function
+    # declarations and incompatible pointer types into errors; a build that was clean on GCC 13 failed on GCC 14
+    # (reported from the field: "implicit declaration of function 'http_session_send_inner'"). Making it an error
+    # everywhere means the older compiler in CI catches what the operator's newer one would reject.
+    target_compile_options(${target} PRIVATE
+      -Werror=implicit-function-declaration -Werror=incompatible-pointer-types)
   endif()
 endfunction()
 

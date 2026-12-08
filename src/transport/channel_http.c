@@ -665,6 +665,11 @@ static void http_close(sliver_channel_t *c) {
 static int http_session_send_cb(sliver_channel_t *c, const void *envelope, size_t len);
 static int http_session_recv_cb(sliver_channel_t *c, sliver_buf_t *env_out);
 static void http_session_close_cb(sliver_channel_t *c);
+/* Declared here because http_session_send_cb calls it before its definition. GCC 14 and newer make an implicit
+ * function declaration an error rather than a warning, so a build that worked on GCC 13 failed on GCC 14 with
+ * "implicit declaration of function 'http_session_send_inner'" - reported from the field on a MinGW 14 toolchain
+ * while the same source still built here on an older one. */
+static int http_session_send_inner(sliver_channel_t *c, const void *envelope, size_t len);
 int sliver_channel_http_dial(const char *c2_url, const char *age_private_key,
                              const char *server_minisign_pubkey, sliver_channel_t **out,
                              char *err, size_t err_len) {
