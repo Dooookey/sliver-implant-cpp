@@ -74,6 +74,11 @@ typedef struct {
 } dns_chan_t;
 
 /* --- DNS packet plumbing ------------------------------------------------- */
+/* Declared before use: GCC 14 makes an implicit function declaration an error, GCC 13 only warns,
+ * which is how this survived - the file is not compiled by any default build here. */
+static int dns_recv_inner(dns_chan_t *d, sliver_buf_t *env_out);
+static int dns_send_inner(sliver_channel_t *c, const void *envelope, size_t len);
+
 static int dns_put_u16(unsigned char *p, uint16_t v) {
   p[0] = (unsigned char)(v >> 8);
   p[1] = (unsigned char)(v & 0xff);

@@ -67,6 +67,10 @@
 #define HTTP_SESSION_CONN_BUF 8192u
 
 /* Resolves the codec for a new session (see the macro comment above). */
+/* Declared before use: GCC 14 makes an implicit function declaration an error, GCC 13 only warns,
+ * which is how this survived - the file is not compiled by any default build here. */
+static int session_flush_locked(sliver_http_session_t *s);
+
 static sliver_encoder_kind_t session_pick_encoder(void) {
 #if SLIVER_HTTP_SESSION_ENCODER >= 0
   const sliver_encoder_kind_t pinned = (sliver_encoder_kind_t)SLIVER_HTTP_SESSION_ENCODER;

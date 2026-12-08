@@ -10,7 +10,7 @@
 
 #include "sliver/log.h"
 
-int sliver_dns_system_resolvers(char out[][64], size_t max) {
+int sliver_dns_system_resolvers(char out[][128], size_t max) {
   FILE *f;
   char line[256];
   int count = 0;
@@ -36,7 +36,7 @@ int sliver_dns_system_resolvers(char out[][64], size_t max) {
     }
     {
       size_t len = strcspn(p, " \t\r\n");
-      if (len == 0 || len >= 64) {
+      if (len == 0 || len >= 128) {
         continue;
       }
       memcpy(out[count], p, len);

@@ -13,7 +13,7 @@
 
 #include "sliver/log.h"
 
-int sliver_dns_system_resolvers(char out[][64], size_t max) {
+int sliver_dns_system_resolvers(char out[][128], size_t max) {
   ULONG size = 0;
   IP_ADAPTER_ADDRESSES *addrs;
   IP_ADAPTER_ADDRESSES *a;
@@ -53,7 +53,7 @@ int sliver_dns_system_resolvers(char out[][64], size_t max) {
         continue; /* the DNS transport is IPv4-only for now */
       }
       sin = (struct sockaddr_in *)dns->Address.lpSockaddr;
-      if (InetNtopA(AF_INET, &sin->sin_addr, out[count], 64) == NULL) {
+      if (InetNtopA(AF_INET, &sin->sin_addr, out[count], 128) == NULL) {
         continue;
       }
       LOG_DEBUG("dns: system resolver %s (adapter %ls)", out[count], a->FriendlyName);

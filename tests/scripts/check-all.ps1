@@ -191,6 +191,13 @@ Step "wasm extension runner (gated build)" {
 # Console strings must be ASCII: the terminal codepage is not ours, and a valid UTF-8 character arrives as
 # mojibake ("鈥?", "路"). Three field reports in one week came from literals written through a GBK path; this
 # step turns the fourth into a red gate instead of a bug report.
+
+# Two field reports in a row were "implicit declaration of function X" on GCC 14, in files no default build here
+# compiles (the transports are opt-in through the config). A compiler cannot complain about a translation unit it
+# never received, so this check reads the source instead: a static helper called before any declaration.
+Step "forward declarations (implicit decls)" {
+  & wsl.exe -- bash -lc "cd /mnt/d/GOPATH/src/C2/sliver/implant-cpp && python3 tests/scripts/check-forward-decls.py --quiet"
+}
 Step "ascii guard (console literals)" {
   & wsl.exe -- bash -lc "cd /mnt/d/GOPATH/src/C2/sliver/implant-cpp && python3 tests/scripts/check-ascii.py --quiet"
 }

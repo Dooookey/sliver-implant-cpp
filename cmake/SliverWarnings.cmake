@@ -5,6 +5,9 @@ function(sliver_apply_warnings target)
     target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
     # noise that adds no value for portable C
     target_compile_options(${target} PRIVATE /wd4100 /wd4189 /wd4204 /wd4221 /wd4200)
+    # C4013 (undefined function; assuming extern returning int) is the MSVC spelling of an implicit declaration.
+    # It is only a warning by default, so the same defect that GCC 14 rejects would slip past this compiler.
+    target_compile_options(${target} PRIVATE /we4013)
   else()
     target_compile_options(${target} PRIVATE
       -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes)

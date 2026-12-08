@@ -48,6 +48,10 @@ static sliver_mutex_t *g_portfwd_lock = NULL;
 /* Created once by sliver_plat_init()-time usage: the lazy create is not itself
  * thread safe, so every path funnels through here while the module is still
  * single threaded (session start) or already holding the lock. */
+/* Declared before use: GCC 14 makes an implicit function declaration an error, GCC 13 only warns,
+ * which is how this survived - the file is not compiled by any default build here. */
+static void forward_thread(void *arg);
+
 static void portfwd_lock(void) {
   if (g_portfwd_lock == NULL) {
     g_portfwd_lock = sliver_mutex_create();
