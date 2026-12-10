@@ -451,3 +451,34 @@ int sliver_net_sockets(sliver_sock_t *out, int max) {
   count = read_net_file("/proc/net/udp6", "udp6", out, max, 1, count);
   return count;
 }
+
+int sliver_str_is_ipv4_literal(const char *host) {
+  int octets = 0;
+  int digits = 0;
+  const char *p;
+
+  if (host == NULL || *host == '\0') {
+    return 0;
+  }
+  for (p = host; *p != '\0'; ++p) {
+    if (*p >= '0' && *p <= '9') {
+      if (++digits > 3) {
+        return 0; /* not a valid octet */
+      }
+      continue;
+    }
+    if (*p == '.') {
+      if (digits == 0) {
+        return 0;
+      }
+      digits = 0;
+      ++octets;
+      if (octets > 3) {
+        return 0;
+      }
+      continue;
+    }
+    return 0; /* any other character means this is a name, not an address */
+  }
+  return octets == 3 && digits > 0;
+}

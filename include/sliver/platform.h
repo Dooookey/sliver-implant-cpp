@@ -74,6 +74,10 @@ void sliver_socket_set_send_timeout(sliver_socket_t *s, int ms);
 
 /* --- identity helpers --------------------------------------------------- */
 int sliver_hostname(char *buf, size_t cap);
+/* True for a dotted-quad IPv4 literal ("10.0.0.1"). Used to decide whether a TLS ClientHello may carry an
+ * SNI HostName: RFC 6066 requires a host name there, and servers that select a certificate by name reject
+ * an IP. */
+int sliver_str_is_ipv4_literal(const char *host);
 
 /* System-configured DNS resolvers (IPv4 dotted quad), for the DNS C2 transport when
  * the C2 URL does not name any. Windows reads the adapter DNS servers, POSIX parses

@@ -425,8 +425,14 @@ static int tls_connect_impl(sliver_tls_t **out, const char *host, uint16_t port,
     return -1;
   }
   /* SNI is sent when a hostname is set; the peer certificate hostname is not
-   * verified (verify_chain_only), matching the Go implant. */
-  (void)mbedtls_ssl_set_hostname(&conn->ssl, host);
+   * verified (verify_chain_only), matching the Go implant.
+   *
+   * A bare IP is not a valid SNI HostName (RFC 6066: it must be a host name), and sending one makes servers that
+   * select a certificate by name - an ACME listener, for instance - reject the handshake outright. Dialling an IP
+   * is the normal case for implant traffic, so skip SNI for it and keep it for real names. */
+  if (!sliver_str_is_ipv4_literal(host)) {
+    (void)mbedtls_ssl_set_hostname(&conn->ssl, host);
+  }
 
   conn->sock = sliver_tcp_connect(host, port);
   if (conn->sock == NULL) {
