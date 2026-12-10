@@ -650,3 +650,71 @@ void sliver_child_free(sliver_child_t *c) {
 
 
 
+
+/* Starts a child with NUL stdio and returns its pid, leaving it running.
+ *
+ * The background branch of `execute` used sliver_child_spawn() and then freed the child at once.
+ * Freeing it closes the read end of the pipes the child inherited, so the child's first write to
+ * stdout/stderr failed with ERROR_NO_DATA and most children (cmd.exe included) exited immediately:
+ * the operator got a pid for a process that was already gone, and `ps` never listed it. A
+ * background child must not share the implant's pipes at all. */
+int sliver_child_spawn_detached(const char *path, const char *const *args, size_t argc,
+                                uint32_t *pid_out) {
+  STARTUPINFOA si;
+  PROCESS_INFORMATION pi;
+  SECURITY_ATTRIBUTES sa;
+  HANDLE nul_in = INVALID_HANDLE_VALUE;
+  HANDLE nul_out = INVALID_HANDLE_VALUE;
+  char cmdline[8192];
+  char resolved[MAX_PATH * 2];
+  BOOL ok;
+
+  if (path == NULL || pid_out == NULL) {
+    return -1;
+  }
+  if (sliver_build_cmdline(cmdline, sizeof(cmdline), path, args, argc) != 0) {
+    LOG_WARN("exec: command line too long (%u args), refusing to run a truncated one",
+             (unsigned)argc);
+    return -1;
+  }
+  sliver_resolve_exe(path, resolved, sizeof(resolved));
+  memset(&sa, 0, sizeof(sa));
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  nul_in = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
+                       0, NULL);
+  nul_out = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                        OPEN_EXISTING, 0, NULL);
+  if (nul_in == INVALID_HANDLE_VALUE || nul_out == INVALID_HANDLE_VALUE) {
+    if (nul_in != INVALID_HANDLE_VALUE) {
+      (void)CloseHandle(nul_in);
+    }
+    if (nul_out != INVALID_HANDLE_VALUE) {
+      (void)CloseHandle(nul_out);
+    }
+    return -1;
+  }
+  memset(&si, 0, sizeof(si));
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = nul_in;
+  si.hStdOutput = nul_out;
+  si.hStdError = nul_out;
+  memset(&pi, 0, sizeof(pi));
+  ok = CreateProcessA(resolved[0] != '\0' ? resolved : path, cmdline, NULL, NULL, TRUE,
+                      CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, NULL, NULL, &si, &pi);
+  {
+    DWORD last = GetLastError();
+    (void)CloseHandle(nul_in);
+    (void)CloseHandle(nul_out);
+    if (!ok) {
+      LOG_WARN("exec: background CreateProcess(%s) failed (%lu)",
+               resolved[0] != '\0' ? resolved : path, (unsigned long)last);
+      return -1;
+    }
+  }
+  *pid_out = (uint32_t)pi.dwProcessId;
+  (void)CloseHandle(pi.hThread);
+  (void)CloseHandle(pi.hProcess);
+  return 0;
+}

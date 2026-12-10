@@ -483,13 +483,10 @@ static void execute_worker(void *arg) {
   {
     const char *start_err = NULL;
     if (job->background) {
-      /* Background: report the pid and return immediately, the child lives on. */
-      sliver_child_t *child = NULL;
-      if (sliver_child_spawn(job->path, argv, job->argc, &child, &pid) == 0) {
-        /* The child runs detached; close stdin so it does not block. */
-        sliver_child_close_stdin(child);
-        sliver_child_free(child);
-      } else {
+      /* Background: report the pid and return, the child lives on. It must not inherit the
+       * implant's pipes: freeing an interactive child closes their read ends, and the child dies
+       * on its first write (97 #42). */
+      if (sliver_child_spawn_detached(job->path, argv, job->argc, &pid) != 0) {
         status = 1;
         start_err = "execute: cannot start process";
       }

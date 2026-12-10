@@ -74,6 +74,11 @@ typedef struct sliver_child sliver_child_t;
 
 int sliver_child_spawn(const char *path, const char *const *args, size_t argc,
                        sliver_child_t **out, uint32_t *pid_out);
+/* Starts a child that outlives the call: NUL stdin/stdout/stderr, no handles kept, pid returned.
+ * `execute --background` needs this; the interactive spawn above hands back pipes whose read end
+ * dies with the caller, and the child's first write then fails (see 97 #42). */
+int sliver_child_spawn_detached(const char *path, const char *const *args, size_t argc,
+                                uint32_t *pid_out);
 long sliver_child_write(sliver_child_t *c, const void *buf, size_t len);
 long sliver_child_read(sliver_child_t *c, void *buf, size_t len);
 void sliver_child_close_stdin(sliver_child_t *c);

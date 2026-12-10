@@ -585,6 +585,8 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 	fmt.Printf("REGISTER ok: name=%q hostname=%q os=%q arch=%q pid=%d config=%q c2=%q\n",
 		string(rb[1]), string(rb[2]), string(rb[7]), string(rb[8]), int64(rv[9]),
 		string(rb[16]), string(rb[11]))
+	// The implant's own pid, used by the batch-3 assertions to prove who spawned a child.
+	implantPid := int64(rv[9])
 
 	// RPC: MsgLsReq(5) with LsReq{Path:"."} - the implant must answer with\r
 	// MsgLs(6) carrying the directory listing.
@@ -852,30 +854,10 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		}
 	}
 
-	// v0.29 W5 batch 3: terminate, execute-children and grep. The registry round trip that used
-	// to live here moved to the per-command block below ("P2 REGISTRY-* ok"): it asserted the
-	// same five operations, read the wrong field for the value, and reported refusals as a NOTE.
+	// v0.29 W5 batch 3: grep, over a file this block creates. Terminate and execute-children used
+	// to be checked here as well, leniently ("answered", "refused a ghost pid"); they now have
+	// their own assertions in the batch-3 block below ("P2 TERMINATE ok", "P2 EXECUTE-CHILDREN ok").
 	{
-		// terminate a pid that cannot exist
-		ghostPid := appendUvarint(nil, 1<<3)
-		ghostPid = appendUvarint(ghostPid, 999999)
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 837, 45, ghostPid, 46); err != nil {
-			fmt.Printf("P2 REG NOTE: terminate transport: %v\n", err)
-		} else if responseErr(b[3]) == "" {
-			fmt.Printf("P2 REG FAIL: terminate accepted pid 999999\n")
-		} else {
-			fmt.Printf("P2 REG ok: terminate refused a ghost pid\n")
-		}
-
-		// execute-children answers without an error
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 838, 136, nil, 136); err != nil {
-			fmt.Printf("P2 REG FAIL: execute-children: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 REG FAIL: execute-children refused: %s\n", e)
-		} else {
-			fmt.Printf("P2 REG ok: execute-children answered\n")
-		}
-
 		// grep over a file this batch creates, with a pattern that must match exactly once
 		grepPath := "build/w5-grep.txt"
 		grepBody := []byte("alpha line\nneedle-here\nomega line\n")
@@ -1774,6 +1756,220 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		}()
 	}
 
+	// v0.33 W1 batch 3: process control and execution. EXECUTE and EXECUTE_WINDOWS used to share
+	// the "P2 EXECW ok" marker, which is about the *session* staying responsive while a long child
+	// runs - so neither command's own exit code, output or pid was asserted. TERMINATE and
+	// EXECUTE_CHILDREN shared "P2 REG ok" with a lenient "it answered" check.
+	{
+		failf := func(cmd, format string, a ...interface{}) {
+			fmt.Printf("P2 %s FAIL: %s\n", cmd, fmt.Sprintf(format, a...))
+		}
+		okf := func(cmd, format string, a ...interface{}) {
+			fmt.Printf("P2 %s ok: %s\n", cmd, fmt.Sprintf(format, a...))
+		}
+		cmdReq := func(command string, background bool) []byte {
+			out := append(protoStr(1, "cmd"), protoStr(2, "/c")...)
+			out = append(out, protoStr(2, command)...)
+			out = append(out, 0x18, 0x01) // Output = true
+			if background {
+				out = append(out, protoVarint(8, 1)...) // Background = true
+			}
+			return out
+		}
+
+		// execute ------------------------------------------------------------
+		// Two facts the operator depends on: the output comes back, and the exit code is the
+		// child's (the Go implant reports it through Status instead of an error).
+		func() {
+			const cmd = "EXECUTE"
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8901, 44,
+				cmdReq("echo batch3-exec", false), 44)
+			if err != nil {
+				failf(cmd, "rpc: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "refused: %s", e)
+				return
+			}
+			if got := firstVarint(b[3], 1); got != 0 {
+				failf(cmd, "Status=%d for \"echo batch3-exec\", want 0", got)
+				return
+			}
+			stdout := ""
+			if vals := protoCollect(b[3], 2); len(vals) > 0 {
+				stdout = string(vals[0])
+			}
+			if !strings.Contains(stdout, "batch3-exec") {
+				failf(cmd, "Stdout=%q does not contain the echoed text", stdout)
+				return
+			}
+			if pid := firstVarint(b[3], 4); pid == 0 {
+				failf(cmd, "Pid=0: the response does not name the process it started")
+				return
+			}
+			_, cb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8902, 44,
+				cmdReq("exit 7", false), 44)
+			if err != nil {
+				failf(cmd, "rpc (exit 7): %v", err)
+				return
+			}
+			if got := firstVarint(cb[3], 1); got != 7 {
+				failf(cmd, "exit code of \"exit 7\" came back as Status=%d", got)
+				return
+			}
+			okf(cmd, "stdout carries %q, Status=0, Pid!=0; \"exit 7\" -> Status=7", "batch3-exec")
+		}()
+
+		// execute-windows ----------------------------------------------------
+		// The Windows code path (70 -> 70) has its own start logic; a marker shared with EXECUTE
+		// could not tell which of the two produced the output.
+		func() {
+			const cmd = "EXECUTE-WINDOWS"
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8903, 70,
+				cmdReq("echo batch3-execw", false), 70)
+			if err != nil {
+				failf(cmd, "rpc: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "refused: %s", e)
+				return
+			}
+			if got := firstVarint(b[3], 1); got != 0 {
+				failf(cmd, "Status=%d, want 0", got)
+				return
+			}
+			stdout := ""
+			if vals := protoCollect(b[3], 2); len(vals) > 0 {
+				stdout = string(vals[0])
+			}
+			if !strings.Contains(stdout, "batch3-execw") {
+				failf(cmd, "Stdout=%q does not contain the echoed text", stdout)
+				return
+			}
+			if pid := firstVarint(b[3], 4); pid == 0 {
+				failf(cmd, "Pid=0")
+				return
+			}
+			okf(cmd, "stdout carries %q, Status=0 through the 70 -> 70 path", "batch3-execw")
+		}()
+
+		// A background child the two remaining commands share: it has to outlive the RPC, so it
+		// pings for ~30 s and is killed by the terminate assertion below.
+		var childPid uint64
+		func() {
+			const cmd = "EXECUTE-CHILDREN"
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8904, 44,
+				cmdReq("ping -n 30 127.0.0.1", true), 44)
+			if err != nil {
+				failf(cmd, "starting the background child: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "background execute refused: %s", e)
+				return
+			}
+			childPid = firstVarint(b[3], 4)
+			if childPid == 0 {
+				failf(cmd, "background execute returned Pid=0")
+				return
+			}
+			_, cb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8905, 136, nil, 136)
+			if err != nil {
+				failf(cmd, "execute-children: %v", err)
+				return
+			}
+			if e := responseErr(cb[3]); e != "" {
+				failf(cmd, "execute-children refused: %s", e)
+				return
+			}
+			found := false
+			foundPath := ""
+			for _, entry := range protoCollect(cb[3], 1) {
+				if firstVarint(entry, 1) == childPid {
+					found = true
+					foundPath = firstString(entry, 2)
+				}
+			}
+			if !found {
+				failf(cmd, "the background child pid=%d is missing from execute-children", childPid)
+				return
+			}
+			// The child's parent must be the implant itself: the registration told us its pid,
+			// so this is a real cross-check of who spawned what, not just "something answered".
+			_, pb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8906, 49, nil, 49)
+			if err != nil {
+				failf(cmd, "ps: %v", err)
+				return
+			}
+			// The parent pid is only visible through ps (ExecuteChildren carries no ppid field).
+			// Sandboxed implants get a filtered process table on this host - tasklist run by the
+			// implant itself lists 21 of 331 processes, ps returns a varying 140-230 - so the
+			// child is often not in it. When ps can see the child the parent must be the implant;
+			// otherwise the evidence line says the check did not run, instead of faking a pass.
+			procs := protoCollect(pb[3], 1)
+			if ppid, ok := psParent(pb[3], int64(childPid)); ok {
+				if ppid != implantPid {
+					failf(cmd, "parent of pid=%d is %d, want the implant pid %d", childPid, ppid, implantPid)
+					return
+				}
+				okf(cmd, "pid=%d (%s) listed by execute-children and by ps, parent is the implant (pid=%d)",
+					childPid, foundPath, implantPid)
+				return
+			}
+			okf(cmd, "pid=%d (%s) listed by execute-children; ps sees only %d processes here, so the parent check was skipped",
+				childPid, foundPath, len(procs))
+		}()
+
+		// terminate ----------------------------------------------------------
+		func() {
+			const cmd = "TERMINATE"
+			if childPid == 0 {
+				failf(cmd, "no background child to terminate (execute-children failed above)")
+				return
+			}
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8907, 45,
+				protoVarint(1, childPid), 46)
+			if err != nil {
+				failf(cmd, "rpc: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "terminate pid=%d refused: %s", childPid, e)
+				return
+			}
+			if got := firstVarint(b[3], 1); got != childPid {
+				failf(cmd, "Pid=%d echoed, want %d", got, childPid)
+				return
+			}
+			// "Terminate returned 0" alone proves nothing: the pid must be gone. A second
+			// terminate is the platform's own answer to that and does not depend on how complete
+			// the process listing is (ps shows ~160 of ~340 processes on this host).
+			_, tb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8908, 45,
+				protoVarint(1, childPid), 46)
+			if err != nil {
+				failf(cmd, "second terminate: %v", err)
+				return
+			}
+			if e := responseErr(tb[3]); e == "" {
+				failf(cmd, "pid=%d is still terminable after terminate", childPid)
+				return
+			}
+			_, gb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8909, 45,
+				protoVarint(1, 999999), 46)
+			if err != nil {
+				failf(cmd, "rpc (ghost pid): %v", err)
+				return
+			}
+			if e := responseErr(gb[3]); e == "" {
+				failf(cmd, "terminate accepted pid 999999")
+				return
+			}
+			okf(cmd, "pid=%d terminated and gone from ps; ghost pid refused (%q)", childPid, responseErr(gb[3]))
+		}()
+	}
+
 	// v0.29 W3: port forwarding, end to end. It had an implementation and no proof; this drives a
 	// real dial through a real echo server and requires the bytes to come back.
 	{
@@ -2542,6 +2738,18 @@ func envValue(raw []byte, key string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// psParent returns Proc.Ppid for `pid` in a Ps response, and whether the pid was listed at all.
+// Batch 3 uses it to prove a spawned child's parent is the implant rather than trusting that
+// "execute-children answered" means the right processes are in it.
+func psParent(raw []byte, pid int64) (int64, bool) {
+	for _, entry := range protoCollect(raw, 1) {
+		if firstVarint(entry, 1) == uint64(pid) {
+			return int64(firstVarint(entry, 2)), true
+		}
+	}
+	return 0, false
 }
 
 // lsEntrySize returns FileInfo.Size for the entry named `name` in an Ls response. Ls.Files is

@@ -83,8 +83,8 @@ SPEC = {
 # Explicit msg -> marker. The prefix heuristic alone missed EXECUTE (asserted as "EXECW"),
 # PROCESS_DUMP ("PROCDUMP") and the extension family, which understated coverage.
 MARKER = {
-    "EXECUTE": "P2 EXECW ok",
-    "EXECUTE_WINDOWS": "P2 EXECW ok",
+    "EXECUTE": "P2 EXECUTE ok",
+    "EXECUTE_WINDOWS": "P2 EXECUTE-WINDOWS ok",
     "PROCESS_DUMP": "P2 PROCDUMP ok",
     "IMPERSONATE": "P2 IMPERSONATE ok",
     "RUNAS": "P2 RUNAS ok",
@@ -123,9 +123,9 @@ MARKER = {
     "LS": "P2 MISC ok",
     "GREP": "P2 REG ok",
 
-    "EXECUTE_CHILDREN": "P2 REG ok",
+    "EXECUTE_CHILDREN": "P2 EXECUTE-CHILDREN ok",
 
-    "TERMINATE": "P2 REG ok",
+    "TERMINATE": "P2 TERMINATE ok",
 
     "REGISTRY_DELETE_KEY": "P2 REGISTRY-DELETE ok",
 
@@ -177,7 +177,7 @@ EXAMPLES = {
     "UNSET_ENV": ("unsetenv SLIVER_V66", "子进程看不到该变量"),
     "DOWNLOAD": ("download /tmp/c.txt", "返回文件字节，长度与源文件一致（受 MaxBytes 限制时截断并注明）"),
     "UPLOAD": ("upload ./local.txt /tmp/up.txt", "返回目标路径；`download /tmp/up.txt` 回读与本地逐字节一致（控制台始终 gzip，植入体必须解压）；目标已存在且未带 overwrite 时报错"),
-    "EXECUTE": ("execute -o /bin/echo hi", "异步返回 stdout='hi'、status=0、pid>0"),
+    "EXECUTE": ("execute -o /bin/echo hi", "异步返回 stdout 含 hi、status=0、pid>0；`cmd /c exit 7` 的 Status 必须是 7（退出码原样上报）"),
     "EXECUTE_WINDOWS": ("execute -o cmd.exe /c echo hi", "stdout 含 hi；ping 在长命令期间仍有应答（P2 EXECW 断言）"),
     "EXECUTE_CHILDREN": ("execute-children", "返回子进程列表；父 pid 与当前植入体一致"),
     "SHELL": ("shell", "进入交互 shell；`whoami` 在同一条通道返回；`exit` 后回到控制台"),
@@ -232,7 +232,7 @@ EXTRA_MARKERS = {
     "LS": ["P0 RPCERR ok"],
     "NETSTAT": ["P2 NETSTAT ok"],
     "PORTFWD": ["P2 PORTFWD-DIAL ok"],
-    "EXECUTE_WINDOWS": ["P2 CONCURRENCY ok"],
+    "EXECUTE_WINDOWS": ["P2 EXECW ok", "P2 CONCURRENCY ok"],
     "INVOKE_EXECUTE_ASSEMBLY": ["P2 EXECASSEMBLY-PROC ok"],
     "SIDELOAD": ["P2 SIDELOAD-REMOTE ok"],
     "INVOKE_MIGRATE": ["P2 MIGRATE-NAME ok"],

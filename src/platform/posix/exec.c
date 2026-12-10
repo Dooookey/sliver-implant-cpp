@@ -10,6 +10,7 @@
 #include "sliver/proc.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -308,4 +309,47 @@ void sliver_resolve_exe(const char *path, char *out, size_t cap) {
   if (path != NULL) {
     (void)snprintf(out, cap, "%s", path);
   }
+}
+
+/* Starts a child that outlives the call: detached session, /dev/null stdio, pid returned.
+ * Same reason as the Windows version: the interactive spawn's pipes are closed by the caller as
+ * soon as it returns, and a background child writing to a closed pipe dies. */
+int sliver_child_spawn_detached(const char *path, const char *const *args, size_t argc,
+                                uint32_t *pid_out) {
+  pid_t pid;
+
+  if (path == NULL || pid_out == NULL) {
+    return -1;
+  }
+  pid = fork();
+  if (pid < 0) {
+    return -1;
+  }
+  if (pid == 0) {
+    char *argv_local[64];
+    size_t i;
+    int devnull;
+    if (argc + 2 > sizeof(argv_local) / sizeof(argv_local[0])) {
+      _exit(127);
+    }
+    argv_local[0] = (char *)path;
+    for (i = 0; i < argc; ++i) {
+      argv_local[i + 1] = (char *)(args[i] != NULL ? args[i] : "");
+    }
+    argv_local[argc + 1] = NULL;
+    (void)setsid();
+    devnull = open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+      (void)dup2(devnull, STDIN_FILENO);
+      (void)dup2(devnull, STDOUT_FILENO);
+      (void)dup2(devnull, STDERR_FILENO);
+      if (devnull > STDERR_FILENO) {
+        (void)close(devnull);
+      }
+    }
+    execvp(path, argv_local);
+    _exit(127);
+  }
+  *pid_out = (uint32_t)pid;
+  return 0;
 }
