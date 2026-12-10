@@ -156,7 +156,10 @@ int sliver_rpc_handle_cd(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   err[0] = '\0';
   if (sliver_fs_chdir(p.path) != 0) {
-    (void)snprintf(err, sizeof(err), "chdir %.*s: failed", (int)(sizeof(err) / 2), p.path);
+    char why[192];
+    (void)sliver_fs_error_message(why, sizeof(why));
+    (void)snprintf(err, sizeof(err), "chdir %.*s: %.*s", (int)(sizeof(err) / 3), p.path,
+                   (int)(sizeof(err) / 3), why);
   }
   if (sliver_fs_getcwd(cwd, sizeof(cwd)) != 0) {
     (void)snprintf(cwd, sizeof(cwd), "%s", p.path);
@@ -174,8 +177,17 @@ int sliver_rpc_handle_rm(const sliver_envelope_t *req, sliver_buf_t *out) {
     return -1;
   }
   err[0] = '\0';
-  if (sliver_fs_remove(p.path, p.recursive, p.force) != 0) {
-    (void)snprintf(err, sizeof(err), "rm %.*s: failed", (int)(sizeof(err) / 2), p.path);
+  if (sliver_fs_is_volume_root(p.path) && !p.force) {
+    /* Same guard as the Go implant's rmHandler: a recursive remove of a volume root cannot
+     * be undone, and the operator has to say Force explicitly. */
+    (void)snprintf(err, sizeof(err),
+                   "rm %.*s: cowardly refusing to remove a volume root without force",
+                   (int)(sizeof(err) / 2), p.path);
+  } else if (sliver_fs_remove(p.path, p.recursive, p.force) != 0) {
+    char why[192];
+    (void)sliver_fs_error_message(why, sizeof(why));
+    (void)snprintf(err, sizeof(err), "rm %.*s: %.*s", (int)(sizeof(err) / 3), p.path,
+                   (int)(sizeof(err) / 3), why);
   }
   return sliver_path_resp_encode(out, p.path, err);
 }
@@ -190,7 +202,10 @@ int sliver_rpc_handle_mkdir(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   err[0] = '\0';
   if (sliver_fs_mkdir(p.path) != 0) {
-    (void)snprintf(err, sizeof(err), "mkdir %.*s: failed", (int)(sizeof(err) / 2), p.path);
+    char why[192];
+    (void)sliver_fs_error_message(why, sizeof(why));
+    (void)snprintf(err, sizeof(err), "mkdir %.*s: %.*s", (int)(sizeof(err) / 3), p.path,
+                   (int)(sizeof(err) / 3), why);
   }
   return sliver_path_resp_encode(out, p.path, err);
 }
@@ -370,17 +385,47 @@ int sliver_rpc_handle_upload(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_upload_req_t up;
   char err[256];
   int ok;
+  unsigned char *plain = NULL;
+  size_t plain_len = 0;
+  const void *payload;
+  size_t payload_len;
 
   if (sliver_upload_req_decode(req->data, req->data_len, &up) != 0) {
     sliver_rpc_set_error("upload: malformed request");
     return -1;
   }
   err[0] = '\0';
-  ok = sliver_fs_write_chunk(up.path, up.data, up.data_len, up.overwrite) == 0;
-  if (!ok) {
-    (void)snprintf(err, sizeof(err), "upload %.*s: write failed (errno %d, len %u)", (int)(sizeof(err) / 2), up.path,
-                   errno, (unsigned)up.data_len);
+  payload = up.data;
+  payload_len = up.data_len;
+  /* The console gzips every upload and says so in Encoder ("upload <local> <remote>"); the
+   * field was never read, so the implant wrote the gzip stream itself to the target path and
+   * the operator got a file that only looked uploaded. */
+  if (strcmp(up.encoder, "gzip") == 0) {
+    if (sliver_gzip_decompress(up.data, up.data_len, &plain, &plain_len, SLIVER_UPLOAD_MAX_BYTES) !=
+        0) {
+      return sliver_upload_encode(out, up.path, 0, 1,
+                                  "upload: cannot decode the gzip payload (truncated or not gzip)");
+    }
+    payload = plain;
+    payload_len = plain_len;
   }
+  /* An existing file is only replaced on request, like the Go implant ("<path> exists, but
+   * the overwrite flag was not set"). Appending to it silently doubled the content instead. */
+  if (sliver_fs_exists(up.path) && !sliver_fs_is_dir(up.path) && !up.overwrite) {
+    free(plain);
+    (void)snprintf(err, sizeof(err), "upload %.*s: exists, but the overwrite flag was not set",
+                   (int)(sizeof(err) / 2), up.path);
+    return sliver_upload_encode(out, up.path, 0, 1, err);
+  }
+  ok = sliver_fs_write_chunk(up.path, payload, payload_len, up.overwrite) == 0;
+  if (!ok) {
+    char why[192];
+    (void)sliver_fs_error_message(why, sizeof(why));
+    (void)snprintf(err, sizeof(err), "upload %.*s: write failed (%.*s, %u bytes)",
+                   (int)(sizeof(err) / 3), up.path, (int)(sizeof(err) / 3), why,
+                   (unsigned)payload_len);
+  }
+  free(plain);
   return sliver_upload_encode(out, up.path, ok ? 1 : 0, ok ? 0 : 1, err);
 }
 

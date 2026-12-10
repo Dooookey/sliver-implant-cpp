@@ -765,6 +765,11 @@ int sliver_upload_req_decode(const void *data, size_t len, sliver_upload_req_t *
       if (sliver_reader_string(&r, out->path, sizeof(out->path)) != 0) {
         return -1;
       }
+    } else if (field == 2 && wire == 2) {
+      /* Encoder: "gzip" means Data is a gzip stream (the console always sets it). */
+      if (sliver_reader_string(&r, out->encoder, sizeof(out->encoder)) != 0) {
+        return -1;
+      }
     } else if (field == 3 && wire == 2) {
       const uint8_t *p;
       size_t n;

@@ -33,6 +33,12 @@ int sliver_fs_error_message(char *buf, size_t cap) {
        * Chinese Windows). protobuf `string` fields must be UTF-8, so a localized
        * error text made the whole reply fail to unmarshal on the server - the
        * operator saw "string field contains invalid UTF-8" instead of the reason. */
+      /* The system text ends with CR LF ("...cannot find the file specified.\r\n");
+       * inside a one-line RPC error that is noise the operator has to scroll past. */
+      while (n > 0 && (wbuf[n - 1] == L'\r' || wbuf[n - 1] == L'\n' || wbuf[n - 1] == L' ' ||
+                       wbuf[n - 1] == L'\t')) {
+        n--;
+      }
       n = (DWORD)WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)n, buf, (int)cap - 1, NULL, NULL);
       if (n > 0) {
         buf[n < cap ? n : cap - 1] = '\0';
@@ -123,7 +129,13 @@ int sliver_fs_getcwd(char *buf, size_t cap) {
 }
 
 int sliver_fs_chdir(const char *path) {
-  return SetCurrentDirectoryA(path) ? 0 : -1;
+  if (SetCurrentDirectoryA(path)) {
+    return 0;
+  }
+  /* Record why: "cd X: failed" without the cause cannot tell a typo from a permission
+   * problem, and the sibling handlers (cp/mv/chmod) all report the platform reason. */
+  sliver_fs_set_error((int)GetLastError());
+  return -1;
 }
 
 int sliver_fs_abspath(const char *path, char *buf, size_t cap) {
@@ -139,13 +151,63 @@ int sliver_fs_abspath(const char *path, char *buf, size_t cap) {
 }
 
 int sliver_fs_mkdir(const char *path) {
+  DWORD err;
+  DWORD attrs;
+
   if (path == NULL || path[0] == '\0') {
     return -1;
   }
   if (CreateDirectoryA(path, NULL)) {
     return 0;
   }
-  return GetLastError() == ERROR_ALREADY_EXISTS ? 0 : -1;
+  err = GetLastError();
+  /* An existing directory is success (os.MkdirAll semantics in the Go implant), but an
+   * existing *file* is not: CreateDirectoryA reports ERROR_ALREADY_EXISTS for both, and
+   * mapping both to success made `mkdir <existing file>` answer "created". */
+  if (err == ERROR_ALREADY_EXISTS) {
+    attrs = GetFileAttributesA(path);
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      return 0;
+    }
+    err = ERROR_DIRECTORY;
+  }
+  sliver_fs_set_error((int)err);
+  return -1;
+}
+
+/* 1 when `path` names the root of a mounted volume. Removing that without force is refused
+ * (the Go implant does the same in rmHandler): a typo in `rm -r C:\` is unrecoverable. */
+int sliver_fs_is_volume_root(const char *path) {
+  char root[MAX_PATH];
+  char full[MAX_PATH];
+  size_t len;
+
+  if (path == NULL || path[0] == '\0') {
+    return 0;
+  }
+  if (GetFullPathNameA(path, (DWORD)sizeof(full), full, NULL) == 0) {
+    return 0;
+  }
+  if (GetVolumePathNameA(full, root, (DWORD)sizeof(root)) == 0) {
+    return 0;
+  }
+  len = strlen(root);
+  /* GetVolumePathNameA returns the root with a trailing separator ("C:\\"); the requested
+   * path normally does not ("C:" + separator, or "C:\\" copied verbatim). Compare without
+   * the trailing separator, but only when what is left is the drive/share itself. */
+  while (len > 0 && (root[len - 1] == '\\' || root[len - 1] == '/')) {
+    root[--len] = '\0';
+  }
+  if (len == 0) {
+    return 0;
+  }
+  {
+    size_t full_len = strlen(full);
+    while (full_len > 0 && (full[full_len - 1] == '\\' || full[full_len - 1] == '/')) {
+      full[--full_len] = '\0';
+    }
+    return _stricmp(full, root) == 0 ? 1 : 0;
+  }
 }
 
 static int remove_tree(const char *path, int force) {
@@ -206,12 +268,21 @@ int sliver_fs_remove(const char *path, int recursive, int force) {
   }
   attrs = GetFileAttributesA(path);
   if (attrs == INVALID_FILE_ATTRIBUTES) {
+    sliver_fs_set_error((int)GetLastError());
     return -1;
   }
   if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 && !recursive) {
-    return RemoveDirectoryA(path) ? 0 : -1;
+    if (RemoveDirectoryA(path)) {
+      return 0;
+    }
+    sliver_fs_set_error((int)GetLastError());
+    return -1;
   }
-  return remove_tree(path, force);
+  if (remove_tree(path, force) == 0) {
+    return 0;
+  }
+  sliver_fs_set_error((int)GetLastError());
+  return -1;
 }
 
 

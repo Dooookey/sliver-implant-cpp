@@ -1,4 +1,4 @@
-﻿# tests/scripts/check-all.ps1 - one command that reproduces the release gate.
+# tests/scripts/check-all.ps1 - one command that reproduces the release gate.
 #
 #   .\tests\scripts\check-all.ps1                 # ctest + three harnesses + size gate
 #   .\tests\scripts\check-all.ps1 -WithSoak       # also runs a short four-channel soak
@@ -137,6 +137,30 @@ Step "ctest" { & ctest --test-dir $BuildDir -C Release }
 
 Step "inject-config-selftest" {
   & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\inject-config-selftest.ps1 -Port ($BasePort + 1)
+}
+
+# The step above is the only end-to-end check of the TLS client, and it costs a full implant build
+# plus a 150 s session window. The v0.33 SNI fix showed the gap that leaves: "do not send SNI for
+# an IP literal" shipped without running any TLS test, and mbedtls refuses to verify a certificate
+# when mbedtls_ssl_set_hostname() was never called at all (CERTIFICATE_VERIFICATION_WITHOUT_HOSTNAME),
+# so every mTLS session to an IP - the normal case - died before the ClientHello. This step dials
+# 127.0.0.1 with the implant that was just built and turns that class red in about 15 seconds.
+Step "tls handshake (client dials an IP literal)" {
+  # Build the target first: this tree is not rebuilt by every gate run, and a six-day-old
+  # implant.exe would "pass" a test of code that is no longer in the working copy (that is how
+  # the pre-451bcaa binary sat here unnoticed). The printed timestamp says what was tested.
+  $cfg = Split-Path -Leaf $BuildDir
+  & cmake --build $BuildDir --config Release --target implant 2>&1 | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "    building the implant target failed" -ForegroundColor Red
+    $global:LASTEXITCODE = 1
+    return
+  }
+  $exe = Join-Path $BuildDir "bin\implant.exe"
+  if (Test-Path $exe) {
+    Write-Host ("    testing {0} (built {1:o})" -f $exe, (Get-Item $exe).LastWriteTime)
+  }
+  & powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\tls-selftest.ps1 -Config $cfg -Port ($BasePort + 40)
 }
 
 Assert-PortFree ($BasePort + 3) "tcp"

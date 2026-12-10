@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "sliver/channel.h"
+#include "sliver/fs.h"
 #include "sliver/platform.h"
 #include "sliver/proc.h"
 
@@ -236,9 +237,53 @@ static void test_child_fd_hygiene(void) {
   expect_int("child spawn/free keeps the fd count", after, before);
 }
 #endif
+/* --- file-system semantics ---------------------------------------------- */
+/* Three defects the v0.33 command assertions exposed, turned into checks that run in ctest on
+ * both platforms instead of only inside the injected-implant harness:
+ *  - mkdir over an existing *file* must fail: CreateDirectory/mkdir report "already exists"
+ *    for a file and for a directory, and both used to be mapped to success;
+ *  - a volume root must be recognisable, because removing one without Force is refused;
+ *  - copying a directory must fail instead of "succeeding" with zero bytes: fread reports EOF
+ *    and a read error the same way on POSIX, so a directory copy wrote an empty file. */
+static void test_fs_semantics(void) {
+  const char *dir = "unit-fs-dir";
+  const char *file = "unit-fs-dir/child.txt";
+  const char *payload = "unit";
+  int64_t written = 0;
+
+  (void)sliver_fs_remove(dir, 1, 1);
+  (void)sliver_fs_remove("unit-fs-copy.bin", 0, 1);
+  expect_int("mkdir creates a directory", sliver_fs_mkdir(dir), 0);
+  expect_int("mkdir of an existing directory is success", sliver_fs_mkdir(dir), 0);
+  expect_int("write the colliding file", sliver_fs_write_chunk(file, payload, 4, 1), 0);
+  expect_int("mkdir over an existing file fails", sliver_fs_mkdir(file), -1);
+  expect_int("copying a directory fails", sliver_fs_copy(dir, "unit-fs-copy.bin", &written), -1);
+
+  {
+    char cwd[512];
+    if (sliver_fs_getcwd(cwd, sizeof(cwd)) == 0) {
+#if defined(_WIN32)
+      char root[8];
+      char sub[600];
+      (void)snprintf(root, sizeof(root), "%c:\\", cwd[0]);
+      expect_int("volume root of the current drive", sliver_fs_is_volume_root(root), 1);
+      (void)snprintf(sub, sizeof(sub), "%s\\sub", cwd);
+      expect_int("a directory under the root is not a root", sliver_fs_is_volume_root(sub), 0);
+#else
+      expect_int("volume root /", sliver_fs_is_volume_root("/"), 1);
+      expect_int("a directory under / is not a root", sliver_fs_is_volume_root("/tmp"), 0);
+#endif
+    }
+  }
+
+  (void)sliver_fs_remove("unit-fs-copy.bin", 0, 1);
+  expect_int("cleanup removes the tree", sliver_fs_remove(dir, 1, 1), 0);
+}
+
 int main(void) {
   printf("== platform units ==\n");
   test_resolve_exe();
+  test_fs_semantics();
 #if defined(_WIN32)
   test_env_block();
 #endif

@@ -171,6 +171,15 @@ int sliver_fs_copy(const char *src, const char *dst, int64_t *written) {
     }
     total += (int64_t)n;
   }
+  /* fread returns 0 for EOF *and* for a read error. Without this check a copy that hit a
+   * read error (a directory on POSIX, a device that reports EIO) reported the bytes it got
+   * as a successful copy, and the destination kept a truncated file with no error anywhere. */
+  if (ferror(in)) {
+    SLIVER_CAPTURE_FS_ERROR();
+    (void)fclose(in);
+    (void)fclose(out);
+    return -1;
+  }
   (void)fclose(in);
   if (fclose(out) != 0) {
     SLIVER_CAPTURE_FS_ERROR();

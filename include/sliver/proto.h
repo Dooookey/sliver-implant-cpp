@@ -203,6 +203,10 @@ int sliver_chtimes_req_decode(const void *data, size_t len, char *path, size_t p
  * (SLIVER_FRAME_MAX_ENVELOPE), so a download that must fit in one envelope
  * stays below it. */
 #define SLIVER_DOWNLOAD_MAX_BYTES (6 * 1024 * 1024)
+/* Upper bound for a decoded Upload payload. The request envelope itself is capped, so a gzip
+ * body can only expand so far; the limit exists to stop a crafted stream (a few KiB of
+ * deflate) from turning into an unbounded allocation inside the implant. */
+#define SLIVER_UPLOAD_MAX_BYTES (64 * 1024 * 1024)
 
 typedef struct {
   char path[1024];
@@ -219,6 +223,7 @@ typedef struct {
   size_t data_len;
   int overwrite;
   char file_name[256];
+  char encoder[32];
 } sliver_upload_req_t;
 
 /* DownloadReq{Path=1,Start=2,Stop=3,Recurse=4,MaxBytes=5,MaxLines=6}. */

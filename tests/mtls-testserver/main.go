@@ -15,6 +15,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -1054,111 +1055,505 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		}
 	}
 
-	// v0.29 W5 batch 1: file and environment commands that had no assertion at all.
+	// v0.33 W1 batch 1: one dedicated assertion per file/environment command. A single
+	// "P2 FILES ok" marker could only say "one of nine commands is broken"; each command now
+	// has its own marker and checks an observable fact - the path it returned, the bytes that
+	// reached the disk, whether the source survived - instead of "the call did not error".
+	// Each block prints the values it compared, so a red run names the field that disagreed.
 	{
 		base := "build/w5-files"
 		payload := []byte("hello-w5-roundtrip")
-
-		// mkdir
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 800, 16, protoStr(1, base), 17); err != nil {
-			fmt.Printf("P2 FILES FAIL: mkdir: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 FILES FAIL: mkdir refused: %s\n", e)
-		} else {
-			fmt.Printf("P2 FILES ok: mkdir\n")
+		failf := func(cmd, format string, a ...interface{}) {
+			fmt.Printf("P2 %s FAIL: %s\n", cmd, fmt.Sprintf(format, a...))
 		}
-
-		// upload, then download the same path: identical bytes prove both directions.
-		up := append(protoStr(1, base+"/a.txt"), protoStr(5, "a.txt")...)
-		up = append(up, protoBytes(3, payload)...)
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 801, 9, up, 10); err != nil {
-			fmt.Printf("P2 FILES FAIL: upload: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 FILES FAIL: upload refused: %s\n", e)
-		} else {
-			fmt.Printf("P2 FILES ok: upload\n")
+		okf := func(cmd, format string, a ...interface{}) {
+			fmt.Printf("P2 %s ok: %s\n", cmd, fmt.Sprintf(format, a...))
 		}
-
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 802, 7, protoStr(1, base+"/a.txt"), 8); err != nil {
-			fmt.Printf("P2 FILES FAIL: download: %v\n", err)
-		} else if got := downloadData(b); !bytes.Equal(got, payload) {
-			fmt.Printf("P2 FILES FAIL: download returned %d bytes, want %d\n", len(got), len(payload))
-		} else {
-			fmt.Printf("P2 FILES ok: download round-trip (%d bytes)\n", len(got))
-		}
-
-		// ls must list what we just wrote.
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 803, 5, protoStr(1, base), 6); err != nil {
-			fmt.Printf("P2 FILES FAIL: ls: %v\n", err)
-		} else if names := lsNames(b); !contains(names, "a.txt") {
-			fmt.Printf("P2 FILES FAIL: ls did not list a.txt (got %v)\n", names)
-		} else {
-			fmt.Printf("P2 FILES ok: ls lists %d entries\n", len(names))
-		}
-
-		// cp / mv are async file jobs: a refusal or an error means the job never ran.
-		cp := append(protoStr(1, base+"/a.txt"), protoStr(2, base+"/b.txt")...)
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 804, 127, cp, 128); err != nil {
-			fmt.Printf("P2 FILES FAIL: cp: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 FILES FAIL: cp refused: %s\n", e)
-		} else {
-			fmt.Printf("P2 FILES ok: cp accepted\n")
-		}
-
-		mv := append(protoStr(1, base+"/b.txt"), protoStr(2, base+"/c.txt")...)
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 805, 98, mv, 99); err != nil {
-			fmt.Printf("P2 FILES FAIL: mv: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 FILES FAIL: mv refused: %s\n", e)
-		} else {
-			fmt.Printf("P2 FILES ok: mv accepted\n")
-		}
-
-		// pwd before and after cd, so the cd assertion has something to compare.
-		cwdBefore := ""
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 806, 12, nil, 13); err == nil {
-			if _, v := envelopeFields(b[3]); len(v) > 0 {
-				cwdBefore = string(v[1])
+		// lsAt is the "did the file system change" half of the assertions below: it runs Ls and
+		// hands back the response's field map, so a caller can look at names and sizes of the
+		// same listing (lsNames/lsEntrySize both work on that map).
+		lsAt := func(id uint64, path string) (map[uint64][]byte, error) {
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, id, 5, protoStr(1, path), 6)
+			if err != nil {
+				return nil, err
 			}
-		}
-		if cwdBefore == "" {
-			fmt.Printf("P2 FILES FAIL: pwd returned nothing\n")
-		} else if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 807, 11, protoStr(1, "."), 13); err != nil {
-			fmt.Printf("P2 FILES FAIL: cd: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 FILES FAIL: cd refused: %s\n", e)
-		} else {
-			fmt.Printf("P2 FILES ok: pwd+cd (cwd %q)\n", cwdBefore)
+			if e := responseErr(b[3]); e != "" {
+				return nil, fmt.Errorf("ls %s refused: %s", path, e)
+			}
+			return b, nil
 		}
 
-		// rm -r the whole tree: recursive flag is field 2.
-		rm := append(protoStr(1, base), 0x10, 0x01)
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 808, 14, rm, 15); err != nil {
-			fmt.Printf("P2 FILES FAIL: rm: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 FILES FAIL: rm refused: %s\n", e)
-		} else {
-			fmt.Printf("P2 FILES ok: rm -r\n")
-		}
+		// pwd ---------------------------------------------------------------
+		// An absolute path is the only useful answer: the console prints it as the operator's
+		// location, and "." or "" cannot be told apart from a failed cd.
+		cwd0 := ""
+		func() {
+			const cmd = "PWD"
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8701, 12, nil, 13)
+			if err != nil {
+				failf(cmd, "pwd: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "pwd refused: %s", e)
+				return
+			}
+			cwd0 = firstString(b[3], 1)
+			if !filepath.IsAbs(cwd0) {
+				failf(cmd, "Path=%q is not an absolute path", cwd0)
+				return
+			}
+			okf(cmd, "Path=%q", cwd0)
+		}()
 
-		// env NAME must return exactly that variable: the whole block would mean Name was ignored.
-		// Set our own variable first: the earlier setenv/unsetenv check removes SLIVER_P2_ENV_*, so
-		// querying one of those here would test the filter against something that no longer exists.
-		marker := "SLIVER_W5_ENV"
-		envSet := protoBytes(1, append(protoStr(1, marker), protoStr(2, "w5-value")...))
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 810, 68, envSet, 69); err != nil {
-			fmt.Printf("P2 FILES FAIL: setenv for the env check: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 FILES FAIL: setenv refused: %s\n", e)
-		}
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 809, 66, protoStr(1, marker), 67); err != nil {
-			fmt.Printf("P2 FILES FAIL: env: %v\n", err)
-		} else if n, key := envVarStats(b[3]); n != 1 || key != marker {
-			fmt.Printf("P2 FILES FAIL: env %s returned %d variables (first %q)\n", marker, n, key)
-		} else {
-			fmt.Printf("P2 FILES ok: env filters by name\n")
-		}
+		// mkdir -------------------------------------------------------------
+		// Two facts: the directory is really there afterwards (Ls agrees), and a target that is
+		// already a *file* is refused. CreateDirectory/mkdir report EEXIST for both cases, and
+		// treating EEXIST as success made "mkdir <existing file>" print "created".
+		clash := base + "/afile.txt"
+		func() {
+			const cmd = "MKDIR"
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8702, 16, protoStr(1, base), 17)
+			if err != nil {
+				failf(cmd, "mkdir %s: %v", base, err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "mkdir %s refused: %s", base, e)
+				return
+			}
+			if got := firstString(b[3], 1); got != base {
+				failf(cmd, "Path=%q, want the requested %q", got, base)
+				return
+			}
+			raw, err := lsAt(8703, "build")
+			if err != nil {
+				failf(cmd, "verifying the new directory: %v", err)
+				return
+			}
+			if !contains(lsNames(raw), "w5-files") {
+				failf(cmd, "ls build does not list w5-files (%v)", lsNames(raw))
+				return
+			}
+			up := append(protoStr(1, clash), protoStr(5, "afile.txt")...)
+			up = append(up, protoBytes(3, []byte("x"))...)
+			up = append(up, protoVarint(7, 1)...)
+			if _, sb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8704, 9, up, 10); err != nil {
+				failf(cmd, "staging %s: %v", clash, err)
+				return
+			} else if e := responseErr(sb[3]); e != "" {
+				failf(cmd, "staging %s refused: %s", clash, e)
+				return
+			}
+			_, cb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8705, 16, protoStr(1, clash), 17)
+			if err != nil {
+				failf(cmd, "mkdir over a file: %v", err)
+				return
+			}
+			if e := responseErr(cb[3]); e == "" {
+				failf(cmd, "mkdir over the existing file %s reported success", clash)
+				return
+			}
+			okf(cmd, "%s created and listed by ls; mkdir over a file refused (%q)", base, responseErr(cb[3]))
+		}()
+
+		// cd ----------------------------------------------------------------
+		// cd's answer must match where the implant really is (a following pwd), and a missing
+		// directory must be refused with the path in the error. The refused cd must not move the
+		// process either: answering an error while still chdir-ing would be worse than failing.
+		cdPath := ""
+		func() {
+			const cmd = "CD"
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8706, 11, protoStr(1, base), 13)
+			if err != nil {
+				failf(cmd, "cd %s: %v", base, err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "cd %s refused: %s", base, e)
+				return
+			}
+			cdPath = firstString(b[3], 1)
+			if !filepath.IsAbs(cdPath) || filepath.Base(filepath.Clean(cdPath)) != "w5-files" {
+				failf(cmd, "cd %s returned Path=%q", base, cdPath)
+				return
+			}
+			_, pb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8707, 12, nil, 13)
+			if err != nil {
+				failf(cmd, "pwd after cd: %v", err)
+				return
+			}
+			if got := firstString(pb[3], 1); got != cdPath {
+				failf(cmd, "pwd after cd returned %q, cd said %q", got, cdPath)
+				return
+			}
+			_, eb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8708, 11, protoStr(1, "w5-missing-dir"), 13)
+			if err != nil {
+				failf(cmd, "cd into a missing directory: %v", err)
+				return
+			}
+			e := responseErr(eb[3])
+			if !strings.Contains(e, "w5-missing-dir") {
+				failf(cmd, "cd into a missing directory said %q, want an error naming the path", e)
+				return
+			}
+			if strings.HasSuffix(e, "failed") {
+				failf(cmd, "cd into a missing directory said %q: the error names no reason", e)
+				return
+			}
+			_, kb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8709, 12, nil, 13)
+			if err != nil {
+				failf(cmd, "pwd after the refused cd: %v", err)
+				return
+			}
+			if got := firstString(kb[3], 1); got != cdPath {
+				failf(cmd, "a refused cd moved the cwd: pwd=%q, was %q", got, cdPath)
+				return
+			}
+			okf(cmd, "cd %s -> %q, pwd agrees, missing path refused (%q)", base, cdPath, e)
+		}()
+
+		// upload ------------------------------------------------------------
+		// WrittenFiles and the size on disk: "the RPC returned" is not evidence that the content
+		// arrived, and the size is what the operator sees in ls.
+		func() {
+			const cmd = "UPLOAD"
+			up := append(protoStr(1, "a.txt"), protoStr(5, "a.txt")...)
+			up = append(up, protoBytes(3, payload)...)
+			up = append(up, protoVarint(7, 1)...)
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8710, 9, up, 10)
+			if err != nil {
+				failf(cmd, "upload: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "upload refused: %s", e)
+				return
+			}
+			if got := firstString(b[3], 1); got != "a.txt" {
+				failf(cmd, "Path=%q, want %q", got, "a.txt")
+				return
+			}
+			if got := firstVarint(b[3], 2); got != 1 {
+				failf(cmd, "WrittenFiles=%d, want 1", got)
+				return
+			}
+			raw, err := lsAt(8711, ".")
+			if err != nil {
+				failf(cmd, "verifying the upload: %v", err)
+				return
+			}
+			size, found := lsEntrySize(raw[3], "a.txt")
+			if !found {
+				failf(cmd, "ls does not list a.txt (%v)", lsNames(raw))
+				return
+			}
+			if size != int64(len(payload)) {
+				failf(cmd, "a.txt is %d bytes on disk, uploaded %d", size, len(payload))
+				return
+			}
+			// The console always sets Encoder="gzip" (client/command/filesystem/upload.go), so
+			// the raw path above is the minority case: a payload that arrives compressed must
+			// land decompressed, or every real upload writes a gzip blob to the target path.
+			var gz bytes.Buffer
+			zw := gzip.NewWriter(&gz)
+			plainGz := []byte("hello-w5-gzip")
+			if _, err := zw.Write(plainGz); err != nil {
+				failf(cmd, "building the gzip payload: %v", err)
+				return
+			}
+			if err := zw.Close(); err != nil {
+				failf(cmd, "building the gzip payload: %v", err)
+				return
+			}
+			gzReq := append(protoStr(1, "gz.txt"), protoStr(2, "gzip")...)
+			gzReq = append(gzReq, protoStr(5, "gz.txt")...)
+			gzReq = append(gzReq, protoBytes(3, gz.Bytes())...)
+			gzReq = append(gzReq, protoVarint(7, 1)...)
+			if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8730, 9, gzReq, 10); err != nil {
+				failf(cmd, "gzip upload: %v", err)
+				return
+			} else if e := responseErr(b[3]); e != "" {
+				failf(cmd, "gzip upload refused: %s", e)
+				return
+			}
+			_, zb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8731, 7, protoStr(1, "gz.txt"), 8)
+			if err != nil {
+				failf(cmd, "reading the gunzipped file: %v", err)
+				return
+			}
+			if got := downloadData(zb); !bytes.Equal(got, plainGz) {
+				failf(cmd, "gzip upload stored %d bytes %q, want %d plain bytes %q", len(got), got,
+					len(plainGz), plainGz)
+				return
+			}
+			// Re-uploading an existing file without the overwrite flag must be refused rather
+			// than appended to (the Go implant: "<path> exists, but the overwrite flag was not set").
+			again := append(protoStr(1, "a.txt"), protoStr(5, "a.txt")...)
+			again = append(again, protoBytes(3, []byte("second"))...)
+			if _, rb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8732, 9, again, 10); err != nil {
+				failf(cmd, "overwriting without the flag: %v", err)
+				return
+			} else if e := responseErr(rb[3]); !strings.Contains(e, "overwrite") {
+				failf(cmd, "upload over an existing file without overwrite said %q, want the overwrite refusal", e)
+				return
+			}
+			okf(cmd, "a.txt written (Size=%d), gzip payload stored as %d plain bytes, no-overwrite refused",
+				size, len(plainGz))
+		}()
+
+		// download ----------------------------------------------------------
+		// Bytes on the wire, the Stop field the client reads as the file offset, and the cut-file
+		// notice: a silently truncated download looks like a smaller file to the operator.
+		func() {
+			const cmd = "DOWNLOAD"
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8712, 7, protoStr(1, "a.txt"), 8)
+			if err != nil {
+				failf(cmd, "download: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "download refused: %s", e)
+				return
+			}
+			if got := downloadData(b); !bytes.Equal(got, payload) {
+				failf(cmd, "%d bytes %q, want %d bytes %q", len(got), got, len(payload), payload)
+				return
+			}
+			if got := firstVarint(b[3], 3); got != 1 {
+				failf(cmd, "Exists=%d, want true", got)
+				return
+			}
+			if got := firstVarint(b[3], 5); got != uint64(len(payload)) {
+				failf(cmd, "Stop=%d, want %d", got, len(payload))
+				return
+			}
+			req := append(protoStr(1, "a.txt"), protoVarint(5, 5)...)
+			_, tb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8713, 7, req, 8)
+			if err != nil {
+				failf(cmd, "download with MaxBytes: %v", err)
+				return
+			}
+			if got := downloadData(tb); len(got) != 5 {
+				failf(cmd, "MaxBytes=5 returned %d bytes", len(got))
+				return
+			}
+			if e := responseErr(tb[3]); !strings.Contains(e, "only the first 5") {
+				failf(cmd, "MaxBytes=5 truncation said %q, want the cut size in the error", e)
+				return
+			}
+			okf(cmd, "%d bytes round-tripped, Stop=%d, MaxBytes=5 cut with %q", len(payload),
+				len(payload), responseErr(tb[3]))
+		}()
+
+		// cp ----------------------------------------------------------------
+		// Destination bytes and the source still present: copying into another directory also
+		// fails if the implementation renames instead of copies.
+		func() {
+			const cmd = "CP"
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8714, 16, protoStr(1, "sub"), 17)
+			if err != nil {
+				failf(cmd, "mkdir sub: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "mkdir sub refused: %s", e)
+				return
+			}
+			cpReq := append(protoStr(1, "a.txt"), protoStr(2, "sub/copy.txt")...)
+			_, cb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8715, 127, cpReq, 128)
+			if err != nil {
+				failf(cmd, "cp: %v", err)
+				return
+			}
+			if e := responseErr(cb[3]); e != "" {
+				failf(cmd, "cp refused: %s", e)
+				return
+			}
+			if got := firstVarint(cb[3], 3); got != uint64(len(payload)) {
+				failf(cmd, "BytesWritten=%d, want %d", got, len(payload))
+				return
+			}
+			_, db, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8716, 7, protoStr(1, "sub/copy.txt"), 8)
+			if err != nil {
+				failf(cmd, "reading the copy: %v", err)
+				return
+			}
+			if got := downloadData(db); !bytes.Equal(got, payload) {
+				failf(cmd, "sub/copy.txt is %d bytes %q, want %d", len(got), got, len(payload))
+				return
+			}
+			raw, err := lsAt(8717, ".")
+			if err != nil {
+				failf(cmd, "ls after cp: %v", err)
+				return
+			}
+			if !contains(lsNames(raw), "a.txt") {
+				failf(cmd, "cp removed the source a.txt (%v)", lsNames(raw))
+				return
+			}
+			okf(cmd, "a.txt -> sub/copy.txt (%d bytes, BytesWritten=%d), source kept", len(payload), len(payload))
+		}()
+
+		// mv ----------------------------------------------------------------
+		// The source has to disappear: a "move" that leaves the original behind is the classic
+		// mv-did-nothing bug, and the destination has to carry the same bytes.
+		func() {
+			const cmd = "MV"
+			mvReq := append(protoStr(1, "sub/copy.txt"), protoStr(2, "sub/moved.txt")...)
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8718, 98, mvReq, 99)
+			if err != nil {
+				failf(cmd, "mv: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "mv refused: %s", e)
+				return
+			}
+			_, db, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8719, 7, protoStr(1, "sub/moved.txt"), 8)
+			if err != nil {
+				failf(cmd, "reading the moved file: %v", err)
+				return
+			}
+			if got := downloadData(db); !bytes.Equal(got, payload) {
+				failf(cmd, "sub/moved.txt is %d bytes %q, want %d", len(got), got, len(payload))
+				return
+			}
+			raw, err := lsAt(8720, "sub")
+			if err != nil {
+				failf(cmd, "ls sub after mv: %v", err)
+				return
+			}
+			names := lsNames(raw)
+			if contains(names, "copy.txt") {
+				failf(cmd, "the source sub/copy.txt still exists after mv")
+				return
+			}
+			if !contains(names, "moved.txt") {
+				failf(cmd, "ls sub does not list moved.txt (%v)", names)
+				return
+			}
+			okf(cmd, "sub/copy.txt -> sub/moved.txt, source gone, ls sub = %v", names)
+		}()
+
+		// rm ----------------------------------------------------------------
+		// Two facts the shared marker never separated: without -r a non-empty directory must be
+		// refused (otherwise the Recursive flag does nothing), and after rm -r the path must be
+		// gone from ls instead of answering "removed" while the tree stays.
+		func() {
+			const cmd = "RM"
+			// Run from the starting directory: removing the *current* directory is refused by
+			// both platforms for reasons that say nothing about RM.
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8721, 11, protoStr(1, cwd0), 13)
+			if err != nil {
+				failf(cmd, "cd back to %s: %v", cwd0, err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "cd back to %s: %s", cwd0, e)
+				return
+			}
+			_, nb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8722, 14, protoStr(1, base), 15)
+			if err != nil {
+				failf(cmd, "rm %s without -r: %v", base, err)
+				return
+			}
+			if e := responseErr(nb[3]); e == "" {
+				failf(cmd, "rm %s without the recursive flag reported success", base)
+				return
+			}
+			_, rb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8723, 14,
+				append(protoStr(1, base), protoVarint(2, 1)...), 15)
+			if err != nil {
+				failf(cmd, "rm -r %s: %v", base, err)
+				return
+			}
+			if e := responseErr(rb[3]); e != "" {
+				failf(cmd, "rm -r %s refused: %s", base, e)
+				return
+			}
+			if got := firstString(rb[3], 1); got != base {
+				failf(cmd, "Path=%q, want %q", got, base)
+				return
+			}
+			raw, err := lsAt(8724, base)
+			if err != nil {
+				failf(cmd, "ls %s after rm: %v", base, err)
+				return
+			}
+			if firstVarint(raw[3], 2) != 0 || len(lsNames(raw)) != 0 {
+				failf(cmd, "ls still sees %s (Exists=%d, %d entries)", base, firstVarint(raw[3], 2), len(lsNames(raw)))
+				return
+			}
+			// A volume root is refused without Force, like the Go implant. The request is
+			// non-recursive on purpose: even without the guard the OS cannot remove a non-empty
+			// root, so this assertion is safe to run against a real drive.
+			root := "/"
+			if vol := filepath.VolumeName(cwd0); vol != "" {
+				root = vol + string(filepath.Separator)
+			}
+			_, vb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8729, 14, protoStr(1, root), 15)
+			if err != nil {
+				failf(cmd, "rm %s: %v", root, err)
+				return
+			}
+			if e := responseErr(vb[3]); !strings.Contains(e, "force") {
+				failf(cmd, "rm %s without force said %q, want the volume-root refusal", root, e)
+				return
+			}
+			okf(cmd, "rm without -r refused a non-empty directory; rm -r removed %s and ls no longer sees it; volume root %s refused without force",
+				base, root)
+		}()
+
+		// env ---------------------------------------------------------------
+		// The variable and its value through Env, then gone after UnsetEnv. SETENV/UNSETENV are
+		// already asserted through a child process; this is the read-back half an operator uses.
+		func() {
+			const cmd = "ENV"
+			const key = "SLIVER_W5_ENV"
+			envVar := append(protoStr(1, key), protoStr(2, "w5-value")...)
+			_, sb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8725, 68, protoSub(1, envVar), 69)
+			if err != nil {
+				failf(cmd, "setenv %s: %v", key, err)
+				return
+			}
+			if e := responseErr(sb[3]); e != "" {
+				failf(cmd, "setenv %s refused: %s", key, e)
+				return
+			}
+			_, gb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8726, 66, protoStr(1, key), 67)
+			if err != nil {
+				failf(cmd, "env %s: %v", key, err)
+				return
+			}
+			if n, first := envVarStats(gb[3]); n != 1 || first != key {
+				failf(cmd, "env %s returned %d variables (first %q), want exactly that one", key, n, first)
+				return
+			}
+			if got, found := envValue(gb[3], key); !found || got != "w5-value" {
+				failf(cmd, "env %s = %q (listed=%v), want %q", key, got, found, "w5-value")
+				return
+			}
+			_, ub, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8727, 85, protoStr(1, key), 85)
+			if err != nil {
+				failf(cmd, "unsetenv %s: %v", key, err)
+				return
+			}
+			if e := responseErr(ub[3]); e != "" {
+				failf(cmd, "unsetenv %s refused: %s", key, e)
+				return
+			}
+			_, ab, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8728, 66, protoStr(1, key), 67)
+			if err != nil {
+				failf(cmd, "env %s after unsetenv: %v", key, err)
+				return
+			}
+			if n, first := envVarStats(ab[3]); n != 0 {
+				failf(cmd, "env %s still lists %d variable(s) (first %q) after unsetenv", key, n, first)
+				return
+			}
+			okf(cmd, "%s=w5-value listed by env, gone after unsetenv", key)
+		}()
 	}
 
 	// v0.29 W3: port forwarding, end to end. It had an implementation and no proof; this drives a
@@ -1438,7 +1833,7 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		fmt.Printf("SHELL OUT (first-seq=%d, ack=%d, frames=%d, big-output-ok=%v, chinese-ok=%v, bytes=%d)\n",
 			firstSeq, ackSeen, frames, len(out) > 4096,
 			strings.Contains(out, "\u4e2d\u6587\u6d4b\u8bd5") || strings.Contains(out, "\xd6\xd0\xce\xc4\xb2\xe2\xca\xd4"), len(out))
-/* Out-of-order inbound frames: send seq 0, then 2, then 1. The implant must
+		/* Out-of-order inbound frames: send seq 0, then 2, then 1. The implant must
 		 * cache 2, apply 1 and drain 2 in order - before the cache existed, seq 2 was
 		 * dropped as a gap and the tunnel went silent for good. */
 		oooSequence := []struct {
@@ -1495,7 +1890,7 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 			fmt.Printf("P2 SHELL order FAIL: first=%d second=%d third=%d out=%q\n", idxFirst,
 				idxSecond, idxThird, oooOut)
 		}
-closeEnv := makeEnvelope(54, 23, appendUvarint(appendUvarint(nil, 8<<3), tunnel))
+		closeEnv := makeEnvelope(54, 23, appendUvarint(appendUvarint(nil, 8<<3), tunnel))
 		if cs, cerr := sess.OpenStream(); cerr == nil {
 			_ = writeFrame(cs, rawSignature(serverPriv, serverPub, closeEnv), closeEnv)
 		}
@@ -1543,7 +1938,6 @@ closeEnv := makeEnvelope(54, 23, appendUvarint(appendUvarint(nil, 8<<3), tunnel)
 		fmt.Printf("SOAK done: %d tick(s)\n", tick)
 	}
 
-
 	dsp := newRouter(sess)
 	execwConcurrencyCheck(dsp, sess, serverPriv, serverPub, clientPub, round)
 	if round >= 2 {
@@ -1587,7 +1981,6 @@ closeEnv := makeEnvelope(54, 23, appendUvarint(appendUvarint(nil, 8<<3), tunnel)
 	}
 }
 
-
 // reconfigureReconnect asks the implant to use a 1 s reconnect interval (ReconfigureReq field 1 is
 // ReconnectIntervalNs, a varint holding nanoseconds).
 func reconfigureReconnect(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey) {
@@ -1602,7 +1995,6 @@ func reconfigureReconnect(sess *yamux.Session, priv ed25519.PrivateKey, pub, cli
 // acceptCount counts accepted connections; the harness waits on it instead of guessing how
 // long a reconnect will take (v0.28 W4a C3).
 var acceptCount int32
-
 
 // psFieldStats walks Ps.Processes (repeated ProcessInfo) and counts how many entries carry a
 // non-empty Owner (field 4), CmdLine (field 6) and Arch (field 7).
@@ -1683,7 +2075,6 @@ func psFieldStats(ps []byte) (owners, cmds, archs, total int) {
 	return owners, cmds, archs, total
 }
 
-
 // netstatProtoStats counts Socket entries and how many carry proto "udp" (field 6 of Socket, which is
 // repeated as field 1 of Netstat).
 func netstatProtoStats(ns []byte) (total, udp int) {
@@ -1755,7 +2146,6 @@ func netstatProtoStats(ns []byte) (total, udp int) {
 	return total, udp
 }
 
-
 // tunnelRoundTrip sends one TunnelData frame and reads frames until the payload comes back. The
 // implant answers on the same stream, but the echo may arrive after an ack, so frames are inspected
 // rather than assuming the first one carries data.
@@ -1807,7 +2197,6 @@ func tunnelRoundTrip(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPu
 		return "", nil
 	}
 }
-
 
 // protoBytes encodes a length-delimited bytes field.
 func protoBytes(field uint64, b []byte) []byte {
@@ -1924,8 +2313,30 @@ func contains(names []string, want string) bool {
 	return false
 }
 
+// envValue returns the value of `key` in an Env response and whether the key was listed at all.
+// envVarStats only looks at keys; ENV's assertion also needs the value, because a filtered list
+// with the right key and an empty value is still wrong.
+func envValue(raw []byte, key string) (string, bool) {
+	for _, entry := range protoCollect(raw, 1) {
+		_, b := envelopeFields(entry)
+		if string(b[1]) == key {
+			return string(b[2]), true
+		}
+	}
+	return "", false
+}
 
-
+// lsEntrySize returns FileInfo.Size for the entry named `name` in an Ls response. Ls.Files is
+// repeated, so this walks the message the same way lsNames does.
+func lsEntrySize(raw []byte, name string) (int64, bool) {
+	for _, entry := range protoCollect(raw, 3) {
+		v, b := envelopeFields(entry)
+		if string(b[1]) == name {
+			return int64(v[3]), true
+		}
+	}
+	return 0, false
+}
 
 // fileInfoStats walks Ls.Files and counts entries with a name (1), a size (3) and a mode (5).
 func fileInfoStats(raw []byte) (named, sized, moded int) {
@@ -2138,7 +2549,6 @@ func firstN(values []string, n int) []string {
 
 // rpcCall performs one request/response exchange the way the Sliver server does:
 // request on a new stream, response on a new stream, same envelope id.
-
 
 // rpcCallRaw is rpcCall but returns the message body (envelope field 3) so callers
 // can parse repeated fields, which envelopeFields collapses to the last one.
@@ -2405,6 +2815,7 @@ func p0Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fmt.Printf("P0 RPCERR ok: typed error %q\n", e)
 	}
 }
+
 // protoCollect returns every length-delimited payload of `field`, repeated fields
 // included (envelopeFields keeps only the last one).
 func protoCollect(body []byte, field uint64) [][]byte {
@@ -2661,7 +3072,7 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		} else if e := responseErr(body); !strings.Contains(e, "no export/BOF concept") {
 			fail("ext-reject: Export was not refused explicitly (got %q)", e)
 		} else {
-			fmt.Printf("P2 EXT-REJECT ok: Export refused\n", )
+			fmt.Printf("P2 EXT-REJECT ok: Export refused\n")
 		}
 	}
 
@@ -2756,7 +3167,7 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 	// --- env set (68 -> 69), verified through a child process --------------
 	// The Env listing (14) is not a reliable oracle here, but a child inheriting the
 	// variable is exactly the documented behaviour, so assert on that instead.
-	envVar := protoSub(1, []byte(marker))                     // EnvVar{Key}
+	envVar := protoSub(1, []byte(marker))                      // EnvVar{Key}
 	envVar = append(envVar, protoSub(2, []byte("harness"))...) // EnvVar{Value}
 	if setBody, err := rpcCallRaw(sess, priv, pub, clientPub, 900, 68, protoSub(1, envVar), 69); err != nil {
 		fail("setenv: %v", err)

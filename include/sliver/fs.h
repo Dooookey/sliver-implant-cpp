@@ -34,8 +34,13 @@ int sliver_fs_exists(const char *path);
 int sliver_fs_is_dir(const char *path);
 int sliver_fs_getcwd(char *buf, size_t cap);
 int sliver_fs_chdir(const char *path);
-/* Creates one directory level. Returns 0 on success (existing dir counts). */
+/* Creates one directory level. An existing *directory* counts as success (the Go implant
+ * calls os.MkdirAll); a path that is already a file is an error, because EEXIST cannot tell
+ * the two apart on its own. */
 int sliver_fs_mkdir(const char *path);
+/* 1 when `path` names the root of a mounted volume ("C:\\", "\\\\server\\share", "/").
+ * Removing a volume root is refused without force, like the Go implant's rmHandler. */
+int sliver_fs_is_volume_root(const char *path);
 
 /* Creates one directory with owner-only permissions. Used by components that keep
  * private state, e.g. the extension registry. An existing directory is fine. */

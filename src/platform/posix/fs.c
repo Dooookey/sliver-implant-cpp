@@ -112,7 +112,13 @@ int sliver_fs_getcwd(char *buf, size_t cap) {
 }
 
 int sliver_fs_chdir(const char *path) {
-  return chdir(path) == 0 ? 0 : -1;
+  if (chdir(path) == 0) {
+    return 0;
+  }
+  /* Record why: "cd X: failed" without the cause cannot tell a typo from a permission
+   * problem, and the sibling handlers (cp/mv/chmod) all report the platform reason. */
+  sliver_fs_set_error(errno);
+  return -1;
 }
 
 int sliver_fs_abspath(const char *path, char *buf, size_t cap) {
@@ -148,7 +154,32 @@ int sliver_fs_mkdir(const char *path) {
   if (mkdir(path, 0755) == 0) {
     return 0;
   }
-  return errno == EEXIST ? 0 : -1;
+  /* An existing directory is success (os.MkdirAll semantics in the Go implant), but an
+   * existing *file* is not: mkdir(2) reports EEXIST for both, and mapping both to success
+   * made `mkdir <existing file>` answer "created". */
+  if (errno == EEXIST) {
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+      return 0;
+    }
+  }
+  sliver_fs_set_error(errno);
+  return -1;
+}
+
+/* 1 when `path` names the root of a mounted volume. Removing that without force is refused
+ * (the Go implant does the same in rmHandler): a typo in `rm -r /` is unrecoverable. */
+int sliver_fs_is_volume_root(const char *path) {
+  size_t len;
+  if (path == NULL || path[0] == '\0') {
+    return 0;
+  }
+  /* Everything that resolves to "/" is the root; ".." from "/" stays there too. */
+  len = strlen(path);
+  while (len > 1 && path[len - 1] == '/') {
+    len--;
+  }
+  return len == 1 && path[0] == '/' ? 1 : 0;
 }
 
 static int remove_tree(const char *path) {
@@ -188,20 +219,27 @@ static int remove_tree(const char *path) {
 
 int sliver_fs_remove(const char *path, int recursive, int force) {
   struct stat st;
+  int rc;
   (void)force;
   if (path == NULL || path[0] == '\0') {
     return -1;
   }
   if (lstat(path, &st) != 0) {
+    sliver_fs_set_error(errno);
     return -1;
   }
   if (S_ISDIR(st.st_mode) && recursive) {
-    return remove_tree(path);
+    rc = remove_tree(path);
+  } else if (S_ISDIR(st.st_mode)) {
+    rc = rmdir(path) == 0 ? 0 : -1;
+  } else {
+    rc = unlink(path) == 0 ? 0 : -1;
   }
-  if (S_ISDIR(st.st_mode)) {
-    return rmdir(path) == 0 ? 0 : -1;
+  if (rc != 0) {
+    /* The failing syscall's errno is still current; the handler turns it into text. */
+    sliver_fs_set_error(errno);
   }
-  return unlink(path) == 0 ? 0 : -1;
+  return rc;
 }
 
 

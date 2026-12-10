@@ -429,9 +429,17 @@ static int tls_connect_impl(sliver_tls_t **out, const char *host, uint16_t port,
    *
    * A bare IP is not a valid SNI HostName (RFC 6066: it must be a host name), and sending one makes servers that
    * select a certificate by name - an ACME listener, for instance - reject the handshake outright. Dialling an IP
-   * is the normal case for implant traffic, so skip SNI for it and keep it for real names. */
+   * is the normal case for implant traffic, so do not send SNI for it.
+   *
+   * "No SNI" must still be spelled as mbedtls_ssl_set_hostname(ssl, NULL): mbedtls 3.6 refuses to verify a
+   * certificate when the call was never made at all (MBEDTLS_ERR_SSL_CERTIFICATE_VERIFICATION_WITHOUT_HOSTNAME
+   * with authmode REQUIRED), which is how "do not send SNI for an IP" turned into "every mTLS session to an IP
+   * fails before ClientHello reaches the peer". NULL marks the call as made, clears CN verification and keeps
+   * the pinned-CA chain check. */
   if (!sliver_str_is_ipv4_literal(host)) {
     (void)mbedtls_ssl_set_hostname(&conn->ssl, host);
+  } else {
+    (void)mbedtls_ssl_set_hostname(&conn->ssl, NULL);
   }
 
   conn->sock = sliver_tcp_connect(host, port);
