@@ -17,6 +17,8 @@
 /* Every string goes to a protobuf `string` field, which must be valid UTF-8 or
  * the Go server rejects the whole message. The SCM A-APIs return ANSI (GBK on a
  * Chinese Windows), so convert before storing. */
+unsigned long sliver_service_last_error = 0;
+
 static void store_utf8(char *dst, size_t cap, const char *src) {
   if (dst == NULL || cap == 0) {
     return;
@@ -86,12 +88,14 @@ int sliver_services_list(sliver_service_t *out, int max) {
   }
   scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_ENUMERATE_SERVICE);
   if (scm == NULL) {
-    LOG_DEBUG("services: OpenSCManager failed (%lu)", (unsigned long)GetLastError());
+    sliver_service_last_error = (unsigned long)GetLastError();
+    LOG_DEBUG("services: OpenSCManager failed (%lu)", sliver_service_last_error);
     return -1;
   }
   if (!EnumServicesStatusExA(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL, NULL, 0,
                              &needed, &returned, &resume, NULL)) {
     if (GetLastError() != ERROR_MORE_DATA) {
+      sliver_service_last_error = (unsigned long)GetLastError();
       (void)CloseServiceHandle(scm);
       return -1;
     }
@@ -108,6 +112,7 @@ int sliver_services_list(sliver_service_t *out, int max) {
   resume = 0;
   if (!EnumServicesStatusExA(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL,
                              (LPBYTE)items, needed, &needed, &returned, &resume, NULL)) {
+    sliver_service_last_error = (unsigned long)GetLastError();
     free(items);
     (void)CloseServiceHandle(scm);
     return -1;
@@ -136,11 +141,15 @@ int sliver_service_detail(const char *name, sliver_service_t *out) {
   }
   scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
   if (scm == NULL) {
+    sliver_service_last_error = (unsigned long)GetLastError();
     return -1;
   }
   memset(out, 0, sizeof(*out));
   fill_details(scm, name, out);
   rc = out->name[0] != 0 && (out->status != 0 || out->display_name[0] != 0) ? 0 : -1;
+  if (rc != 0) {
+    sliver_service_last_error = ERROR_SERVICE_DOES_NOT_EXIST;
+  }
   (void)CloseServiceHandle(scm);
   return rc;
 }
@@ -155,16 +164,20 @@ int sliver_service_start(const char *name) {
   }
   scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
   if (scm == NULL) {
-    LOG_DEBUG("services: OpenSCManager failed (%lu)", (unsigned long)GetLastError());
+    sliver_service_last_error = (unsigned long)GetLastError();
+    LOG_DEBUG("services: OpenSCManager failed (%lu)", sliver_service_last_error);
     return -1;
   }
   svc = OpenServiceA(scm, name, SERVICE_START | SERVICE_QUERY_STATUS);
   if (svc != NULL) {
     rc = StartServiceA(svc, 0, NULL) ? 0 : -1;
     if (rc != 0) {
-      LOG_DEBUG("services: StartService(%s) failed (%lu)", name, (unsigned long)GetLastError());
+      sliver_service_last_error = (unsigned long)GetLastError();
+      LOG_DEBUG("services: StartService(%s) failed (%lu)", name, sliver_service_last_error);
     }
     (void)CloseServiceHandle(svc);
+  } else {
+    sliver_service_last_error = (unsigned long)GetLastError();
   }
   (void)CloseServiceHandle(scm);
   return rc;
@@ -247,6 +260,7 @@ int sliver_service_stop(const char *name) {
   }
   scm = svc_open_manager();
   if (scm == NULL) {
+    sliver_service_last_error = (unsigned long)GetLastError();
     return -1;
   }
   svc = OpenServiceA(scm, name, SERVICE_STOP | SERVICE_QUERY_STATUS);
@@ -255,8 +269,12 @@ int sliver_service_stop(const char *name) {
       rc = 0;
     } else if (GetLastError() == ERROR_SERVICE_NOT_ACTIVE) {
       rc = 0; /* already stopped: the operator asked for this state */
+    } else {
+      sliver_service_last_error = (unsigned long)GetLastError();
     }
     (void)CloseServiceHandle(svc);
+  } else {
+    sliver_service_last_error = (unsigned long)GetLastError();
   }
   (void)CloseServiceHandle(scm);
   return rc;
@@ -271,6 +289,7 @@ int sliver_service_remove(const char *name) {
   }
   scm = svc_open_manager();
   if (scm == NULL) {
+    sliver_service_last_error = (unsigned long)GetLastError();
     return -1;
   }
   svc = OpenServiceA(scm, name, DELETE | SERVICE_STOP | SERVICE_QUERY_STATUS);
@@ -279,8 +298,12 @@ int sliver_service_remove(const char *name) {
     (void)ControlService(svc, SERVICE_CONTROL_STOP, &status);
     if (DeleteService(svc)) {
       rc = 0;
+    } else {
+      sliver_service_last_error = (unsigned long)GetLastError();
     }
     (void)CloseServiceHandle(svc);
+  } else {
+    sliver_service_last_error = (unsigned long)GetLastError();
   }
   (void)CloseServiceHandle(scm);
   return rc;

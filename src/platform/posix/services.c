@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+unsigned long sliver_service_last_error = 0;
+
 int sliver_services_list(sliver_service_t *out, int max) { (void)out; (void)max; return -1; }
 int sliver_service_detail(const char *name, sliver_service_t *out) { (void)name; (void)out; return -1; }
 int sliver_service_start(const char *name) { (void)name; return -1; }

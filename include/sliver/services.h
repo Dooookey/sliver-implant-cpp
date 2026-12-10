@@ -20,6 +20,11 @@ typedef struct {
   uint32_t startup_type;
 } sliver_service_t;
 
+/* Win32 (or errno) code of the last failed SCM operation. The handlers put it in the error
+ * text: "cannot start" alone cannot tell a missing service (1060) from an access-denied one
+ * (5), and those two need different operator reactions. */
+extern unsigned long sliver_service_last_error;
+
 int sliver_services_list(sliver_service_t *out, int max);
 int sliver_service_detail(const char *name, sliver_service_t *out);
 int sliver_service_start(const char *name);

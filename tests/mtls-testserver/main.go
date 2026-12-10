@@ -884,77 +884,237 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		}
 	}
 
-	// v0.29 W5 batch 2: services, ifconfig, mount.
+	// v0.33 W1 batch 4: one assertion per service/system command. All six shared "P2 SVC ok", so a
+	// red run could not say whether the list, the detail or an action was broken; the actions only
+	// ever asserted "a ghost service was refused", and the error text did not say why (a missing
+	// service and an access-denied one read the same). Each command now has its own marker, its own
+	// fact, and an error that names the service and the SCM code.
 	{
-		// services: answer must not be an error, and any entry must be named.
+		failf := func(cmd, format string, a ...interface{}) {
+			fmt.Printf("P2 %s FAIL: %s\n", cmd, fmt.Sprintf(format, a...))
+		}
+		okf := func(cmd, format string, a ...interface{}) {
+			fmt.Printf("P2 %s ok: %s\n", cmd, fmt.Sprintf(format, a...))
+		}
+		infoReq := func(name string) []byte {
+			return protoBytes(1, protoBytes(1, []byte(name)))
+		}
+		const ghost = "SliverNoSuchServiceW33"
+
+		// services ----------------------------------------------------------
+		// Every entry has a name, the names are distinct, and the config query actually ran (a
+		// list of 256 bare names with empty DisplayName/BinPath is what a broken fill_details
+		// looks like).
 		firstName := ""
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 820, 130, nil, 130); err != nil {
-			fmt.Printf("P2 SVC FAIL: services: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 SVC NOTE: services refused here (%s)\n", e)
-		} else if n, first := repeatedNames(b[3], 1); n == 0 {
-			fmt.Printf("P2 SVC NOTE: services listed nothing\n")
-		} else if first == "" {
-			fmt.Printf("P2 SVC FAIL: %d services but the first has an empty name\n", n)
-		} else {
-			firstName = first
-			fmt.Printf("P2 SVC ok: services listed %d (first %q)\n", n, first)
-		}
-
-		// service-detail on that name: proves the name from the list is usable.
-		if firstName != "" {
-			req := protoBytes(1, protoBytes(1, []byte(firstName)))
-			if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 821, 131, req, 131); err != nil {
-				fmt.Printf("P2 SVC FAIL: service-detail: %v\n", err)
-			} else if e := responseErr(b[3]); e != "" {
-				fmt.Printf("P2 SVC FAIL: service-detail refused for %q: %s\n", firstName, e)
-			} else {
-				fmt.Printf("P2 SVC ok: service-detail answered for %q\n", firstName)
+		func() {
+			const cmd = "SERVICES"
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8821, 130, nil, 130)
+			if err != nil {
+				failf(cmd, "rpc: %v", err)
+				return
 			}
-		}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "refused: %s", e)
+				return
+			}
+			entries := protoCollect(b[3], 1)
+			if len(entries) == 0 {
+				failf(cmd, "no services returned")
+				return
+			}
+			seen := map[string]bool{}
+			withDisplay := 0
+			withPath := 0
+			for _, e := range entries {
+				name := firstString(e, 1)
+				if name == "" {
+					failf(cmd, "an entry has an empty Name")
+					return
+				}
+				seen[name] = true
+				if firstString(e, 2) != "" {
+					withDisplay++
+				}
+				if firstString(e, 6) != "" {
+					withPath++
+				}
+				if firstName == "" {
+					firstName = name
+				}
+			}
+			if len(seen) != len(entries) {
+				failf(cmd, "%d entries but only %d distinct names", len(entries), len(seen))
+				return
+			}
+			if withDisplay == 0 || withPath == 0 {
+				failf(cmd, "%d/%d entries carry a display name, %d carry a bin path", withDisplay,
+					len(entries), withPath)
+				return
+			}
+			okf(cmd, "%d services, %d with a display name, %d with a binary path, names unique",
+				len(entries), withDisplay, withPath)
+		}()
 
-		// A service that does not exist must be an error, not a silent success.
-		ghost := protoBytes(1, protoBytes(1, []byte("sliver-no-such-service")))
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 822, 132, ghost, 132); err != nil {
-			fmt.Printf("P2 SVC NOTE: start-service-by-name transport: %v\n", err)
-		} else if responseErr(b[3]) == "" {
-			fmt.Printf("P2 SVC FAIL: start-service-by-name accepted a nonexistent service\n")
-		} else {
-			fmt.Printf("P2 SVC ok: start-service-by-name refused a ghost service (%s)\n", responseErr(b[3]))
-		}
+		// service-detail ----------------------------------------------------
+		func() {
+			const cmd = "SERVICE-DETAIL"
+			if firstName == "" {
+				failf(cmd, "no name from the services list to query")
+				return
+			}
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8822, 131,
+				infoReq(firstName), 131)
+			if err != nil {
+				failf(cmd, "rpc: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "%s refused: %s", firstName, e)
+				return
+			}
+			detail := protoCollect(b[3], 1)
+			if len(detail) != 1 {
+				failf(cmd, "Detail entries=%d, want 1", len(detail))
+				return
+			}
+			if got := firstString(detail[0], 1); got != firstName {
+				failf(cmd, "Detail.Name=%q, want %q", got, firstName)
+				return
+			}
+			if firstString(detail[0], 2) == "" && firstString(detail[0], 6) == "" {
+				failf(cmd, "%s came back with neither DisplayName nor BinPath", firstName)
+				return
+			}
+			_, gb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8823, 131, infoReq(ghost), 131)
+			if err != nil {
+				failf(cmd, "rpc (ghost): %v", err)
+				return
+			}
+			if e := responseErr(gb[3]); !strings.Contains(e, ghost) || !strings.Contains(e, "1060") {
+				failf(cmd, "detail of %q said %q, want the name and SCM code 1060", ghost, e)
+				return
+			}
+			okf(cmd, "%s has a display name or bin path; %s refused with %q", firstName, ghost,
+				responseErr(gb[3]))
+		}()
 
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 823, 63, ghost, 63); err != nil {
-			fmt.Printf("P2 SVC NOTE: remove-service transport: %v\n", err)
-		} else if responseErr(b[3]) == "" {
-			fmt.Printf("P2 SVC FAIL: remove-service accepted a nonexistent service\n")
-		} else {
-			fmt.Printf("P2 SVC ok: remove-service refused a ghost service (%s)\n", responseErr(b[3]))
+		// start / stop / remove ---------------------------------------------
+		// The three actions must be distinguishable: same ghost, but the error has to name the
+		// operation that failed, the service, and the SCM code (1060 = no such service).
+		action := func(cmd, verb string, id uint64, msgType uint32) {
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, id, msgType, infoReq(ghost), msgType)
+			if err != nil {
+				failf(cmd, "rpc: %v", err)
+				return
+			}
+			e := responseErr(b[3])
+			if e == "" {
+				failf(cmd, "%s of %q reported success", verb, ghost)
+				return
+			}
+			if !strings.Contains(e, verb) {
+				failf(cmd, "error %q does not name the operation that failed (%s)", e, verb)
+				return
+			}
+			if !strings.Contains(e, ghost) || !strings.Contains(e, "1060") {
+				failf(cmd, "error %q does not name the service and the SCM code (1060)", e)
+				return
+			}
+			okf(cmd, "%s refused with %q", ghost, e)
 		}
+		action("START-SERVICE-BY-NAME", "start-service", 8824, 132)
+		action("STOP-SERVICE", "stop-service", 8825, 62)
+		action("REMOVE-SERVICE", "remove-service", 8826, 63)
 
-		// ifconfig: interfaces must have names and addresses.
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 824, 42, nil, 43); err != nil {
-			fmt.Printf("P2 SVC FAIL: ifconfig: %v\n", err)
-		} else if n, named := ifaceStats(b[3]); n == 0 {
-			fmt.Printf("P2 SVC FAIL: ifconfig listed no interfaces\n")
-		} else if named == 0 {
-			fmt.Printf("P2 SVC FAIL: %d interfaces, none with a name/address\n", n)
-		} else {
-			fmt.Printf("P2 SVC ok: ifconfig %d interfaces, %d with name+address\n", n, named)
-		}
+		// mount -------------------------------------------------------------
+		// Every entry has a mount point, and the volume the implant runs on is among them: a list
+		// of 0-byte free space or of mount points that are not paths would pass a count-only check.
+		func() {
+			const cmd = "MOUNT"
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8827, 134, nil, 134)
+			if err != nil {
+				failf(cmd, "rpc: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "refused: %s", e)
+				return
+			}
+			entries := protoCollect(b[3], 1)
+			if len(entries) == 0 {
+				failf(cmd, "no volumes returned")
+				return
+			}
+			drive := ""
+			if wd, werr := os.Getwd(); werr == nil {
+				drive = filepath.VolumeName(wd)
+			}
+			foundDrive := false
+			total := uint64(0)
+			for _, e := range entries {
+				mp := firstString(e, 3)
+				if mp == "" {
+					failf(cmd, "a volume has an empty MountPoint")
+					return
+				}
+				if drive != "" && strings.HasPrefix(mp, drive) {
+					foundDrive = true
+				}
+				total += firstVarint(e, 8)
+			}
+			if drive != "" && !foundDrive {
+				failf(cmd, "the volume the implant runs on (%s) is not in the list", drive)
+				return
+			}
+			if total == 0 {
+				failf(cmd, "every volume reports TotalSpace=0")
+				return
+			}
+			okf(cmd, "%d volumes, all with a mount point, %s present, %d bytes total", len(entries),
+				drive, total)
+		}()
 
-		// mount: at least one mount point with a path.
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 825, 134, nil, 134); err != nil {
-			fmt.Printf("P2 SVC FAIL: mount: %v\n", err)
-		} else if n, withPath := repeatedNames(b[3], 1); n == 0 {
-			fmt.Printf("P2 SVC FAIL: mount listed nothing\n")
-		} else if withPath == "" {
-			fmt.Printf("P2 SVC FAIL: %d mount points, first has an empty path\n", n)
-		} else {
-			var count int
-			var firstPath string
-			count, firstPath = repeatedNames(b[3], 1)
-			fmt.Printf("P2 SVC ok: mount %d entries (first %q)\n", count, firstPath)
-		}
+		// ifconfig ----------------------------------------------------------
+		func() {
+			const cmd = "IFCONFIG"
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8828, 42, nil, 43)
+			if err != nil {
+				failf(cmd, "rpc: %v", err)
+				return
+			}
+			if e := responseErr(b[3]); e != "" {
+				failf(cmd, "refused: %s", e)
+				return
+			}
+			entries := protoCollect(b[3], 1)
+			if len(entries) == 0 {
+				failf(cmd, "no interfaces returned")
+				return
+			}
+			withIP := 0
+			withMAC := 0
+			for _, e := range entries {
+				if firstString(e, 2) == "" {
+					failf(cmd, "an interface has an empty Name")
+					return
+				}
+				if len(protoCollect(e, 4)) > 0 {
+					withIP++
+				}
+				if firstString(e, 3) != "" {
+					withMAC++
+				}
+			}
+			if withIP == 0 {
+				failf(cmd, "%d interfaces, none with an IP address", len(entries))
+				return
+			}
+			if withMAC == 0 {
+				failf(cmd, "%d interfaces, none with a MAC address", len(entries))
+				return
+			}
+			okf(cmd, "%d interfaces, %d with an address, %d with a MAC", len(entries), withIP, withMAC)
+		}()
 	}
 
 	// v0.33 W1 batch 1: one dedicated assertion per file/environment command. A single
