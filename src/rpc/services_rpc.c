@@ -41,7 +41,7 @@ int handle_service_detail(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   if (sliver_service_detail(name, &svc) != 0) {
     {
-      char err[256];
+      char err[512];
       (void)snprintf(err, sizeof(err),
                      "service-detail %s: cannot query the service (win32 %lu)", name,
                      sliver_service_last_error);
@@ -58,7 +58,7 @@ int handle_service_start(const sliver_envelope_t *req, sliver_buf_t *out) {
     return sliver_empty_response_encode(out, "start-service: missing service name");
   }
   if (sliver_service_start(name) != 0) {
-    char err[256];
+    char err[512];
     (void)snprintf(err, sizeof(err), "start-service %s: cannot start (win32 %lu)", name,
                    sliver_service_last_error);
     return sliver_empty_response_encode(out, err);
@@ -77,7 +77,7 @@ int handle_service_stop(const sliver_envelope_t *req, sliver_buf_t *out) {
    * but answered locally (remote SCM is not implemented). */
   LOG_DEBUG("service-stop: %s (hostname %s)", name, hostname);
   if (sliver_service_stop(name) != 0) {
-    char err[256];
+    char err[512];
     (void)snprintf(err, sizeof(err), "stop-service %s: cannot stop (win32 %lu)", name,
                    sliver_service_last_error);
     return sliver_empty_response_encode(out, err);
@@ -95,7 +95,7 @@ int handle_service_remove(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   LOG_DEBUG("service-remove: %s (hostname %s)", name, hostname);
   if (sliver_service_remove(name) != 0) {
-    char err[256];
+    char err[512];
     (void)snprintf(err, sizeof(err), "remove-service %s: cannot remove (win32 %lu)", name,
                    sliver_service_last_error);
     return sliver_empty_response_encode(out, err);
