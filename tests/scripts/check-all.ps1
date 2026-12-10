@@ -211,13 +211,17 @@ Step "doc drift (channel table)" {
   Push-Location (Split-Path -Parent $repo)
   $env:GOFLAGS = "-mod=mod"
   $env:GOPROXY = "off"
-  & go test -count=1 -tags "go_sqlite,server" ./server/cppbuild -run TestDumpCatalog 2>&1 | Out-Null
+  # Keep the output. Piping it to Out-Null made a failure here unreadable: the step reported only
+  # "catalog dump failed", and the reason (a failed build, a locked output file, a cold module cache) was lost.
+  $dumpOutput = & go test -count=1 -tags "go_sqlite,server" ./server/cppbuild -run TestDumpCatalog 2>&1
   $dumpCode = $LASTEXITCODE
   Pop-Location
   if ($dumpCode -eq 0) {
     & wsl.exe -- bash -lc "cd /mnt/d/GOPATH/src/C2/sliver/implant-cpp && python3 tests/scripts/check-doc-drift.py"
   } else {
     Write-Host "    catalog dump failed; cannot compare the manual with it"
+    $dumpOutput | Where-Object { $_ -notmatch "Failed to write to log" } |
+      Select-Object -Last 12 | ForEach-Object { Write-Host "      $($_ -replace '^\s+', '')" }
     $global:LASTEXITCODE = 1
   }
 }
