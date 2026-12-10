@@ -26,7 +26,12 @@ param(
   [int]$ImplantSoakMinutes = 30,
   [int]$BasePort = 0,
   # The full matrix costs 15-20 minutes; a quick nightly (or a host without WSL) can skip it.
-  [switch]$SkipMatrix
+  [switch]$SkipMatrix,
+  # The HTTP end-to-end test compiles two implants; skip it on hosts without a C toolchain.
+  [switch]$SkipHttpE2E,
+  # The full server process test starts a real sliver-server; skip it where that is not possible (no binary, no
+  # writable root, no network stack for the multiplayer listener).
+  [switch]$SkipFullServerE2E
 )
 $ErrorActionPreference = "Continue"
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -142,6 +147,68 @@ try {
     if ($results) { $soakText = $results } else { $soakText = "no-result (see $soakLog)" }
   }
 
+  # HTTP(S) C2 end to end: build an implant through the RPC's own code path and make it answer a real RPC over
+  # plaintext and TLS. This is the only test that exercises the C implant's HTTP session layer against the real
+  # server; it costs two implant builds (~50s each).
+  $httpE2EOk = $true
+  $httpE2EText = "skipped"
+  if (-not $SkipHttpE2E) {
+    $httpLog = Join-Path (Split-Path -Parent $log) "nightly-http-e2e.log"
+    Remove-Item -Force $httpLog -ErrorAction SilentlyContinue
+    Push-Location (Split-Path -Parent $repo)
+    $env:SLIVER_CPP_HTTP_E2E = "1"
+    $env:GOPROXY = "off"
+    & go test -vet=off -count=1 -timeout 30m -tags "go_sqlite,server" ./server/c2e2e/ `
+      -run "TestHTTPC2PingRoundTrip" *> $httpLog
+    $httpE2EOk = ($LASTEXITCODE -eq 0)
+    Pop-Location
+    $summaryLine = (Get-Content $httpLog -ErrorAction SilentlyContinue |
+      Select-String -Pattern "^(ok|FAIL)\s" | Select-Object -Last 1)
+    if ($summaryLine) {
+      $httpE2EText = $summaryLine.Line.Trim()
+    } else {
+      $httpE2EText = "no-summary (see $httpLog)"
+    }
+  }
+
+  # Full server process: the operator's path end to end - a real sliver-server binary, an operator config minted by
+  # its own CLI, generate-cpp and StartHTTPListener over mTLS RPC, the implant registering, and a Ping answering
+  # through the process. This is the only test that crosses the process boundary; it caught a deployment-level bug
+  # where the implant output directory ignored a relocated SLIVER_ROOT_DIR.
+  #
+  # SLIVER_SERVER_BIN shortens it by reusing a built binary; otherwise the test compiles one.
+  $fullServerOk = $true
+  $fullServerText = "skipped"
+  if (-not $SkipFullServerE2E) {
+    $fullLog = Join-Path (Split-Path -Parent $log) "nightly-full-server.log"
+    Remove-Item -Force $fullLog -ErrorAction SilentlyContinue
+    # The test seeds an HTTP C2 profile into the database from its own process and the server reads the same
+    # database, so both must agree on the root - and it has to be writable.
+    $savedRoot = $env:SLIVER_ROOT_DIR
+    $savedE2ERoot = $env:SLIVER_E2E_ROOT
+    $e2eRoot = Join-Path (Split-Path -Parent $log) "full-e2e-root"
+    Remove-Item -Recurse -Force $e2eRoot -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force $e2eRoot | Out-Null
+    $env:SLIVER_ROOT_DIR = $e2eRoot
+    $env:SLIVER_E2E_ROOT = $e2eRoot
+    $env:SLIVER_FULL_SERVER_E2E = "1"
+    $env:GOPROXY = "off"
+    Push-Location (Split-Path -Parent $repo)
+    & go test -vet=off -count=1 -timeout 45m -tags "go_sqlite,server" ./server/c2e2e/ `
+      -run "TestFullServerProcessHTTPImplant" *> $fullLog
+    $fullServerOk = ($LASTEXITCODE -eq 0)
+    Pop-Location
+    $env:SLIVER_ROOT_DIR = $savedRoot
+    $env:SLIVER_E2E_ROOT = $savedE2ERoot
+    $summaryLine = (Get-Content $fullLog -ErrorAction SilentlyContinue |
+      Select-String -Pattern "^(ok|FAIL)\s" | Select-Object -Last 1)
+    if ($summaryLine) {
+      $fullServerText = $summaryLine.Line.Trim()
+    } else {
+      $fullServerText = "no-summary (see $fullLog)"
+    }
+  }
+
   # Full channel matrix. Not in the gate (it costs 15-20 minutes), and the reason a nightly exists: shape *and*
   # bytes are recorded per channel, so a toolchain that starts producing something different shows up the next
   # morning instead of at release time. A CHANGED verdict is a signal, not a failure.
@@ -164,9 +231,10 @@ try {
     }
   }
 
-  $verdict = if ($gateOk -and $matrixOk -and $soakOk -and ($dnsFails -eq 0) -and $implantSoakOk) { "PASS" } else { "FAIL" }
-  $line = "{0}  {1}  gates={2}  matrix=[{3}]  soak={4}  dns={5}  implant={6}  port={7}" -f $stamp, $verdict,
-    $(if ($gateOk) { "ok" } else { $failed }), $matrixText, $soakText, $dnsText, $implantSoakText, $BasePort
+  $verdict = if ($gateOk -and $matrixOk -and $httpE2EOk -and $fullServerOk -and $soakOk -and ($dnsFails -eq 0) -and $implantSoakOk) { "PASS" } else { "FAIL" }
+  $line = "{0}  {1}  gates={2}  matrix=[{3}]  http={4}  fullserver={5}  soak={6}  dns={7}  implant={8}  port={9}" -f
+    $stamp, $verdict, $(if ($gateOk) { "ok" } else { $failed }), $matrixText, $httpE2EText, $fullServerText,
+    $soakText, $dnsText, $implantSoakText, $BasePort
   Add-Content -Path $log -Value $line
   Write-Host $line
   if ($verdict -eq "FAIL") { exit 1 }
