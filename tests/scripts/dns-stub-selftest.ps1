@@ -117,7 +117,18 @@ try {
 $errFile = Join-Path $root "build\dns-implant-stderr.log"
 Remove-Item -Force $outFile, $errFile -ErrorAction SilentlyContinue
 $proc = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-  Start-Sleep -Seconds 20
+  # Event driven, not a fixed sleep. With -DropBlock 3 the implant spends about 16 s inside the
+  # per-block retry before the task result is even sent, so a 20 s wall clock left about 4 s for
+  # the upload and the step failed with "the task result never arrived" while the implant was
+  # demonstrably still working (build/dns-implant-stderr.log ends mid-transfer). Wait for the
+  # stub to report the result, with a deadline so a real failure still fails.
+  Start-Sleep -Seconds 5
+  $resultDeadline = (Get-Date).AddSeconds(45)
+  while (-not $proc.HasExited -and (Get-Date) -lt $resultDeadline) {
+    $stubSoFar = Get-Content $stubLog -Raw -ErrorAction SilentlyContinue
+    if ($stubSoFar -match "STUB DNS RESULT ok") { break }
+    Start-Sleep -Milliseconds 250
+  }
   if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
   Start-Sleep -Milliseconds 500
   $out = @()
