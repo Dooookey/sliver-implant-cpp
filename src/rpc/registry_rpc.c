@@ -131,8 +131,15 @@ int handle_reg_read_hive(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   rc = sliver_reg_read_hive(root[0] != 0 ? root : "HKLM", requested, &data, &len);
   if (rc != 0) {
-    return sliver_reg_hive_encode(out, NULL, 0, NULL,
-                                  "read-hive: RegSaveKeyEx failed (needs SeBackupPrivilege)");
+    /* Name the key the operator asked for: "RegSaveKeyEx failed" alone cannot tell a missing
+     * subkey from a missing privilege, and before the fix the root hive was dumped instead of
+     * the requested one, so this message was the only clue that something else was saved. */
+    char err[512];
+    (void)snprintf(err, sizeof(err),
+                   "read-hive %s\\%.200s: cannot save the key (needs SeBackupPrivilege and a "
+                   "writable %%TEMP%%)",
+                   root[0] != 0 ? root : "HKLM", requested);
+    return sliver_reg_hive_encode(out, NULL, 0, NULL, err);
   }
   /* Encoder "" tells the operator client the payload is a bare hive dump
    * (client/command/registry/reg-read.go treats "raw" as an unknown encoder and

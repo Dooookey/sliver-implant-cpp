@@ -14,6 +14,8 @@
 
 #include "sliver/channel.h"
 #include "sliver/fs.h"
+#include "sliver/registry.h"
+#include "sliver/unsupported.h"
 #include "sliver/platform.h"
 #include "sliver/proc.h"
 
@@ -280,10 +282,127 @@ static void test_fs_semantics(void) {
   expect_int("cleanup removes the tree", sliver_fs_remove(dir, 1, 1), 0);
 }
 
+/* --- registry ------------------------------------------------------------ */
+/* Batch 2 of the command plan needs one assertion per registry command. ctest has to state the
+ * same facts the peer asserts through RPC, and on POSIX it has to state that the RPC layer
+ * refuses these messages *by name* - a silent success or a generic "could not read" would both
+ * read as an implant bug.
+ *
+ * A normal host lets the process write HKCU\\Software. This build host runs children at Low
+ * integrity, where the mandatory label on HKCU\\Software turns writes into ACCESS_DENIED while
+ * reads keep working - exactly what the registry commands showed in the peer harness. Windows
+ * labels HKCU\\Software\\Microsoft\\Internet Explorer\\LowRegistry Low for that very case, so the
+ * round-trip runs there first and falls back to Software. The chosen root is printed, because a
+ * green run must not be read as coverage it did not have. */
+static void test_registry(void) {
+#if defined(_WIN32)
+  static const char *candidates[] = {
+      "Software\\Microsoft\\Internet Explorer\\LowRegistry",
+      "Software",
+  };
+  const char *hive = "HKCU";
+  const char *path = NULL;
+  const char *subkey = "SliverUnitCheck";
+  const char *value_name = "SliverUnitValue";
+  const char *want = "unit-value";
+  char value[128];
+  uint8_t binary[64];
+  size_t binary_len = 0;
+  uint32_t type = 0;
+  char names[256][256];
+  int n;
+  int i;
+  int found_value;
+  int found_subkey;
+  size_t ci;
+
+  expect_int("registry: no message is unsupported on Windows",
+             sliver_platform_unsupported_name(SLIVER_MSG_REGISTRY_READ_REQ) == NULL, 1);
+
+  for (ci = 0; ci < sizeof(candidates) / sizeof(candidates[0]) && path == NULL; ++ci) {
+    if (sliver_reg_create(hive, candidates[ci], "SliverUnitProbe") == 0) {
+      (void)sliver_reg_delete(hive, candidates[ci], "SliverUnitProbe");
+      path = candidates[ci];
+    }
+  }
+  if (path == NULL) {
+    printf("skip registry round-trip: this host refuses writes under both HKCU roots\n");
+    return;
+  }
+  printf("ok   registry: round-trip root HKCU\\\\%s\n", path);
+
+  (void)sliver_reg_delete(hive, path, value_name);
+  (void)sliver_reg_delete(hive, path, subkey);
+
+  expect_int("registry: create key", sliver_reg_create(hive, path, subkey), 0);
+  expect_int("registry: write string",
+             sliver_reg_write(hive, path, value_name, SLIVER_REG_STRING, want, NULL, 0, 0, 0), 0);
+
+  value[0] = 0;
+  expect_int("registry: read string",
+             sliver_reg_read(hive, path, value_name, value, sizeof(value), binary, sizeof(binary),
+                             &binary_len, &type),
+             0);
+  expect_str("registry: value round-trips", value, want);
+  expect_int("registry: type is STRING", (long)type, SLIVER_REG_STRING);
+
+  found_value = 0;
+  n = sliver_reg_values(hive, path, names, 256);
+  for (i = 0; i < n; ++i) {
+    if (strcmp(names[i], value_name) == 0) {
+      found_value = 1;
+    }
+  }
+  expect_int("registry: list-values contains the value", found_value, 1);
+
+  found_subkey = 0;
+  n = sliver_reg_subkeys(hive, path, names, 256);
+  for (i = 0; i < n; ++i) {
+    if (strcmp(names[i], subkey) == 0) {
+      found_subkey = 1;
+    }
+  }
+  expect_int("registry: list-subkeys contains the key", found_subkey, 1);
+
+  expect_int("registry: delete value", sliver_reg_delete(hive, path, value_name), 0);
+  expect_int("registry: reading the deleted value fails",
+             sliver_reg_read(hive, path, value_name, value, sizeof(value), binary, sizeof(binary),
+                             &binary_len, &type),
+             -1);
+
+  expect_int("registry: delete key", sliver_reg_delete(hive, path, subkey), 0);
+  found_subkey = 0;
+  n = sliver_reg_subkeys(hive, path, names, 256);
+  for (i = 0; i < n; ++i) {
+    if (strcmp(names[i], subkey) == 0) {
+      found_subkey = 1;
+    }
+  }
+  expect_int("registry: the deleted key is gone", found_subkey, 0);
+#else
+  static const uint32_t ids[] = {
+      SLIVER_MSG_REGISTRY_READ_REQ,        SLIVER_MSG_REGISTRY_WRITE_REQ,
+      SLIVER_MSG_REGISTRY_CREATE_KEY_REQ,  SLIVER_MSG_REGISTRY_SUBKEYS_LIST_REQ,
+      SLIVER_MSG_REGISTRY_LIST_VALUES_REQ, SLIVER_MSG_REGISTRY_DELETE_KEY_REQ,
+      SLIVER_MSG_REGISTRY_READ_HIVE_REQ};
+  size_t i;
+  for (i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i) {
+    const char *name = sliver_platform_unsupported_name(ids[i]);
+    if (name == NULL || name[0] == 0) {
+      printf("FAIL registry: message %u is not named as unsupported\n", ids[i]);
+      failures++;
+    } else {
+      printf("ok   registry: %u -> \"%s: unsupported on this platform\"\n", ids[i], name);
+    }
+  }
+#endif
+}
+
 int main(void) {
   printf("== platform units ==\n");
   test_resolve_exe();
   test_fs_semantics();
+  test_registry();
 #if defined(_WIN32)
   test_env_block();
 #endif

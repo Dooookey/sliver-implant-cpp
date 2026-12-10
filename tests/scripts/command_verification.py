@@ -110,7 +110,7 @@ MARKER = {
     "MEMFILES_LIST": "P2 MISC ok",
     "RECONFIGURE": "P2 MISC ok",
     "SCREENSHOT": "P2 MISC ok",
-    "REGISTRY_READ_HIVE": "P2 MISC ok",
+    "REGISTRY_READ_HIVE": "P2 REGISTRY-HIVE ok",
     "STOP_SERVICE": "P2 MISC ok",
     "INVOKE_GETSYSTEM": "P2 MISC ok",
     "REV_TO_SELF": "P2 MISC ok",
@@ -127,17 +127,17 @@ MARKER = {
 
     "TERMINATE": "P2 REG ok",
 
-    "REGISTRY_DELETE_KEY": "P2 REG ok",
+    "REGISTRY_DELETE_KEY": "P2 REGISTRY-DELETE ok",
 
-    "REGISTRY_LIST_VALUES": "P2 REG ok",
+    "REGISTRY_LIST_VALUES": "P2 REGISTRY-VALUES ok",
 
-    "REGISTRY_SUBKEYS_LIST": "P2 REG ok",
+    "REGISTRY_SUBKEYS_LIST": "P2 REGISTRY-SUBKEYS ok",
 
-    "REGISTRY_CREATE_KEY": "P2 REG ok",
+    "REGISTRY_CREATE_KEY": "P2 REGISTRY-CREATE ok",
 
-    "REGISTRY_WRITE": "P2 REG ok",
+    "REGISTRY_WRITE": "P2 REGISTRY-WRITE ok",
 
-    "REGISTRY_READ": "P2 REG ok",
+    "REGISTRY_READ": "P2 REGISTRY-READ ok",
 
     "ENV": "P2 ENV ok",
     "RM": "P2 RM ok",
@@ -200,13 +200,13 @@ EXAMPLES = {
     "SPAWN_DLL": ("spawn-dll ./x.dll", "空 Data 被拒；远程注入被拒；本机加载失败时给出 loader 错误码（P2 SPAWN-DLL）"),
     "INVOKE_MIGRATE": ("migrate -p explorer.exe", "名字解析成功；不存在的名字返回『no process named』（P2 MIGRATE-NAME）"),
     "TASK": ("execute -t <b64>", "空请求被拒（把 Pid 与 Data 都要求的错误原文打出来，P2 TASK）"),
-    "REGISTRY_READ": ("registry read -k HKLM\\Software\\X -v Y", "Windows：返回值内容；键值不存在时报错。Linux：明确不支持"),
+    "REGISTRY_READ": ("registry read -k HKLM\\Software\\X -v Y", "Windows：Value 与 Type 都正确（字符串/数字/二进制分别验证）；键值不存在时报错。Linux：明确不支持"),
     "REGISTRY_WRITE": ("registry write -k ... -v ... -d ...", "写入后 read 能读回同样的值"),
     "REGISTRY_CREATE_KEY": ("registry create -k HKLM\\Software\\V66", "创建的键出现在 list-subkeys"),
     "REGISTRY_SUBKEYS_LIST": ("registry list-subkeys -k HKLM\\Software", "返回子键名列表，含刚创建的 V66"),
     "REGISTRY_LIST_VALUES": ("registry list-values -k HKLM\\Software\\V66", "返回值名列表，含刚写入的值"),
     "REGISTRY_DELETE_KEY": ("registry delete -k HKLM\\Software\\V66", "随后 list-subkeys 不再包含 V66"),
-    "REGISTRY_READ_HIVE": ("registry read-hive -k HKLM\\SAM", "返回 hive 字节（非空）；无权限时报错"),
+    "REGISTRY_READ_HIVE": ("registry read-hive -k HKLM\\SAM", "返回的是**请求的那个子键**的 hive（regf 头）或错误里点名该子键；无 SeBackupPrivilege 时报错。Linux：明确不支持"),
     "SERVICES": ("services", "Windows：服务列表（Name/DisplayName/Status）；Linux：systemd 单元列表"),
     "SERVICE_DETAIL": ("service-detail <name>", "返回该服务详情；不存在的服务报错"),
     "START_SERVICE": ("start-service -n V66 -b <path>", "空参数被拒（P2 STARTSERVICE）；正常时服务状态为 running"),

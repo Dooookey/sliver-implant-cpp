@@ -351,7 +351,7 @@ Get-Content (Join-Path $root "build\inject-server.err") -ErrorAction SilentlyCon
 # procdump, and reports one "P2 ... ok" line per command. Session mode only.
 $log = Get-Content $serverLog -Raw -ErrorAction SilentlyContinue
 if (-not $Beacon) {
-$markers = @("P0 PING ok", "P0 RPCERR ok", "P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok", "P2 SPAWN-DLL ok", "P2 SIDELOAD-REMOTE ok", "P2 EXECASSEMBLY-PROC ok", "P2 REGEXT-OS ok", "P2 MIGRATE-NAME ok", "P2 PS-FIELDS ok", "P2 NETSTAT ok", "P2 PORTFWD-DIAL ok", "P2 PWD ok", "P2 CD ok", "P2 MKDIR ok", "P2 UPLOAD ok", "P2 DOWNLOAD ok", "P2 CP ok", "P2 MV ok", "P2 RM ok", "P2 ENV ok", "P2 SVC ok", "P2 REG ok", "P2 MISC ok", "P2 SHELL order ok", "P2 EXECW ok", "P2 CONCURRENCY ok", "P2 IMPERSONATE ok", "P2 STARTSERVICE ok", "P2 RUNAS ok", "P2 TASK ok", "P2 EXECASSEMBLY ok", "P2 SIDELOAD ok", "P2 MIGRATE ok", "P2 EXTENSIONS ok", "P2 EXT-REJECT ok", "P2 SSH ok")
+$markers = @("P0 PING ok", "P0 RPCERR ok", "P2 SETENV ok", "P2 UNSETENV ok", "P2 CHOWN ok", "P2 PROCDUMP ok", "P2 SPAWN-DLL ok", "P2 SIDELOAD-REMOTE ok", "P2 EXECASSEMBLY-PROC ok", "P2 REGEXT-OS ok", "P2 MIGRATE-NAME ok", "P2 PS-FIELDS ok", "P2 NETSTAT ok", "P2 PORTFWD-DIAL ok", "P2 PWD ok", "P2 CD ok", "P2 MKDIR ok", "P2 UPLOAD ok", "P2 DOWNLOAD ok", "P2 CP ok", "P2 MV ok", "P2 RM ok", "P2 ENV ok", "P2 SVC ok", "P2 REG ok", "P2 REGISTRY-CREATE ok", "P2 REGISTRY-WRITE ok", "P2 REGISTRY-READ ok", "P2 REGISTRY-VALUES ok", "P2 REGISTRY-SUBKEYS ok", "P2 REGISTRY-DELETE ok", "P2 REGISTRY-HIVE ok", "P2 MISC ok", "P2 SHELL order ok", "P2 EXECW ok", "P2 CONCURRENCY ok", "P2 IMPERSONATE ok", "P2 STARTSERVICE ok", "P2 RUNAS ok", "P2 TASK ok", "P2 EXECASSEMBLY ok", "P2 SIDELOAD ok", "P2 MIGRATE ok", "P2 EXTENSIONS ok", "P2 EXT-REJECT ok", "P2 SSH ok")
 # v0.28 W4a: the reconnect-only checks need a second session; a soak holds the first one for
 # minutes, so those markers are not expected - state it instead of failing on a known gap.
 if ($SoakMinutes -gt 0 -or $ReconnectRounds -gt 0) {
@@ -368,9 +368,13 @@ foreach ($marker in $markers) {
       $rc = 1
     }
   }
-  if ($log -match "P2 FAIL") {
+  # Command-level failures are printed as "P2 <CMD> FAIL: ...". The old check only matched the bare
+  # "P2 FAIL", so a failing per-command assertion stayed green as long as some other line in the
+  # same block emitted its shared marker (observed: the grep setup upload failed on an existing file
+  # for several rounds while the suite reported success).
+  if ($log -match "P2 (?:[A-Z0-9\-]+ )?FAIL") {
     Write-Host "    P2 FAILURES in the peer output:"
-    ($log -split "`r?`n") | Select-String "P2 FAIL" | ForEach-Object { Write-Host "      $($_.Line)" }
+    ($log -split "`r?`n") | Select-String "P2 (?:[A-Z0-9\-]+ )?FAIL" | ForEach-Object { Write-Host "      $($_.Line)" }
     $rc = 1
   }
   # KillSessionReq makes the implant exit; the peer reports the dropped link. A soak never reaches

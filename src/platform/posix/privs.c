@@ -11,3 +11,10 @@ int sliver_getprivs(sliver_priv_t *out, int max, char *integrity, size_t integri
   (void)process_name_cap;
   return -1;
 }
+
+/* POSIX has no Windows-style token privileges: nothing to enable. The caller treats a
+ * non-zero answer as "not privileged" and reports it, which is the truth on this platform. */
+int sliver_priv_enable(const char *name) {
+  (void)name;
+  return -1;
+}

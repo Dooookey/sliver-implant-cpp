@@ -266,3 +266,34 @@ int sliver_getprivs(sliver_priv_t *out, int max, char *integrity, size_t integri
   (void)CloseHandle(token);
   return count;
 }
+/* Enables one token privilege. RegSaveKeyEx (registry read-hive) requires SeBackupPrivilege, and
+ * the Go implant enables it before saving a hive (priv.SePrivEnable). Return 0 only when the
+ * privilege is really held: AdjustTokenPrivileges succeeds with ERROR_NOT_ALL_ASSIGNED when the
+ * token never had it, which is the normal case for a non-elevated implant. */
+int sliver_priv_enable(const char *name) {
+  HANDLE token = NULL;
+  TOKEN_PRIVILEGES tp;
+  LUID luid;
+  DWORD err;
+
+  if (name == NULL || name[0] == 0) {
+    return -1;
+  }
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+    return -1;
+  }
+  if (!LookupPrivilegeValueA(NULL, name, &luid)) {
+    (void)CloseHandle(token);
+    return -1;
+  }
+  tp.PrivilegeCount = 1;
+  tp.Privileges[0].Luid = luid;
+  tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+  if (!AdjustTokenPrivileges(token, FALSE, &tp, 0, NULL, NULL)) {
+    (void)CloseHandle(token);
+    return -1;
+  }
+  err = GetLastError();
+  (void)CloseHandle(token);
+  return err == ERROR_SUCCESS ? 0 : -1;
+}

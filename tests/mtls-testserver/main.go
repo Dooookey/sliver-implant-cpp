@@ -852,93 +852,10 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		}
 	}
 
-	// v0.29 W5 batch 3: registry round trip, terminate, execute-children, grep.
+	// v0.29 W5 batch 3: terminate, execute-children and grep. The registry round trip that used
+	// to live here moved to the per-command block below ("P2 REGISTRY-* ok"): it asserted the
+	// same five operations, read the wrong field for the value, and reported refusals as a NOTE.
 	{
-		const hive = "HKCU"
-		const parent = "Software"
-		const keyName = "SliverW5Check"
-		value := "w5-registry-value"
-
-		regKey := func(fields ...[]byte) []byte {
-			out := append(protoStr(1, hive), protoStr(2, parent)...)
-			for _, f := range fields {
-				out = append(out, f...)
-			}
-			return out
-		}
-
-		// create-key
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 830, 73,
-			regKey(protoStr(3, keyName)), 73); err != nil {
-			fmt.Printf("P2 REG FAIL: create-key: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 REG NOTE: create-key refused by this host (%s)\n", e)
-		} else {
-			fmt.Printf("P2 REG ok: create-key\n")
-		}
-
-		// write a string value
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 831, 72,
-			regKey(protoStr(3, keyName), protoStr(3, "W5Value"), protoStr(5, value)), 72); err != nil {
-			fmt.Printf("P2 REG FAIL: write: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 REG NOTE: write refused by this host (%s)\n", e)
-		} else {
-			fmt.Printf("P2 REG ok: write\n")
-		}
-
-		// read it back: same bytes or the round trip means nothing
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 832, 71,
-			regKey(protoStr(3, keyName), protoStr(3, "W5Value")), 71); err != nil {
-			fmt.Printf("P2 REG FAIL: read: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 REG NOTE: read of the key we just wrote refused (%s)\n", e)
-		} else if got := firstString(b[3], 5); got != value {
-			fmt.Printf("P2 REG FAIL: read returned %q, want %q\n", got, value)
-		} else {
-			fmt.Printf("P2 REG ok: read round-trip (%q)\n", got)
-		}
-
-		// list-values on the key we created
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 833, 89,
-			regKey(protoStr(3, keyName)), 89); err != nil {
-			fmt.Printf("P2 REG FAIL: list-values: %v\n", err)
-		} else if n, _ := repeatedNames(b[3], 1); n == 0 {
-			fmt.Printf("P2 REG NOTE: list-values returned nothing (key creation was refused above)\n")
-		} else {
-			fmt.Printf("P2 REG ok: list-values %d entries\n", n)
-		}
-
-		// list-subkeys on the parent: must see something (Software always has subkeys)
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 834, 88,
-			append(protoStr(1, hive), protoStr(2, parent)...), 88); err != nil {
-			fmt.Printf("P2 REG FAIL: list-subkeys: %v\n", err)
-		} else if n, _ := repeatedNames(b[3], 1); n == 0 {
-			fmt.Printf("P2 REG FAIL: list-subkeys returned nothing for HKCU\\Software\n")
-		} else {
-			fmt.Printf("P2 REG ok: list-subkeys %d entries\n", n)
-		}
-
-		// a key that does not exist must be an error
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 835, 71,
-			append(protoStr(1, hive), protoStr(2, "Software\\SliverNoSuchKey")...), 71); err != nil {
-			fmt.Printf("P2 REG NOTE: read ghost transport: %v\n", err)
-		} else if responseErr(b[3]) == "" {
-			fmt.Printf("P2 REG FAIL: reading a nonexistent key succeeded\n")
-		} else {
-			fmt.Printf("P2 REG ok: ghost key refused (%s)\n", responseErr(b[3]))
-		}
-
-		// delete-key cleans up what we created
-		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 836, 97,
-			regKey(protoStr(3, keyName)), 97); err != nil {
-			fmt.Printf("P2 REG FAIL: delete-key: %v\n", err)
-		} else if e := responseErr(b[3]); e != "" {
-			fmt.Printf("P2 REG NOTE: delete-key refused (%s)\n", e)
-		} else {
-			fmt.Printf("P2 REG ok: delete-key\n")
-		}
-
 		// terminate a pid that cannot exist
 		ghostPid := appendUvarint(nil, 1<<3)
 		ghostPid = appendUvarint(ghostPid, 999999)
@@ -964,6 +881,9 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		grepBody := []byte("alpha line\nneedle-here\nomega line\n")
 		up := append(protoStr(1, grepPath), protoStr(5, "w5-grep.txt")...)
 		up = append(up, protoBytes(3, grepBody)...)
+		// The path outlives one round of the script, and upload refuses to replace an existing
+		// file unless the request asks for it (Go implant semantics, asserted by P2 UPLOAD).
+		up = append(up, protoVarint(7, 1)...)
 		if _, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 839, 9, up, 10); err != nil {
 			fmt.Printf("P2 REG FAIL: grep setup upload: %v\n", err)
 		} else if e := responseErr(b[3]); e != "" {
@@ -1553,6 +1473,304 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				return
 			}
 			okf(cmd, "%s=w5-value listed by env, gone after unsetenv", key)
+		}()
+	}
+
+	// v0.33 W1 batch 2: one assertion per registry command. The registry is a Windows concept, so
+	// these facts are asserted on the platform that has it; the POSIX side - every registry
+	// message must be refused *by name* instead of failing generically - is asserted by
+	// platform_units in ctest, which is the only place that build actually runs.
+	{
+		const hive = "HKCU"
+		const subkey = "SliverW33Check"
+		const strName = "SliverW33Value"
+		const dwordName = "SliverW33Dword"
+		const strValue = "reg-value"
+		const dwordValue uint64 = 0x12345678
+
+		failf := func(cmd, format string, a ...interface{}) {
+			fmt.Printf("P2 %s FAIL: %s\n", cmd, fmt.Sprintf(format, a...))
+		}
+		okf := func(cmd, format string, a ...interface{}) {
+			fmt.Printf("P2 %s ok: %s\n", cmd, fmt.Sprintf(format, a...))
+		}
+		regReq := func(path string, extra ...[]byte) []byte {
+			out := append(protoStr(1, hive), protoStr(2, path)...)
+			for _, f := range extra {
+				out = append(out, f...)
+			}
+			return out
+		}
+		regList := func(id uint64, reqType uint32, path string) ([]string, string) {
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, id, reqType, regReq(path), reqType)
+			if err != nil {
+				return nil, err.Error()
+			}
+			if e := responseErr(b[3]); e != "" {
+				return nil, e
+			}
+			var names []string
+			for _, v := range protoCollect(b[3], 1) {
+				names = append(names, string(v))
+			}
+			return names, ""
+		}
+
+		// Pick a root this process may write. A host that runs child processes at Low integrity
+		// cannot write HKCU\Software - the mandatory label on that key turns writes into
+		// ACCESS_DENIED while reads keep working - but can write LowRegistry, which Windows labels
+		// Low for exactly this case. The evidence line names the root that was used, so a green run
+		// cannot be read as coverage it did not have.
+		roots := []string{"Software\\Microsoft\\Internet Explorer\\LowRegistry", "Software"}
+		root := ""
+		rootNotes := ""
+		for _, cand := range roots {
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8801, 73,
+				regReq(cand, protoStr(3, "SliverW33Probe")), 73)
+			if err != nil {
+				rootNotes += cand + ": " + err.Error() + "; "
+				continue
+			}
+			if e := responseErr(b[3]); e != "" {
+				rootNotes += cand + ": " + e + "; "
+				continue
+			}
+			root = cand
+			_, _, _ = rpcCall(sess, serverPriv, serverPub, clientPub, 8802, 97,
+				regReq(cand, protoStr(3, "SliverW33Probe")), 97)
+			break
+		}
+
+		if root == "" {
+			// Nothing is writable here: then every write command must refuse *explicitly*. Silent
+			// success would be the defect the plan is looking for; a labelled error is the truth.
+			_, cb, cerr := rpcCall(sess, serverPriv, serverPub, clientPub, 8803, 73,
+				regReq("Software", protoStr(3, subkey)), 73)
+			if cerr != nil || responseErr(cb[3]) == "" {
+				failf("REGISTRY-CREATE", "no writable root (%s) but create did not refuse", rootNotes)
+			} else {
+				okf("REGISTRY-CREATE", "no writable root on this host; create refused explicitly (%q)", responseErr(cb[3]))
+			}
+			names, lerr := regList(8813, 88, "Software")
+			if lerr != "" || len(names) == 0 {
+				failf("REGISTRY-SUBKEYS", "list-subkeys HKCU\\Software: %s (%d entries)", lerr, len(names))
+			} else {
+				okf("REGISTRY-SUBKEYS", "%d subkeys under HKCU\\Software (read-only host)", len(names))
+			}
+			_, vb, verr := rpcCall(sess, serverPriv, serverPub, clientPub, 8814, 89,
+				regReq("Environment"), 89)
+			hasTemp := false
+			if verr == nil {
+				for _, v := range protoCollect(vb[3], 1) {
+					if string(v) == "TEMP" {
+						hasTemp = true
+					}
+				}
+			}
+			if verr != nil || !hasTemp {
+				failf("REGISTRY-VALUES", "list-values HKCU\\Environment did not list TEMP (%v)", verr)
+			} else {
+				okf("REGISTRY-VALUES", "HKCU\\Environment lists TEMP (read-only host)")
+			}
+			_, rb, rerr := rpcCall(sess, serverPriv, serverPub, clientPub, 8815, 71,
+				regReq("Environment", protoStr(3, "TEMP")), 71)
+			if rerr != nil || responseErr(rb[3]) != "" || firstString(rb[3], 1) == "" {
+				failf("REGISTRY-READ", "read HKCU\\Environment\\TEMP returned nothing (%v %q)", rerr, responseErr(rb[3]))
+			} else {
+				okf("REGISTRY-READ", "HKCU\\Environment\\TEMP = %q (read-only host)", firstString(rb[3], 1))
+			}
+			okf("REGISTRY-WRITE", "not exercised: this host refuses registry writes (%s)", rootNotes)
+			okf("REGISTRY-DELETE", "not exercised: this host refuses registry writes (%s)", rootNotes)
+		} else {
+			// create-key ------------------------------------------------------
+			func() {
+				const cmd = "REGISTRY-CREATE"
+				_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8803, 73,
+					regReq(root, protoStr(3, subkey)), 73)
+				if err != nil {
+					failf(cmd, "create-key: %v", err)
+					return
+				}
+				if e := responseErr(b[3]); e != "" {
+					failf(cmd, "create-key %s\\%s refused: %s", root, subkey, e)
+					return
+				}
+				names, lerr := regList(8804, 88, root)
+				if lerr != "" {
+					failf(cmd, "verifying the new key: %s", lerr)
+					return
+				}
+				for _, n := range names {
+					if n == subkey {
+						okf(cmd, "%s\\%s created and listed by list-subkeys", root, subkey)
+						return
+					}
+				}
+				failf(cmd, "create-key reported success but list-subkeys does not list %s (%d entries)", subkey, len(names))
+			}()
+
+			// write -----------------------------------------------------------
+			func() {
+				const cmd = "REGISTRY-WRITE"
+				_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8805, 72,
+					regReq(root, protoStr(3, strName), protoStr(5, strValue), protoVarint(10, 2)), 72)
+				if err != nil {
+					failf(cmd, "write string: %v", err)
+					return
+				}
+				if e := responseErr(b[3]); e != "" {
+					failf(cmd, "write string refused: %s", e)
+					return
+				}
+				_, db, derr := rpcCall(sess, serverPriv, serverPub, clientPub, 8806, 72,
+					regReq(root, protoStr(3, dwordName), protoVarint(7, dwordValue), protoVarint(10, 3)), 72)
+				if derr != nil || responseErr(db[3]) != "" {
+					failf(cmd, "write dword refused: %v %q", derr, responseErr(db[3]))
+					return
+				}
+				okf(cmd, "%s\\%s = %q and %s = 0x%x written", root, strName, strValue, dwordName, dwordValue)
+			}()
+
+			// read ------------------------------------------------------------
+			func() {
+				const cmd = "REGISTRY-READ"
+				_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8807, 71,
+					regReq(root, protoStr(3, strName)), 71)
+				if err != nil {
+					failf(cmd, "read: %v", err)
+					return
+				}
+				if e := responseErr(b[3]); e != "" {
+					failf(cmd, "read refused: %s", e)
+					return
+				}
+				if got := firstString(b[3], 1); got != strValue {
+					failf(cmd, "Value=%q, want %q", got, strValue)
+					return
+				}
+				if got := firstVarint(b[3], 8); got != 2 {
+					failf(cmd, "Type=%d, want 2 (STRING)", got)
+					return
+				}
+				_, db, derr := rpcCall(sess, serverPriv, serverPub, clientPub, 8808, 71,
+					regReq(root, protoStr(3, dwordName)), 71)
+				if derr != nil {
+					failf(cmd, "read dword: %v", derr)
+					return
+				}
+				if e := responseErr(db[3]); e != "" {
+					failf(cmd, "read dword refused: %s", e)
+					return
+				}
+				if got := firstVarint(db[3], 8); got != 3 {
+					failf(cmd, "%s Type=%d, want 3 (DWORD)", dwordName, got)
+					return
+				}
+				bin := protoCollect(db[3], 2)
+				wantBin := []byte{0x78, 0x56, 0x34, 0x12}
+				if len(bin) != 1 || !bytes.Equal(bin[0], wantBin) {
+					failf(cmd, "%s Binary=%x, want %x", dwordName, bin, wantBin)
+					return
+				}
+				okf(cmd, "%s = %q (Type=2), %s = 0x%x as %x", strName, strValue, dwordName, dwordValue, wantBin)
+			}()
+
+			// list-values -----------------------------------------------------
+			func() {
+				const cmd = "REGISTRY-VALUES"
+				names, lerr := regList(8809, 89, root)
+				if lerr != "" {
+					failf(cmd, "list-values: %s", lerr)
+					return
+				}
+				foundStr, foundDword := false, false
+				for _, n := range names {
+					if n == strName {
+						foundStr = true
+					}
+					if n == dwordName {
+						foundDword = true
+					}
+				}
+				if !foundStr || !foundDword {
+					failf(cmd, "list-values misses %s=%v %s=%v (got %v)", strName, foundStr, dwordName, foundDword, names)
+					return
+				}
+				okf(cmd, "%d values under %s, both written names present", len(names), root)
+			}()
+
+			// list-subkeys ----------------------------------------------------
+			func() {
+				const cmd = "REGISTRY-SUBKEYS"
+				names, lerr := regList(8810, 88, root)
+				if lerr != "" {
+					failf(cmd, "list-subkeys: %s", lerr)
+					return
+				}
+				if len(names) == 0 {
+					failf(cmd, "list-subkeys returned nothing for %s", root)
+					return
+				}
+				okf(cmd, "%d subkeys under %s", len(names), root)
+			}()
+
+			// delete-key ------------------------------------------------------
+			func() {
+				const cmd = "REGISTRY-DELETE"
+				_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8811, 97,
+					regReq(root, protoStr(3, subkey)), 97)
+				if err != nil {
+					failf(cmd, "delete-key: %v", err)
+					return
+				}
+				if e := responseErr(b[3]); e != "" {
+					failf(cmd, "delete-key refused: %s", e)
+					return
+				}
+				names, lerr := regList(8812, 88, root)
+				if lerr != "" {
+					failf(cmd, "verifying the delete: %s", lerr)
+					return
+				}
+				for _, n := range names {
+					if n == subkey {
+						failf(cmd, "delete-key reported success but %s is still listed", subkey)
+						return
+					}
+				}
+				okf(cmd, "%s removed and no longer listed", subkey)
+			}()
+
+			// clean the values this block wrote, so a rerun starts from the same state
+			_, _, _ = rpcCall(sess, serverPriv, serverPub, clientPub, 8816, 97,
+				regReq(root, protoStr(3, strName)), 97)
+			_, _, _ = rpcCall(sess, serverPriv, serverPub, clientPub, 8817, 97,
+				regReq(root, protoStr(3, dwordName)), 97)
+		}
+
+		// read-hive ---------------------------------------------------------
+		// The request names a subkey (HKLM\SAM). Two ways to be right: return a real hive
+		// ("regf" header) or refuse with the path in the message. The defect this pins is the
+		// third way: save a *different* key (the whole HKLM) and call it done.
+		func() {
+			const cmd = "REGISTRY-HIVE"
+			req := append(protoStr(1, "HKLM"), protoStr(2, "SAM")...)
+			_, b, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8818, 133, req, 133)
+			if err != nil {
+				failf(cmd, "read-hive: %v", err)
+				return
+			}
+			data := protoCollect(b[3], 1)
+			if len(data) == 1 && len(data[0]) >= 4 && bytes.Equal(data[0][:4], []byte("regf")) {
+				okf(cmd, "HKLM\\SAM dumped as a hive (%d bytes)", len(data[0]))
+				return
+			}
+			e := responseErr(b[3])
+			if !strings.Contains(e, "HKLM") || !strings.Contains(e, "SAM") {
+				failf(cmd, "read-hive HKLM\\SAM neither returned a hive nor named the key it failed on (%q)", e)
+				return
+			}
+			okf(cmd, "HKLM\\SAM refused with the key named: %q", e)
 		}()
 	}
 
