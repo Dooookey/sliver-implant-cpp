@@ -460,6 +460,16 @@ static int tls_connect_impl(sliver_tls_t **out, const char *host, uint16_t port,
                            "answer with TLS - is the listener plaintext? use http:// "
                            "in the C2 URL",
                            -rc, detail);
+          } else if (rc == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE) {
+            /* The server answered the ClientHello with a fatal alert: it refused, it did not fail to listen. The
+             * case seen in the field was a --lets-encrypt listener on a private IP, which can never obtain a
+             * certificate, so every handshake was rejected and the implant could only report a bare code. */
+            (void)snprintf(err, err_len,
+                           "tls: handshake failed rc=-0x%04x (%s): the server rejected the handshake. A "
+                           "--lets-encrypt listener only serves a public DNS name it can obtain a certificate "
+                           "for, not an IP address; use --mtls, a self-signed https listener, or dial the name "
+                           "configured with --domain",
+                           -rc, detail);
           } else {
             (void)snprintf(err, err_len, "tls: handshake failed rc=-0x%04x (%s)", -rc,
                            detail);
