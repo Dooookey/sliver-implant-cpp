@@ -325,9 +325,15 @@ int sliver_env_key_equal(const char *a, const char *b) {
 
 int sliver_env_unset(const char *key) {
   if (key == NULL || key[0] == '\0') {
+    sliver_env_last_error = EINVAL;
     return -1;
   }
-  return unsetenv(key) == 0 ? 0 : -1;
+  if (unsetenv(key) == 0) {
+    sliver_env_last_error = 0;
+    return 0;
+  }
+  sliver_env_last_error = (unsigned long)errno;
+  return -1;
 }
 
 int sliver_process_dump(int32_t pid, unsigned char **out, size_t *out_len) {

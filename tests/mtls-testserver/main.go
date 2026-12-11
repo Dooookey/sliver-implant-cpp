@@ -2845,6 +2845,45 @@ func setenvLongValueCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, cli
 	return ""
 }
 
+// unsetenvEdges covers what the child-environment check cannot see: os.Unsetenv treats a name
+// that was never set as a successful no-op, a malformed request must name the field, and Windows
+// removes the variable regardless of the case the operator typed.
+func unsetenvEdges(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey) string {
+	never := "SLIVER_W33_NEVER_SET_UNSET"
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 920, 85, protoSub(1, []byte(never)), 85); err != nil {
+		return fmt.Sprintf("unset of a never-set name: transport: %v", err)
+	} else if e := responseErr(body); e != "" {
+		return fmt.Sprintf("unset of a never-set name refused: %s", e)
+	}
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 921, 85, []byte{0x07}, 85); err != nil {
+		return fmt.Sprintf("malformed unset: transport: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "malformed") || !strings.Contains(e, "Name") {
+		return fmt.Sprintf("malformed unset said %q, want the field list", e)
+	}
+	if runtime.GOOS == "windows" {
+		const key = "SLIVER_W33_CASE"
+		envVar := protoSub(1, []byte(key))
+		envVar = append(envVar, protoSub(2, []byte("v"))...)
+		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 922, 68, protoSub(1, envVar), 69); err != nil {
+			return fmt.Sprintf("case setup: transport: %v", err)
+		} else if e := responseErr(body); e != "" {
+			return fmt.Sprintf("case setup refused: %s", e)
+		}
+		// Unset with the lower-case spelling: on Windows it is the same variable.
+		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 923, 85, protoSub(1, []byte(strings.ToLower(key))), 85); err != nil {
+			return fmt.Sprintf("case unset: transport: %v", err)
+		} else if e := responseErr(body); e != "" {
+			return fmt.Sprintf("case unset refused: %s", e)
+		}
+		if _, body, err := rpcCall(sess, priv, pub, clientPub, 924, 66, protoStr(1, key), 67); err != nil {
+			return fmt.Sprintf("case verify: %v", err)
+		} else if v, found := envValue(body[3], key); !found || v != "" {
+			return fmt.Sprintf("%s still reads %q after a lower-case unset (listed=%v)", key, v, found)
+		}
+	}
+	return ""
+}
+
 // reconfigureReconnect asks the implant to use a 1 s reconnect interval (ReconfigureReq field 1 is
 // ReconnectIntervalNs, a varint holding nanoseconds).
 func reconfigureReconnect(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey) {
@@ -4078,8 +4117,10 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fail("unsetenv: child could not run")
 	} else if strings.Contains(out, marker+"=") {
 		fail("unsetenv: child still sees %s", marker)
+	} else if detail := unsetenvEdges(sess, priv, pub, clientPub); detail != "" {
+		fail("unsetenv: %s", detail)
 	} else {
-		fmt.Printf("P2 UNSETENV ok: %s is gone from the child environment\n", marker)
+		fmt.Printf("P2 UNSETENV ok: %s is gone from the child environment; unsetting a name that was never set succeeds; a malformed request names the field; Windows unsets case-insensitively\n", marker)
 	}
 	// --- chown (111 -> 112) on a file this process owns --------------------
 	f, err := os.CreateTemp(fixturesDir, "sliver-chown-*.txt")

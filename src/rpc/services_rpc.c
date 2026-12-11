@@ -144,12 +144,16 @@ int handle_setenv(const sliver_envelope_t *req, sliver_buf_t *out) {
 }
 
 int handle_unsetenv(const sliver_envelope_t *req, sliver_buf_t *out) {
-  char name[512];
+  char name[SLIVER_SETENV_KEY_MAX];
   if (sliver_unsetenv_req_decode(req->data, req->data_len, name, sizeof(name)) != 0) {
-    return sliver_empty_response_encode(out, "unsetenv: missing variable name");
+    return sliver_empty_response_encode(
+        out, "unsetenv: malformed request (needs Name=1, non-empty, < 1024 bytes)");
   }
   if (sliver_env_unset(name) != 0) {
-    return sliver_empty_response_encode(out, "unsetenv: cannot unset the variable");
+    char err[1200];
+    (void)snprintf(err, sizeof(err), "unsetenv %s: cannot unset the variable (win32/errno %lu)", name,
+                   sliver_env_last_error);
+    return sliver_empty_response_encode(out, err);
   }
   LOG_DEBUG("unsetenv: %s", name);
   return sliver_empty_response_encode(out, NULL);

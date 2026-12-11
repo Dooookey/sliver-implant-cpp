@@ -425,9 +425,16 @@ int sliver_env_key_equal(const char *a, const char *b) {
 
 int sliver_env_unset(const char *key) {
   if (key == NULL || key[0] == '\0') {
+    sliver_env_last_error = ERROR_INVALID_PARAMETER;
     return -1;
   }
-  return SetEnvironmentVariableA(key, NULL) ? 0 : -1;
+  /* Removing a variable that is not set is a no-op that succeeds, exactly like os.Unsetenv. */
+  if (SetEnvironmentVariableA(key, NULL)) {
+    sliver_env_last_error = 0;
+    return 0;
+  }
+  sliver_env_last_error = (unsigned long)GetLastError();
+  return -1;
 }
 
 /* --- P2: minidump --------------------------------------------------------- */
