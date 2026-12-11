@@ -340,8 +340,21 @@ int sliver_fs_chmod(const char *path, const char *mode, int recursive) {
   if (path == NULL || mode == NULL) {
     return -1;
   }
+  /* The console sends the mode as typed ("0644"). Accept the common spellings, and never leave
+   * the failure without a reason: an empty mode used to render as "No error information". */
   parsed = strtol(mode, &end, 8);
-  if (end == mode) {
+  if (end == mode || *end != '\0') {
+    end = NULL;
+    if (mode[0] == '0' && (mode[1] == 'o' || mode[1] == 'O')) {
+      parsed = strtol(mode + 2, &end, 8);
+    } else if (mode[0] == '0' && (mode[1] == 'x' || mode[1] == 'X')) {
+      parsed = strtol(mode + 2, &end, 16);
+    } else {
+      parsed = strtol(mode, &end, 10);
+    }
+  }
+  if (end == mode || end == NULL || parsed < 0) {
+    sliver_fs_set_error(EINVAL);
     return -1;
   }
   if (chmod(path, (mode_t)parsed) != 0) {

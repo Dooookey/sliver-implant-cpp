@@ -449,24 +449,70 @@ int sliver_fs_move(const char *src, const char *dst) {
 }
 
 int sliver_fs_chmod(const char *path, const char *mode, int recursive) {
+  WCHAR wpath[MAX_PATH * 2];
   DWORD attrs;
-  (void)mode;
+  unsigned long value = 0;
+  int writable;
+
   (void)recursive;
-  if (path == NULL || path[0] == '\0') {
+  if (path == NULL || path[0] == '\0' || mode == NULL) {
     return -1;
   }
+  /* os.Chmod on Windows only maps the write bit onto FILE_ATTRIBUTE_READONLY - the POSIX
+   * permission bits do not exist there. The console sends the mode as an octal string. */
   {
-    WCHAR wattr[MAX_PATH * 2];
-    attrs = INVALID_FILE_ATTRIBUTES;
-    if (utf8_to_wide(path, wattr, sizeof(wattr) / sizeof(wattr[0])) == 0) {
-      attrs = GetFileAttributesW(wattr);
+    const char *p = mode;
+    int base = 8;
+    if (p[0] == '0' && (p[1] == 'o' || p[1] == 'O')) {
+      p += 2;
+    } else if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+      p += 2;
+      base = 16;
+    } else {
+      const char *q = p;
+      while (*q != '\0') {
+        if (*q == '8' || *q == '9') {
+          base = 10; /* the console may hand us a decimal value */
+          break;
+        }
+        ++q;
+      }
+    }
+    while (*p != '\0') {
+      int digit;
+      if (*p >= '0' && *p <= '9') {
+        digit = *p - '0';
+      } else if (*p >= 'a' && *p <= 'f') {
+        digit = 10 + (*p - 'a');
+      } else if (*p >= 'A' && *p <= 'F') {
+        digit = 10 + (*p - 'A');
+      } else {
+        sliver_fs_set_error(ERROR_INVALID_PARAMETER);
+        return -1;
+      }
+      if (digit >= base) {
+        sliver_fs_set_error(ERROR_INVALID_PARAMETER);
+        return -1;
+      }
+      value = value * (unsigned long)base + (unsigned long)digit;
+      ++p;
     }
   }
+  writable = (value & 0200ul) != 0;
+  if (utf8_to_wide(path, wpath, sizeof(wpath) / sizeof(wpath[0])) != 0) {
+    return -1;
+  }
+  attrs = GetFileAttributesW(wpath);
   if (attrs == INVALID_FILE_ATTRIBUTES) {
     sliver_fs_set_error((int)GetLastError());
     return -1;
   }
-  if (!SetFileAttributesA(path, attrs)) {
+  if (writable) {
+    attrs &= ~(DWORD)FILE_ATTRIBUTE_READONLY;
+  } else {
+    attrs |= (DWORD)FILE_ATTRIBUTE_READONLY;
+  }
+  if (!SetFileAttributesW(wpath, attrs)) {
     sliver_fs_set_error((int)GetLastError());
     return -1;
   }

@@ -999,9 +999,30 @@ static int handle_chmod_entry(const sliver_envelope_t *req, sliver_buf_t *out) {
 
   if (sliver_chmod_req_decode(req->data, req->data_len, path, sizeof(path), mode, sizeof(mode),
                               &recursive) != 0) {
-    return -1;
+    /* -1 surfaces as "file operation failed" with no detail; answer with a reason instead. */
+    return sliver_path_resp_encode(out, "", "chmod: cannot parse the request (usage: chmod <path> <mode>)");
+  }
+  /* The console's argument order is `chmod <path> <mode>`; typing it the other way round sends a
+   * path in FileMode and a mode in Path. Say so instead of failing inside the platform layer. */
+  {
+    size_t i;
+    int mode_looks_valid = mode[0] != '\0';
+    for (i = 0; mode[i] != '\0' && mode_looks_valid != 0; ++i) {
+      char c = mode[i];
+      if (!((c >= '0' && c <= '9') || c == 'o' || c == 'O' || c == 'x' || c == 'X')) {
+        mode_looks_valid = 0;
+      }
+    }
+    if (mode_looks_valid == 0) {
+      char hint[1400];
+      (void)snprintf(hint, sizeof(hint),
+                     "chmod %.600s: FileMode '%.600s' is not a mode (usage: chmod <path> <mode>)", path,
+                     mode);
+      return sliver_path_resp_encode(out, path, hint);
+    }
   }
   err[0] = 0;
+  LOG_DEBUG("rpc: chmod path=%s mode=%s recursive=%d", path, mode, recursive);
   if (sliver_fs_chmod(path, mode, recursive) != 0) {
     char fserr[256];
     (void)sliver_fs_error_message(fserr, sizeof(fserr));
