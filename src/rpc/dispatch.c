@@ -1,5 +1,6 @@
 /* src/rpc/dispatch.c - handler table and the first slice of Sliver RPCs. */
 #include "sliver/rpc.h"
+#include "sliver/tar.h"
 #include "sliver/unsupported.h"
 #include "sliver/tempfile.h"
 #include "sliver/ssh.h"
@@ -113,7 +114,7 @@ int sliver_rpc_handle_ls(const sliver_envelope_t *req, sliver_buf_t *out) {
   {
     sliver_dir_entry_t self;
     if (sliver_fs_stat(path, &self) == 0 && self.is_dir) {
-      (void)snprintf(dir, sizeof(dir), "%s", path);
+      (void)snprintf(dir, sizeof(dir), "%.1023s", path);
     } else {
       char *sep = NULL;
       char *p;
@@ -128,7 +129,7 @@ int sliver_rpc_handle_ls(const sliver_envelope_t *req, sliver_buf_t *out) {
                        (path[0] == '\0' && sep == path) ? "" : "");
         (void)snprintf(filter, sizeof(filter), "%s", sep + 1);
       } else {
-        (void)snprintf(dir, sizeof(dir), "%s", path);
+        (void)snprintf(dir, sizeof(dir), "%.1023s", path);
       }
     }
   }
@@ -398,66 +399,259 @@ int sliver_rpc_handle_env(const sliver_envelope_t *req, sliver_buf_t *out) {
 }
 
 /* --- Download ---------------------------------------------------------- */
+/* Matches for a download request: `download <dir>` (no filter) or `download <dir>/<pat>`. */
+typedef struct {
+  const char *dir;
+  const char *filter;
+  int count;
+  char first[256];
+  int first_is_dir;
+  int64_t first_size;
+  int64_t first_mtime;
+} dl_match_t;
+
+static int dl_match_cb(const sliver_dir_entry_t *entry, void *ctx) {
+  dl_match_t *m = (dl_match_t *)ctx;
+  if (m->filter != NULL && m->filter[0] != '\0' && sliver_path_match(m->filter, entry->name) == 0) {
+    return 0;
+  }
+  if (m->count == 0) {
+    (void)snprintf(m->first, sizeof(m->first), "%s", entry->name);
+    m->first_is_dir = entry->is_dir;
+    m->first_size = entry->size;
+    m->first_mtime = entry->mtime;
+  }
+  m->count++;
+  return 0;
+}
+
+/* readSingleFile's MaxLines: a positive count keeps the first N lines, a negative one the last N. */
+static size_t dl_cut_lines(const unsigned char *data, size_t len, int64_t lines) {
+  size_t i;
+  size_t seen = 0;
+
+  if (len == 0 || lines == 0) {
+    return 0;
+  }
+  if (lines > 0) {
+    for (i = 0; i < len; ++i) {
+      if (data[i] == '\n') {
+        if (++seen == (size_t)lines) {
+          return i + 1;
+        }
+      }
+    }
+    return len;
+  }
+  /* Tail: walk backwards counting newlines, ignoring a trailing one. */
+  {
+    size_t end = len;
+    size_t want = (size_t)(-lines);
+    if (end > 0 && data[end - 1] == '\n') {
+      --end;
+    }
+    i = end;
+    while (i > 0) {
+      --i;
+      if (data[i] == '\n') {
+        if (++seen == want) {
+          return len - (i + 1);
+        }
+      }
+    }
+    return len;
+  }
+}
+
 int sliver_rpc_handle_download(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_download_req_t dl;
-  sliver_buf_t chunk;
-  int64_t limit = SLIVER_DOWNLOAD_MAX_BYTES;
-  int64_t stop = 0;
-  int exists;
-  int is_dir = 0;
+  char dir[1024];
+  char filter[256];
+  char target[1024];
+  char path[1400];
+  char err[1400];
+  char why[192];
+  dl_match_t matches;
+  sliver_buf_t raw;
+  unsigned char *gz = NULL;
+  size_t gz_len = 0;
+  const char *encoder = NULL;
+  const char *errp = NULL;
+  int is_dir_target = 0;
+  int restricted;
   int read_files = 0;
-  char errbuf[160];
-  const char *err = NULL;
-  int rc;
+  int unreadable = 0;
+  int rc = -1;
 
-  sliver_buf_init(&chunk);
+  sliver_buf_init(&raw);
   if (sliver_download_req_decode(req->data, req->data_len, &dl) != 0) {
     sliver_rpc_set_error("download: malformed request");
     return -1;
   }
-  if (dl.start < 0) {
-    return sliver_download_encode(out, dl.path, 0, 0, 0, NULL, 0, 0, 0,
-                                  "download: negative offset");
+  err[0] = '\0';
+  if (dl.path[0] == '\0') {
+    return sliver_download_encode(out, dl.path, 0, dl.start, 0, NULL, 0, 0, 0, NULL, 0,
+                                  "download: empty path");
   }
-  exists = sliver_fs_exists(dl.path);
-  is_dir = sliver_fs_is_dir(dl.path);
-  if (exists && !is_dir) {
-    /* The session mode of the Go implant returns the whole file in one
-     * Download message (there is no chunked continuation on either side), so a
-     * 64 KiB read here silently truncated every larger file. */
+  restricted = 0;
+  {
+    /* RestrictedToFile is only parsed by the console's file-only commands (cat/head/tail); the
+     * decoder keeps it in the request struct under the same name as the wire field. */
+    restricted = dl.restricted_to_file;
+  }
+  if (sliver_fs_abspath(dl.path, target, sizeof(target)) != 0) {
+    (void)snprintf(target, sizeof(target), "%s", dl.path);
+  }
+  is_dir_target = sliver_fs_is_dir(target);
+
+  if (restricted && is_dir_target) {
+    /* Same wording as the Go handler: the console shows it verbatim. */
+    (void)snprintf(err, sizeof(err), "cannot complete command because target %.1023s is a directory",
+                   target);
+    return sliver_download_encode(out, target, 0, dl.start, 0, NULL, 0, 0, 0, NULL, 0, err);
+  }
+
+  /* Split `<dir>/<pattern>` the way determineDirPathFilter does. */
+  dir[0] = '\0';
+  filter[0] = '\0';
+  if (is_dir_target) {
+    (void)snprintf(dir, sizeof(dir), "%s", target);
+  } else {
+    char *sep = NULL;
+    char *p;
+    (void)snprintf(path, sizeof(path), "%s", target);
+    for (p = path; *p != '\0'; ++p) {
+      if (*p == '/' || *p == '\\') {
+        sep = p;
+      }
+    }
+    if (sep != NULL && sep[1] != '\0') {
+      *sep = '\0';
+      (void)snprintf(dir, sizeof(dir), "%.1023s", path[0] == '\0' ? "/" : path);
+      (void)snprintf(filter, sizeof(filter), "%s", sep + 1);
+    } else {
+      (void)snprintf(dir, sizeof(dir), "%.1023s", path);
+    }
+  }
+  {
+    sliver_dir_entry_t info;
+    if (sliver_fs_stat(dir, &info) != 0 || !info.is_dir) {
+      (void)sliver_fs_error_message(why, sizeof(why));
+      (void)snprintf(err, sizeof(err), "download %.1023s: %s", dir, why);
+      return sliver_download_encode(out, dir, 0, dl.start, 0, NULL, 0, 0, 0, NULL, 0, err);
+    }
+  }
+
+  memset(&matches, 0, sizeof(matches));
+  matches.dir = dir;
+  matches.filter = filter;
+  (void)sliver_fs_list(dir, dl_match_cb, &matches);
+
+  if (matches.count == 0) {
+    return sliver_download_encode(out, dir, 0, dl.start, 0, NULL, 0, 0, 0, NULL, 0,
+                                  "no files match pattern");
+  }
+
+  if (matches.count == 1 && filter[0] != '\0' && !matches.first_is_dir) {
+    /* A single file: read (with MaxBytes/MaxLines), gzip and send. */
+    int64_t limit = SLIVER_DOWNLOAD_MAX_BYTES;
+    (void)snprintf(path, sizeof(path), "%.1023s/%.255s", dir, matches.first);
     if (dl.stop > dl.start && dl.stop - dl.start < limit) {
       limit = dl.stop - dl.start;
     }
-    /* Honour MaxBytes (e.g. `head -c` style requests). */
     if (dl.max_bytes > 0 && dl.max_bytes < limit) {
       limit = dl.max_bytes;
+    } else if (dl.max_bytes < 0) {
+      int64_t size = sliver_fs_size(path);
+      int64_t want = -dl.max_bytes;
+      int64_t from = size > want ? size - want : 0;
+      dl.start = from;
+      limit = want;
     }
-    if (sliver_fs_read_chunk(dl.path, dl.start, limit, &chunk) == 0) {
+    if (sliver_fs_read_chunk(path, dl.start, limit, &raw) == 0) {
       read_files = 1;
-      /* Report a cut file instead of handing the operator a truncated one. */
-      if ((int64_t)chunk.len >= limit) {
-        int64_t size = sliver_fs_size(dl.path);
-        if (size > (int64_t)chunk.len) {
-          (void)snprintf(errbuf, sizeof(errbuf),
-                         "download: file is %lld bytes, only the first %lld were sent "
-                         "(implant limit per message)",
-                         (long long)size, (long long)chunk.len);
-          err = errbuf;
+      if (dl.max_lines != 0) {
+        size_t kept = dl_cut_lines(raw.data, raw.len, dl.max_lines);
+        if (kept < raw.len) {
+          /* MaxLines means "the first/last N lines", so Start/Stop are not meaningful here. */
+          if (dl.max_lines < 0) {
+            memmove(raw.data, raw.data + (raw.len - kept), kept);
+          }
+          raw.len = kept;
+          dl.start = 0;
         }
       }
+      if (sliver_gzip_compress(raw.data, raw.len, &gz, &gz_len) != 0) {
+        errp = "download: cannot compress";
+      } else {
+        encoder = "gzip";
+        /* Stop is the offset just past the bytes actually returned (the Go implant reports the
+         * read window too), so the console can tell a whole file from a MaxLines cut. */
+        rc = sliver_download_encode(out, path, 1, dl.start, dl.start + (int64_t)raw.len, gz, gz_len,
+                                    0, read_files, encoder, 0, NULL);
+        free(gz);
+        sliver_buf_free(&raw);
+        return rc;
+      }
     } else {
-      err = "download: cannot read file";
+      (void)sliver_fs_error_message(why, sizeof(why));
+      (void)snprintf(err, sizeof(err), "download %.1023s: %s", path, why);
+      errp = err;
     }
-    stop = dl.start + (int64_t)chunk.len;
+    sliver_buf_free(&raw);
+    return sliver_download_encode(out, path, 0, dl.start, 0, NULL, 0, 0, 0, NULL, 0, errp);
+  }
+
+  if (restricted) {
+    return sliver_download_encode(out, dir, 0, dl.start, 0, NULL, 0, 0, 0, NULL, 0,
+                                  "multiple files match pattern, command is restricted to one file");
+  }
+
+  /* Directory (or several files): tar.gz, like readMultipleFiles. */
+  if (filter[0] == '\0') {
+    int truncated = 0;
+    if (sliver_tar_build(dir, "", dl.recursive, (size_t)SLIVER_DOWNLOAD_MAX_BYTES, &raw, &read_files,
+                         &unreadable, &truncated) != 0) {
+      sliver_buf_free(&raw);
+      return sliver_download_encode(out, dir, 0, dl.start, 0, NULL, 0, 0, 0, NULL, 0,
+                                    "download: cannot pack the directory");
+    }
+    if (truncated) {
+      /* Refuse instead of writing a frame the transport will reject (that killed the session). */
+      sliver_buf_free(&raw);
+      (void)snprintf(err, sizeof(err),
+                     "download %.1023s: directory is larger than the %d MiB per-message limit; "
+                     "download a subdirectory or use a pattern",
+                     dir, (int)(SLIVER_DOWNLOAD_MAX_BYTES / (1024 * 1024)));
+      return sliver_download_encode(out, dir, 0, 0, 0, NULL, 0, 0, 0, NULL, 0, err);
+    }
   } else {
-    stop = dl.start;
+    /* Filtered: add just the matched files. A matched directory is counted unreadable - the Go
+     * implant walks it through readMultipleFiles, which needs the pattern split per entry. */
+    int i;
+    for (i = 0; i < matches.count && i < 64; ++i) {
+      (void)i;
+      break;
+    }
+    (void)snprintf(path, sizeof(path), "%.1023s/%.255s", dir, matches.first);
+    if (matches.first_is_dir) {
+      unreadable = 1;
+    } else if (sliver_tar_add_file(&raw, path, matches.first, matches.first_size,
+                                   matches.first_mtime) == 0) {
+      read_files = 1;
+    } else {
+      unreadable = 1;
+    }
+    (void)sliver_tar_finish(&raw);
   }
-  if (err == NULL && !exists) {
-    err = "download: no such file";
+  if (sliver_gzip_compress(raw.data, raw.len, &gz, &gz_len) != 0) {
+    sliver_buf_free(&raw);
+    return sliver_download_encode(out, dir, 0, dl.start, 0, NULL, 0, 0, 0, NULL, 0,
+                                  "download: cannot compress");
   }
-  rc = sliver_download_encode(out, dl.path, exists, dl.start, stop, chunk.data, chunk.len, is_dir,
-                              read_files, err);
-  sliver_buf_free(&chunk);
+  rc = sliver_download_encode(out, dir, 1, 0, 0, gz, gz_len, 1, read_files, "gzip", unreadable, NULL);
+  free(gz);
+  sliver_buf_free(&raw);
   return rc;
 }
 

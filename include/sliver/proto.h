@@ -216,6 +216,7 @@ typedef struct {
   int64_t max_bytes;
   int64_t max_lines;
   int recursive;
+  int restricted_to_file;
 } sliver_download_req_t;
 
 typedef struct {
@@ -236,7 +237,8 @@ int sliver_download_req_decode(const void *data, size_t len, sliver_download_req
  * a successful single-file read must report it. */
 int sliver_download_encode(sliver_buf_t *out, const char *path, int exists, int64_t start,
                            int64_t stop, const void *data, size_t data_len, int is_dir,
-                           int read_files, const char *err);
+                           int read_files, const char *encoder, int unreadable_files,
+                           const char *err);
 /* UploadReq{Path=1,Encoder=2,Data=3,IsIOC=4,FileName=5,IsDirectory=6,Overwrite=7}. */
 int sliver_upload_req_decode(const void *data, size_t len, sliver_upload_req_t *out);
 /* Upload{Path=1,WrittenFiles=2,UnwriteableFiles=3,Response=9}. */

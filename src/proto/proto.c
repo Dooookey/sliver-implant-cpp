@@ -697,7 +697,7 @@ int sliver_download_req_decode(const void *data, size_t len, sliver_download_req
       if (sliver_reader_string(&r, out->path, sizeof(out->path)) != 0) {
         return -1;
       }
-    } else if (wire == 0 && (field == 2 || field == 3 || field == 5 || field == 6 || field == 4)) {
+    } else if (wire == 0 && (field == 2 || field == 3 || field == 5 || field == 6 || field == 4 || field == 7)) {
       uint64_t v;
       if (sliver_reader_varint(&r, &v) != 0) {
         return -1;
@@ -710,8 +710,10 @@ int sliver_download_req_decode(const void *data, size_t len, sliver_download_req
         out->recursive = v != 0;
       } else if (field == 5) {
         out->max_bytes = (int64_t)v;
-      } else {
+      } else if (field == 6) {
         out->max_lines = (int64_t)v;
+      } else {
+        out->restricted_to_file = v != 0;
       }
     } else if (sliver_reader_skip(&r, wire) != 0) {
       return -1;
@@ -722,11 +724,17 @@ int sliver_download_req_decode(const void *data, size_t len, sliver_download_req
 
 int sliver_download_encode(sliver_buf_t *out, const char *path, int exists, int64_t start,
                            int64_t stop, const void *data, size_t data_len, int is_dir,
-                           int read_files, const char *err) {
+                           int read_files, const char *encoder, int unreadable_files,
+                           const char *err) {
   if (out == NULL) {
     return -1;
   }
   if (sliver_buf_put_string(out, 1, path != NULL ? path : "") != 0) {
+    return -1;
+  }
+  /* Download.Encoder(2): the Go implant always gzips and says so; the console only decompresses
+   * when this is set, and a directory download must be gzip or it cannot be unpacked. */
+  if (encoder != NULL && encoder[0] != '\0' && sliver_buf_put_string(out, 2, encoder) != 0) {
     return -1;
   }
   if (exists && sliver_buf_put_bool(out, 3, 1) != 0) {
@@ -745,6 +753,9 @@ int sliver_download_encode(sliver_buf_t *out, const char *path, int exists, int6
     return -1;
   }
   if (read_files > 0 && sliver_buf_put_int32(out, 8, read_files) != 0) {
+    return -1;
+  }
+  if (unreadable_files > 0 && sliver_buf_put_int32(out, 10, unreadable_files) != 0) {
     return -1;
   }
   return encode_response(out, err);

@@ -29,7 +29,11 @@ if(IMPLANT_CRYPTO)
   sliver_apply_warnings(test_crypto)
   add_test(NAME crypto_kat COMMAND test_crypto)
 
-  add_executable(test_gzip unit/test_gzip.c)
+  add_executable(test_tar unit/test_tar.c)
+target_link_libraries(test_tar PRIVATE sliver_core)
+sliver_apply_warnings(test_tar)
+
+add_executable(test_gzip unit/test_gzip.c)
   target_link_libraries(test_gzip PRIVATE sliver_core)
   target_compile_definitions(test_gzip PRIVATE
     SLIVER_GZIP_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../build")
@@ -81,7 +85,7 @@ add_test(NAME reconnect_backoff COMMAND test_reconnect)
 # single-config POSIX build with no CMAKE_BUILD_TYPE the $<CONFIG> in the global output
 # directory resolves to "Development", and ctest then cannot find the executable
 # ("Not Run") even though it was built.
-foreach(_test_target test_config test_crypto test_wire test_gzip test_cipher
+foreach(_test_target test_config test_crypto test_wire test_gzip test_tar test_cipher
                      test_age_keyex test_encoders test_platform test_beacon_queue
                      test_refcount test_rpc_table test_proto_reject test_reconnect test_yamux)
   if(TARGET ${_test_target})

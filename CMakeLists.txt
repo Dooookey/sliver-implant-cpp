@@ -219,6 +219,7 @@ set(SLIVER_CORE_SOURCES
   src/core/runtime.c
   src/core/log.c
   src/core/fileio.c
+  src/core/tar.c
   src/proto/proto.c
   src/proto/dns_proto.c
   src/proto/domain_enc.c

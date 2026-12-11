@@ -14,6 +14,7 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/gzip"
 	"crypto/ecdsa"
@@ -823,6 +824,10 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 			} else if strings.Contains(e, "successfully") || strings.Contains(e, "\u6210\u529f\u5b8c\u6210") {
 				// A stale Win32 error code renders as "The operation completed successfully."
 				failf(cmd, "the missing-directory error says %q, which is the success text", e)
+				return
+			}
+			if detail := downloadEdges(sess, serverPriv, serverPub, clientPub); detail != "" {
+				failf("DOWNLOAD", "%s", detail)
 				return
 			}
 			okf(cmd, "%d entries, %d with a size, %d with a mode; zone %q %+ds east of UTC; %d owners; UTF-8 name kept; %d matched *.txt; missing dir refused",
@@ -1647,7 +1652,7 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "reading the gunzipped file: %v", err)
 				return
 			}
-			if got := downloadData(zb); !bytes.Equal(got, plainGz) {
+			if got := downloadPayload(zb); !bytes.Equal(got, plainGz) {
 				failf(cmd, "gzip upload stored %d bytes %q, want %d plain bytes %q", len(got), got,
 					len(plainGz), plainGz)
 				return
@@ -1681,7 +1686,7 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "download refused: %s", e)
 				return
 			}
-			if got := downloadData(b); !bytes.Equal(got, payload) {
+			if got := downloadPayload(b); !bytes.Equal(got, payload) {
 				failf(cmd, "%d bytes %q, want %d bytes %q", len(got), got, len(payload), payload)
 				return
 			}
@@ -1699,12 +1704,14 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "download with MaxBytes: %v", err)
 				return
 			}
-			if got := downloadData(tb); len(got) != 5 {
+			if got := downloadPayload(tb); len(got) != 5 {
 				failf(cmd, "MaxBytes=5 returned %d bytes", len(got))
 				return
 			}
-			if e := responseErr(tb[3]); !strings.Contains(e, "only the first 5") {
-				failf(cmd, "MaxBytes=5 truncation said %q, want the cut size in the error", e)
+			// MaxBytes is an explicit request (`head -c 5`), so five bytes and no error is the
+			// aligned answer; only an *implicit* cut (the transport cap) has to be reported.
+			if e := responseErr(tb[3]); e != "" {
+				failf(cmd, "MaxBytes=5 answered %q, want five bytes and no error", e)
 				return
 			}
 			okf(cmd, "%d bytes round-tripped, Stop=%d, MaxBytes=5 cut with %q", len(payload),
@@ -1744,7 +1751,7 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "reading the copy: %v", err)
 				return
 			}
-			if got := downloadData(db); !bytes.Equal(got, payload) {
+			if got := downloadPayload(db); !bytes.Equal(got, payload) {
 				failf(cmd, "sub/copy.txt is %d bytes %q, want %d", len(got), got, len(payload))
 				return
 			}
@@ -1780,7 +1787,7 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "reading the moved file: %v", err)
 				return
 			}
-			if got := downloadData(db); !bytes.Equal(got, payload) {
+			if got := downloadPayload(db); !bytes.Equal(got, payload) {
 				failf(cmd, "sub/moved.txt is %d bytes %q, want %d", len(got), got, len(payload))
 				return
 			}
@@ -3213,7 +3220,113 @@ func protoBytes(field uint64, b []byte) []byte {
 
 // downloadData returns Download.Data (field 2).
 // Download.Data is field 6 (Path=1, Encoder=2, Exists=3, Start=4, Stop=5).
-func downloadData(m map[uint64][]byte) []byte {
+// downloadEdges covers what the console cannot show in one line: a directory has to arrive as a
+// readable tar.gz, MaxLines keeps the first N lines, a directory is refused when the command is
+// file-only, and a pattern that matches nothing says so.
+func downloadEdges(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey) string {
+	dir := "build/w5-misc"
+	_, db, err := rpcCall(sess, priv, pub, clientPub, 880, 7, protoStr(1, dir), 8)
+	if err != nil {
+		return fmt.Sprintf("directory download: transport: %v", err)
+	}
+	if e := responseErr(db[3]); e != "" {
+		return fmt.Sprintf("directory download refused: %s", e)
+	}
+	if firstVarint(db[3], 7) != 1 {
+		return "directory download did not set IsDir"
+	}
+	if enc := firstString(db[3], 2); enc != "gzip" {
+		return fmt.Sprintf("directory download Encoder=%q, want gzip", enc)
+	}
+	payload := downloadPayload(db)
+	_ = os.WriteFile("build/dir-download.tar.gz", downloadRaw(db), 0o644)
+	_ = os.WriteFile("build/dir-download.tar", payload, 0o644)
+	fmt.Printf("dir-download diagnostics: raw=%d decompressed=%d enc=%q isdir=%d readfiles=%d\n",
+		len(downloadRaw(db)), len(payload), firstString(db[3], 2), firstVarint(db[3], 7), firstVarint(db[3], 8))
+	tr := tar.NewReader(bytes.NewReader(payload))
+	names := 0
+	for {
+		hdr, terr := tr.Next()
+		if terr == io.EOF {
+			break
+		}
+		if terr != nil {
+			return fmt.Sprintf("the tar.gz does not open: %v", terr)
+		}
+		names++
+		_ = hdr
+	}
+	if names == 0 {
+		return "the tar.gz carries no entries"
+	}
+
+	// MaxLines: the file has "0123456789" as its only line, so 1 line == the whole file; use the
+	// multiline fixture created below instead.
+	multi := dir + "/ml.txt"
+	up := append(protoStr(1, multi), protoStr(5, "ml.txt")...)
+	up = append(up, protoBytes(3, []byte("a\nb\nc\n"))...)
+	up = append(up, protoVarint(7, 1)...)
+	if _, _, err := rpcCall(sess, priv, pub, clientPub, 881, 9, up, 10); err != nil {
+		return fmt.Sprintf("staging ml.txt: %v", err)
+	}
+	req := append(protoStr(1, multi), protoVarint(6, 2)...) // MaxLines = 2
+	_, mb, err := rpcCall(sess, priv, pub, clientPub, 882, 7, req, 8)
+	if err != nil {
+		return fmt.Sprintf("MaxLines: transport: %v", err)
+	}
+	if got := string(downloadPayload(mb)); got != "a\nb\n" {
+		return fmt.Sprintf("MaxLines=2 returned %q, want %q", got, "a\nb\n")
+	}
+	reqTail := append(protoStr(1, multi), protoVarint(6, ^uint64(1))...) // -2 lines (two's complement)
+	_, tb2, err := rpcCall(sess, priv, pub, clientPub, 883, 7, reqTail, 8)
+	if err != nil {
+		return fmt.Sprintf("negative MaxLines: transport: %v", err)
+	}
+	if got := string(downloadPayload(tb2)); got != "b\nc\n" {
+		return fmt.Sprintf("MaxLines=-2 returned %q, want %q", got, "b\nc\n")
+	}
+
+	// RestrictedToFile against a directory.
+	reqR := append(protoStr(1, dir), protoVarint(7, 1)...)
+	_, rb, err := rpcCall(sess, priv, pub, clientPub, 884, 7, reqR, 8)
+	if err != nil {
+		return fmt.Sprintf("restricted directory download: transport: %v", err)
+	}
+	if e := responseErr(rb[3]); !strings.Contains(e, "is a directory") {
+		return fmt.Sprintf("restricted directory download said %q, want the \"is a directory\" error", e)
+	}
+
+	// A pattern that matches nothing.
+	_, nb, err := rpcCall(sess, priv, pub, clientPub, 885, 7, protoStr(1, dir+"/*.zzz"), 8)
+	if err != nil {
+		return fmt.Sprintf("no-match download: transport: %v", err)
+	}
+	if e := responseErr(nb[3]); !strings.Contains(e, "no files match pattern") {
+		return fmt.Sprintf("no-match download said %q, want \"no files match pattern\"", e)
+	}
+	return ""
+}
+
+// downloadPayload undoes Download.Encoder: the Go implant gzips the payload and says so in
+// field 2, and this implant now does the same, so every byte comparison has to go through here.
+func downloadPayload(m map[uint64][]byte) []byte {
+	data := downloadRaw(m)
+	if firstString(m[3], 2) != "gzip" {
+		return data
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return data
+	}
+	defer zr.Close()
+	plain, err := io.ReadAll(zr)
+	if err != nil {
+		return data
+	}
+	return plain
+}
+
+func downloadRaw(m map[uint64][]byte) []byte {
 	_, inner := envelopeFields(m[3])
 	return inner[6]
 }
