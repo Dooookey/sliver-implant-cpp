@@ -239,25 +239,30 @@ int sliver_rpc_handle_cd(const sliver_envelope_t *req, sliver_buf_t *out) {
 /* --- Rm ---------------------------------------------------------------- */
 int sliver_rpc_handle_rm(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_path_req_t p;
-  char err[256];
+  char absolute[1024];
+  char why[192];
+  char err[1280];
 
   if (sliver_path_req_decode(req->data, req->data_len, &p) != 0) {
     return -1;
   }
   err[0] = '\0';
-  if (sliver_fs_is_volume_root(p.path) && !p.force) {
-    /* Same guard as the Go implant's rmHandler: a recursive remove of a volume root cannot
-     * be undone, and the operator has to say Force explicitly. */
-    (void)snprintf(err, sizeof(err),
-                   "rm %.*s: cowardly refusing to remove a volume root without force",
-                   (int)(sizeof(err) / 2), p.path);
-  } else if (sliver_fs_remove(p.path, p.recursive, p.force) != 0) {
-    char why[192];
-    (void)sliver_fs_error_message(why, sizeof(why));
-    (void)snprintf(err, sizeof(err), "rm %.*s: %.*s", (int)(sizeof(err) / 3), p.path,
-                   (int)(sizeof(err) / 3), why);
+  /* The Go handler answers with filepath.Abs(Path) and uses os.Remove/os.RemoveAll, whose errors
+   * read "remove <path>: <reason>". */
+  if (sliver_fs_abspath(p.path, absolute, sizeof(absolute)) != 0) {
+    (void)snprintf(absolute, sizeof(absolute), "%.1023s", p.path);
   }
-  return sliver_path_resp_encode(out, p.path, err);
+  /* The console eats a single backslash, so `rm C:\` arrives as `rm C:` - and to Windows `C:`
+   * means "the current directory on drive C:", i.e. usually where the implant was started.
+   * `rm C:\` intent is the volume root, so answer the way the root guard does. */
+  if ((strlen(p.path) == 2 && p.path[1] == ':') || (sliver_fs_is_volume_root(absolute) && !p.force)) {
+    /* Same wording as the Go implant: a plain error, no path prefix. */
+    (void)snprintf(err, sizeof(err), "cowardly refusing to remove volume root without force");
+  } else if (sliver_fs_remove(absolute, p.recursive, p.force) != 0) {
+    (void)sliver_fs_error_message(why, sizeof(why));
+    (void)snprintf(err, sizeof(err), "remove %s: %s", absolute, why);
+  }
+  return sliver_path_resp_encode(out, absolute, err);
 }
 
 /* --- Mkdir ------------------------------------------------------------- */

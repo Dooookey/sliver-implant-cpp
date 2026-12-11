@@ -1871,8 +1871,9 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "rm -r %s refused: %s", base, e)
 				return
 			}
-			if got := firstString(rb[3], 1); got != base {
-				failf(cmd, "Path=%q, want %q", got, base)
+			// filepath.Abs: an absolute path whose tail is the requested name.
+			if got := firstString(rb[3], 1); !strings.HasSuffix(strings.ReplaceAll(got, "\\", "/"), base) {
+				failf(cmd, "Path=%q, want a path ending in %q", got, base)
 				return
 			}
 			raw, err := lsAt(8724, base)
