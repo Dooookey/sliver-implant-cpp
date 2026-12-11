@@ -284,11 +284,20 @@ int sliver_fs_mkdir(const char *path) {
   }
   /* An existing directory is success (os.MkdirAll semantics in the Go implant), but an existing
    * *file* is not: CreateDirectory reports ERROR_ALREADY_EXISTS for both. */
-  if (GetLastError() != ERROR_ALREADY_EXISTS) {
+  {
+    DWORD err = GetLastError();
+    if (err != ERROR_ALREADY_EXISTS) {
+      sliver_fs_set_error((int)err);
+      return -1;
+    }
+    attrs = GetFileAttributesW(wdir);
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      return 0;
+    }
+    /* A file is in the way: keep ERROR_ALREADY_EXISTS so the answer is not a stale reason. */
+    sliver_fs_set_error((int)ERROR_ALREADY_EXISTS);
     return -1;
   }
-  attrs = GetFileAttributesW(wdir);
-  return (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) ? 0 : -1;
 }
 
 static int remove_tree(const char *path, int force) {

@@ -263,17 +263,18 @@ int sliver_rpc_handle_rm(const sliver_envelope_t *req, sliver_buf_t *out) {
 /* --- Mkdir ------------------------------------------------------------- */
 int sliver_rpc_handle_mkdir(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_path_req_t p;
-  char err[256];
+  char err[1280];
 
   if (sliver_path_req_decode(req->data, req->data_len, &p) != 0) {
     return -1;
   }
   err[0] = '\0';
-  if (sliver_fs_mkdir(p.path) != 0) {
+  /* os.MkdirAll semantics: the console's `mkdir` creates the whole missing chain in one
+   * call; a single-level mkdir refused a path whose parent did not exist. */
+  if (sliver_fs_mkdirs(p.path) != 0) {
     char why[192];
     (void)sliver_fs_error_message(why, sizeof(why));
-    (void)snprintf(err, sizeof(err), "mkdir %.*s: %.*s", (int)(sizeof(err) / 3), p.path,
-                   (int)(sizeof(err) / 3), why);
+    (void)snprintf(err, sizeof(err), "mkdir %s: %s", p.path, why);
   }
   return sliver_path_resp_encode(out, p.path, err);
 }

@@ -667,7 +667,27 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		log.Printf("mkdir failed: %v", err)
 	} else {
 		_, mb := envelopeFields(mkBody[3])
-		fmt.Printf("MKDIR ok: path=%q\n", string(mb[1]))
+		// os.MkdirAll: one call creates the whole missing chain.
+		nested := "build/rpc-tmp/a/b/c"
+		if _, nb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 47, 16, protoStr(1, nested), 17); err != nil {
+			log.Printf("nested mkdir transport: %v", err)
+		} else if _, nbInner := envelopeFields(nb[3]); len(nbInner[9]) != 0 {
+			log.Printf("nested mkdir said %q, want success", string(nbInner[1]))
+		} else if _, lb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 48, 5, protoStr(1, "build/rpc-tmp/a/b"), 6); err != nil {
+			log.Printf("ls after nested mkdir: %v", err)
+		} else {
+			foundC := false
+			for _, fi := range lsFileInfos(lb[3]) {
+				if fi.name == "c" && fi.isDir {
+					foundC = true
+				}
+			}
+			if !foundC {
+				log.Printf("nested mkdir did not create a/b/c")
+			} else {
+				fmt.Printf("MKDIR ok: path=%q, nested a/b/c created in one call\n", string(mb[1]))
+			}
+		}
 	}
 	if _, psBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 46, 18, nil, 19); err != nil {
 		log.Printf("ps failed: %v", err)
