@@ -382,6 +382,13 @@ int sliver_env_set(const char *key, const char *value) {
   return SetEnvironmentVariableA(key, value) ? 0 : -1;
 }
 
+int sliver_env_key_equal(const char *a, const char *b) {
+  if (a == NULL || b == NULL) {
+    return 0;
+  }
+  return _stricmp(a, b) == 0;
+}
+
 int sliver_env_unset(const char *key) {
   if (key == NULL || key[0] == '\0') {
     return -1;

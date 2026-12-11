@@ -280,6 +280,15 @@ static void test_fs_semantics(void) {
 
   (void)sliver_fs_remove("unit-fs-copy.bin", 0, 1);
   expect_int("cleanup removes the tree", sliver_fs_remove(dir, 1, 1), 0);
+  /* `env <name>` has to answer like os.Getenv: the lookup is case-insensitive on Windows and
+   * case-sensitive on POSIX, so the helper is a platform fact worth pinning on both. */
+  expect_int("env key compare: identical names", sliver_env_key_equal("PATH", "PATH"), 1);
+#if defined(_WIN32)
+  expect_int("env key compare is case-insensitive on Windows", sliver_env_key_equal("PATH", "path"), 1);
+#else
+  expect_int("env key compare is case-sensitive on POSIX", sliver_env_key_equal("PATH", "path"), 0);
+#endif
+  expect_int("env key compare: NULL is not equal", sliver_env_key_equal(NULL, "PATH"), 0);
 }
 
 /* --- registry ------------------------------------------------------------ */

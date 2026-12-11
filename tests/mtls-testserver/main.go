@@ -37,6 +37,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1798,6 +1799,25 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "env %s = %q (listed=%v), want %q", key, got, found, "w5-value")
 				return
 			}
+			// Windows getenv is case-insensitive (Go's os.Getenv goes through the OS lookup), and
+			// the answer still echoes the name the operator typed as the key.
+			if runtime.GOOS == "windows" {
+				lower := strings.ToLower(key)
+				_, cb2, cerr := rpcCall(sess, serverPriv, serverPub, clientPub, 8732, 66,
+					protoStr(1, lower), 67)
+				if cerr != nil {
+					failf(cmd, "env %s: %v", lower, cerr)
+					return
+				}
+				if n, first := envVarStats(cb2[3]); n != 1 || first != lower {
+					failf(cmd, "env %s returned %d entries (first %q), want the single key %q", lower, n, first, lower)
+					return
+				}
+				if v, found := envValue(cb2[3], lower); !found || v != "w5-value" {
+					failf(cmd, "env %s = %q (listed=%v), want the value found case-insensitively", lower, v, found)
+					return
+				}
+			}
 			_, ub, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8727, 85, protoStr(1, key), 85)
 			if err != nil {
 				failf(cmd, "unsetenv %s: %v", key, err)
@@ -1812,11 +1832,35 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "env %s after unsetenv: %v", key, err)
 				return
 			}
-			if n, first := envVarStats(ab[3]); n != 0 {
-				failf(cmd, "env %s still lists %d variable(s) (first %q) after unsetenv", key, n, first)
+			// The Go implant answers `env <name>` with exactly one entry from os.Getenv, so an
+			// unset variable comes back as "<name>=" - not as an empty list.
+			n, first := envVarStats(ab[3])
+			if n != 1 || first != key {
+				failf(cmd, "env %s after unsetenv returned %d variable(s) (first %q), want the single entry %s=",
+					key, n, first, key)
 				return
 			}
-			okf(cmd, "%s=w5-value listed by env, gone after unsetenv", key)
+			if v, found := envValue(ab[3], key); !found || v != "" {
+				failf(cmd, "env %s after unsetenv = %q (listed=%v), want an empty value", key, v, found)
+				return
+			}
+			// A name that was never set must behave the same way.
+			_, gb2, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8731, 66,
+				protoStr(1, "SLIVER_W33_NEVER_SET"), 67)
+			if err != nil {
+				failf(cmd, "env of a never-set variable: %v", err)
+				return
+			}
+			if n, first := envVarStats(gb2[3]); n != 1 || first != "SLIVER_W33_NEVER_SET" {
+				failf(cmd, "env of a never-set variable returned %d entries (first %q), want 1", n, first)
+				return
+			}
+			if v, found := envValue(gb2[3], "SLIVER_W33_NEVER_SET"); !found || v != "" {
+				failf(cmd, "env of a never-set variable = %q (listed=%v), want an empty value", v, found)
+				return
+			}
+			okf(cmd, "%s=w5-value listed by env; after unsetenv and for a never-set name the answer is %s= with an empty value",
+				key, key)
 		}()
 	}
 

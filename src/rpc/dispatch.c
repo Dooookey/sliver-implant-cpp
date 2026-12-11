@@ -305,13 +305,27 @@ int sliver_rpc_handle_env(const sliver_envelope_t *req, sliver_buf_t *out) {
     sliver_env_free(vars);
     return -1;
   }
-  for (i = 0; i < count; ++i) {
-    if (wanted[0] != 0 && strcmp(vars[i].key, wanted) != 0) {
-      continue;
+  if (wanted[0] != 0) {
+    /* The Go implant answers `env <name>` with exactly one entry built from os.Getenv: the key is
+     * the name the operator typed (case kept), the value comes from the platform lookup (which is
+     * case-insensitive on Windows), and a variable that is not set comes back as "<name>=" instead
+     * of as nothing - zero entries made the console print no line at all. */
+    const char *value = "";
+    for (i = 0; i < count; ++i) {
+      if (sliver_env_key_equal(vars[i].key, wanted)) {
+        value = vars[i].value;
+        break;
+      }
     }
-    pairs[kept].key = vars[i].key;
-    pairs[kept].value = vars[i].value;
-    kept++;
+    pairs[0].key = wanted;
+    pairs[0].value = value;
+    kept = 1;
+  } else {
+    for (i = 0; i < count; ++i) {
+      pairs[kept].key = vars[i].key;
+      pairs[kept].value = vars[i].value;
+      kept++;
+    }
   }
   rc = sliver_env_encode(out, pairs, kept, NULL);
   free(pairs);

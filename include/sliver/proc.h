@@ -41,6 +41,9 @@ int sliver_env_set(const char *key, const char *value);
 /* P2: minidump a process into a heap buffer (caller frees). 0 on success. */
 int sliver_process_dump(int32_t pid, unsigned char **out, size_t *out_len);
 int sliver_env_unset(const char *key);
+/* Compares environment variable *names* the way this platform's getenv does: case-insensitive on
+ * Windows, case-sensitive on POSIX. `env <name>` needs it to answer like os.Getenv does. */
+int sliver_env_key_equal(const char *a, const char *b);
 void sliver_env_free(sliver_env_t *vars);
 
 /* Converts valid UTF-8 into the system ANSI code page (936 on Chinese Windows)
