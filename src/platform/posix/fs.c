@@ -154,6 +154,8 @@ int sliver_path_match(const char *pattern, const char *name) {
   return match_wild(pattern, name);
 }
 
+const char *sliver_fs_error_tag(void) { return "errno"; }
+
 FILE *sliver_fs_fopen(const char *path, const char *mode) {
   if (path == NULL || mode == NULL) {
     return NULL;

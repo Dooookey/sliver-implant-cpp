@@ -162,6 +162,8 @@ int sliver_fs_stat(const char *path, sliver_dir_entry_t *out) {
   return 0;
 }
 
+const char *sliver_fs_error_tag(void) { return "win32"; }
+
 FILE *sliver_fs_fopen(const char *path, const char *mode) {
   WCHAR wpath[MAX_PATH * 2];
   WCHAR wmode[16];

@@ -117,6 +117,38 @@ int handle_execute_windows_async_entry(const sliver_envelope_t *req,
   return -2; /* the worker answers on the request id */
 }
 
+/* chown --recursive: apply the same owner/group to every entry below `root`. */
+typedef struct {
+  const char *root;
+  const char *uid;
+  const char *gid;
+  int failed;
+} chown_ctx_t;
+
+static int chown_walk_entry(const sliver_dir_entry_t *entry, void *ctxp) {
+  chown_ctx_t *ctx = (chown_ctx_t *)ctxp;
+  char child[1400];
+  (void)snprintf(child, sizeof(child), "%.1023s/%.255s", ctx->root, entry->name);
+  if (sliver_chown(child, ctx->uid, ctx->gid) != 0) {
+    ctx->failed++;
+  }
+  return 0;
+}
+
+static int chown_recursive(const char *root, const char *uid, const char *gid) {
+  chown_ctx_t ctx;
+  int failed = 0;
+  ctx.root = root;
+  ctx.uid = uid;
+  ctx.gid = gid;
+  ctx.failed = 0;
+  if (sliver_chown(root, uid, gid) != 0) {
+    failed++;
+  }
+  (void)sliver_fs_list(root, chown_walk_entry, &ctx);
+  return failed + ctx.failed;
+}
+
 int handle_chown(const sliver_envelope_t *req, sliver_buf_t *out) {
   char path[1024];
   char uid[256];
@@ -127,12 +159,19 @@ int handle_chown(const sliver_envelope_t *req, sliver_buf_t *out) {
     return sliver_chown_encode(out, NULL, "chown: missing path");
   }
   if (recursive) {
-    return sliver_chown_encode(out, path, "chown: recursive is not supported yet");
+    int failed = chown_recursive(path, uid, gid);
+    if (failed != 0) {
+      char msg[700];
+      (void)snprintf(msg, sizeof(msg), "chown %.400s %s: %d item(s) could not be changed (%s %lu)", path,
+                     uid, failed, sliver_fs_error_tag(), sliver_chown_last_error);
+      return sliver_chown_encode(out, path, msg);
+    }
+    return sliver_chown_encode(out, path, NULL);
   }
   if (sliver_chown(path, uid, gid) != 0) {
-    char msg[160];
-    (void)snprintf(msg, sizeof(msg), "chown: cannot change the owner/group (win32/errno %lu)",
-                   sliver_chown_last_error);
+    char msg[256];
+    (void)snprintf(msg, sizeof(msg), "chown: cannot change the owner/group (%s %lu)",
+                   sliver_fs_error_tag(), sliver_chown_last_error);
     return sliver_chown_encode(out, path, msg);
   }
   return sliver_chown_encode(out, path, NULL);
