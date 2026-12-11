@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -301,6 +302,41 @@ int sliver_utf8_from_acp(const char *in, char *out, size_t out_cap) {
 }
 
 /* P2: environment mutation mirrors setenv/unsetenv. */
+int sliver_local_timezone(char *name, size_t cap, int32_t *offset_seconds) {
+  time_t now = time(NULL);
+  struct tm local;
+  char zone[64];
+  char numeric[16];
+  int sign = 1;
+  int hours;
+  int minutes;
+
+  if (name == NULL || cap == 0 || offset_seconds == NULL) {
+    return -1;
+  }
+  if (localtime_r(&now, &local) == NULL) {
+    return -1;
+  }
+  /* %Z is the abbreviation ("CST"), %z the numeric offset ("+0800"); both are POSIX strftime, so
+   * this needs no glibc-only fields such as tm_gmtoff. */
+  if (strftime(zone, sizeof(zone), "%Z", &local) == 0) {
+    zone[0] = '\0';
+  }
+  *offset_seconds = 0;
+  if (strftime(numeric, sizeof(numeric), "%z", &local) >= 5) {
+    const char *p = numeric;
+    if (*p == '-' || *p == '+') {
+      sign = (*p == '-') ? -1 : 1;
+      ++p;
+    }
+    hours = (p[0] - '0') * 10 + (p[1] - '0');
+    minutes = (p[2] - '0') * 10 + (p[3] - '0');
+    *offset_seconds = (int32_t)(sign * (hours * 3600 + minutes * 60));
+  }
+  (void)snprintf(name, cap, "%s", zone);
+  return 0;
+}
+
 unsigned long sliver_env_last_error = 0;
 
 int sliver_env_set(const char *key, const char *value) {

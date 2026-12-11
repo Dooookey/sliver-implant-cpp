@@ -108,16 +108,17 @@ typedef struct {
   int64_t mtime;
   char mode[16];
   char link[SLIVER_FILE_MAX_LINK];
-  char uid[16];
-  char gid[16];
+  char uid[32];
+  char gid[32];
 } sliver_file_info_t;
 
 /* LsReq.Path (field 1); missing path yields an empty string. */
 int sliver_ls_req_decode(const void *data, size_t len, char *path, size_t cap);
 /* Ls{Path=1, Exists=2, Files=3, Response=9}. An empty commonpb.Response is
  * always emitted so the client's GetResponse() is non-nil. */
-int sliver_ls_encode(sliver_buf_t *out, const char *path, int exists,
-                     const sliver_file_info_t *files, size_t count);
+int sliver_ls_encode(sliver_buf_t *out, const char *path, int exists, const char *timezone,
+                     int32_t timezone_offset, const sliver_file_info_t *files, size_t count,
+                     const char *err);
 /* Pwd{Path=1, Response=9}. */
 int sliver_pwd_encode(sliver_buf_t *out, const char *path, const char *err);
 /* PwdReq has no fields of interest; it only carries commonpb.Request (field 9).

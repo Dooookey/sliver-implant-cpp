@@ -53,12 +53,18 @@ typedef struct {
   size_t count;
   size_t cap;
   int overflow;
+  const char *filter; /* NULL or "" lists everything */
 } ls_ctx_t;
 
 static int ls_collect(const sliver_dir_entry_t *entry, void *ctx) {
   ls_ctx_t *c = (ls_ctx_t *)ctx;
   sliver_file_info_t *slot;
 
+  /* `ls <dir>/<pattern>`: the Go implant splits the path and filters the listing by a glob, so
+   * an entry that does not match is skipped rather than ending the walk. */
+  if (c->filter != NULL && c->filter[0] != '\0' && sliver_path_match(c->filter, entry->name) == 0) {
+    return 0;
+  }
   if (c->count >= c->cap) {
     c->overflow = 1;
     return 1; /* stop iterating */
@@ -71,6 +77,8 @@ static int ls_collect(const sliver_dir_entry_t *entry, void *ctx) {
   slot->mtime = entry->mtime;
   (void)snprintf(slot->mode, sizeof(slot->mode), "%s", entry->mode);
   (void)snprintf(slot->link, sizeof(slot->link), "%s", entry->link);
+  (void)snprintf(slot->uid, sizeof(slot->uid), "%s", entry->uid);
+  (void)snprintf(slot->gid, sizeof(slot->gid), "%s", entry->gid);
   return 0;
 }
 
@@ -78,6 +86,10 @@ int sliver_rpc_handle_ls(const sliver_envelope_t *req, sliver_buf_t *out) {
   char path[1024];
   char cwd[1024];
   char absolute[1024];
+  char dir[1024];
+  char filter[256];
+  char err[1280];
+  sliver_dir_entry_t self2;
   ls_ctx_t ctx;
   int exists;
   int rc;
@@ -86,6 +98,7 @@ int sliver_rpc_handle_ls(const sliver_envelope_t *req, sliver_buf_t *out) {
     sliver_rpc_set_error("ls: malformed request");
     return -1;
   }
+  err[0] = '\0';
   if (path[0] == '\0') {
     if (sliver_fs_getcwd(cwd, sizeof(cwd)) != 0) {
       return -1;
@@ -93,7 +106,38 @@ int sliver_rpc_handle_ls(const sliver_envelope_t *req, sliver_buf_t *out) {
     (void)strncpy(path, cwd, sizeof(path) - 1);
     path[sizeof(path) - 1] = '\0';
   }
-  exists = sliver_fs_exists(path);
+  /* Split the request the way determineDirPathFilter does: an existing directory is listed
+   * as-is, anything else is `<dir>/<pattern>` (a plain file name works too, as an exact filter). */
+  dir[0] = '\0';
+  filter[0] = '\0';
+  {
+    sliver_dir_entry_t self;
+    if (sliver_fs_stat(path, &self) == 0 && self.is_dir) {
+      (void)snprintf(dir, sizeof(dir), "%s", path);
+    } else {
+      char *sep = NULL;
+      char *p;
+      for (p = path; *p != '\0'; ++p) {
+        if (*p == '/' || *p == '\\') {
+          sep = p;
+        }
+      }
+      if (sep != NULL && sep[1] != '\0') {
+        *sep = '\0';
+        (void)snprintf(dir, sizeof(dir), "%s%s", path[0] == '\0' ? "/" : path,
+                       (path[0] == '\0' && sep == path) ? "" : "");
+        (void)snprintf(filter, sizeof(filter), "%s", sep + 1);
+      } else {
+        (void)snprintf(dir, sizeof(dir), "%s", path);
+      }
+    }
+  }
+  exists = sliver_fs_stat(dir, &self2) == 0 && self2.is_dir;
+  if (!exists) {
+    char why[192];
+    (void)sliver_fs_error_message(why, sizeof(why));
+    (void)snprintf(err, sizeof(err), "ls %s: %s", dir, why);
+  }
 
   /* Cap the listing by what the transport can actually carry: on a 48 KiB budget a
    * 4096-entry listing would be built (2.4 MB) only to be refused at send time. */
@@ -115,22 +159,42 @@ int sliver_rpc_handle_ls(const sliver_envelope_t *req, sliver_buf_t *out) {
     ctx.cap = entries;
   }
   ctx.overflow = 0;
+  ctx.filter = filter;
   if (ctx.files == NULL) {
     return -1;
   }
   if (exists) {
-    (void)sliver_fs_list(path, ls_collect, &ctx);
+    /* The Go implant prepends the directory itself as "." (its own size, mtime and mode), but only
+     * for a plain directory listing - a filtered listing has no such row. */
+    sliver_dir_entry_t self;
+    if (filter[0] == '\0' && sliver_fs_stat(dir, &self) == 0) {
+      const char *saved = ctx.filter;
+      (void)snprintf(self.name, sizeof(self.name), ".");
+      ctx.filter = NULL;
+      (void)ls_collect(&self, &ctx);
+      ctx.filter = saved;
+    }
+    (void)sliver_fs_list(dir, ls_collect, &ctx);
   }
   if (ctx.overflow) {
     LOG_WARN("rpc: ls truncated at %d entries", SLIVER_LS_MAX_ENTRIES);
   }
 
-  /* Report the absolute path back, like the Go implant does. */
-  if (sliver_fs_abspath(path, absolute, sizeof(absolute)) != 0) {
-    (void)strncpy(absolute, path, sizeof(absolute) - 1);
+  /* Report the listed directory back, like the Go implant does (its Ls.Path is the directory,
+   * not the pattern). */
+  if (sliver_fs_abspath(dir, absolute, sizeof(absolute)) != 0) {
+    (void)strncpy(absolute, dir, sizeof(absolute) - 1);
     absolute[sizeof(absolute) - 1] = '\0';
   }
-  rc = sliver_ls_encode(out, absolute, exists, ctx.files, ctx.count);
+  {
+    char zone[64];
+    int32_t zone_offset = 0;
+    if (sliver_local_timezone(zone, sizeof(zone), &zone_offset) != 0) {
+      zone[0] = '\0';
+      zone_offset = 0;
+    }
+    rc = sliver_ls_encode(out, absolute, exists, zone, zone_offset, ctx.files, ctx.count, err);
+  }
   free(ctx.files);
   return rc;
 }

@@ -81,6 +81,8 @@ int sliver_fs_list(const char *path, sliver_dir_cb cb, void *ctx) {
       entry.size = (int64_t)st.st_size;
       entry.mtime = (int64_t)st.st_mtime;
       mode_string(st.st_mode, entry.mode, sizeof(entry.mode));
+      (void)snprintf(entry.uid, sizeof(entry.uid), "%lu", (unsigned long)st.st_uid);
+      (void)snprintf(entry.gid, sizeof(entry.gid), "%lu", (unsigned long)st.st_gid);
       if (S_ISLNK(st.st_mode)) {
         ssize_t n = readlink(full, entry.link, sizeof(entry.link) - 1);
         if (n > 0) {
@@ -94,6 +96,61 @@ int sliver_fs_list(const char *path, sliver_dir_cb cb, void *ctx) {
   }
   (void)closedir(dir);
   return 0;
+}
+
+int sliver_fs_stat(const char *path, sliver_dir_entry_t *out) {
+  struct stat st;
+  if (path == NULL || path[0] == '\0' || out == NULL) {
+    return -1;
+  }
+  if (lstat(path, &st) != 0) {
+    sliver_fs_set_error(errno);
+    return -1;
+  }
+  memset(out, 0, sizeof(*out));
+  out->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+  out->size = (int64_t)st.st_size;
+  out->mtime = (int64_t)st.st_mtime;
+  mode_string(st.st_mode, out->mode, sizeof(out->mode));
+  (void)snprintf(out->uid, sizeof(out->uid), "%lu", (unsigned long)st.st_uid);
+  (void)snprintf(out->gid, sizeof(out->gid), "%lu", (unsigned long)st.st_gid);
+  return 0;
+}
+
+/* Wildcards for `ls <dir>/<pattern>`: POSIX compares names case-sensitively. */
+static int match_wild(const char *pattern, const char *name) {
+  while (*pattern != '\0') {
+    if (*pattern == '*') {
+      while (*pattern == '*') {
+        ++pattern;
+      }
+      if (*pattern == '\0') {
+        return 1;
+      }
+      for (; *name != '\0'; ++name) {
+        if (match_wild(pattern, name) != 0) {
+          return 1;
+        }
+      }
+      return 0;
+    }
+    if (*name == '\0') {
+      return 0;
+    }
+    if (*pattern != '?' && *pattern != *name) {
+      return 0;
+    }
+    ++pattern;
+    ++name;
+  }
+  return *name == '\0';
+}
+
+int sliver_path_match(const char *pattern, const char *name) {
+  if (pattern == NULL || name == NULL) {
+    return 0;
+  }
+  return match_wild(pattern, name);
 }
 
 int sliver_fs_exists(const char *path) {

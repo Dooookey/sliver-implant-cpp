@@ -726,7 +726,107 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "%d entries, %d with a size, %d with a mode", named, sized, moded)
 				return
 			}
-			okf(cmd, "%d entries, %d with a size, %d with a mode", named, sized, moded)
+			// The console rebuilds a FixedZone from Ls.Timezone/TimezoneOffset before printing
+			// every mtime; both empty (the old answer) meant every listing was shown in UTC.
+			zone := firstString(b[3], 4)
+			zoneOffset, hasOffset, offsetErr := protoInt64Field(b[3], 5)
+			if offsetErr != nil || !hasOffset {
+				failf(cmd, "no TimezoneOffset in the response (zone %q)", zone)
+				return
+			}
+			_, wantOffset := time.Now().Zone()
+			if int(zoneOffset) != wantOffset {
+				failf(cmd, "TimezoneOffset=%d, but this host is %d seconds east of UTC", zoneOffset, wantOffset)
+				return
+			}
+			if zone == "" {
+				failf(cmd, "empty Timezone name")
+				return
+			}
+			entries := lsFileInfos(b[3])
+			if len(entries) == 0 || entries[0].name != "." || !entries[0].isDir {
+				failf(cmd, "the listing does not start with the %q directory entry (%d entries)", ".", len(entries))
+				return
+			}
+			owners := 0
+			for _, fi := range entries {
+				if fi.uid != "" {
+					owners++
+				}
+			}
+			if runtime.GOOS == "windows" {
+				// Windows has no numeric owner; the Go implant leaves Uid/Gid empty there too.
+				if owners != 0 {
+					failf(cmd, "%d Windows entries carry a uid, want none", owners)
+					return
+				}
+			} else if owners == 0 {
+				failf(cmd, "no entry carries a uid (the client's owner column stays empty)")
+				return
+			}
+			// A UTF-8 name has to survive the protocol: Windows used the ANSI APIs, so a directory
+			// with one Chinese file name made the server reject the whole reply.
+			// Created from the host side (the peer runs on the same machine): what ls has to prove
+			// is that an existing non-ASCII name comes back as valid UTF-8, not that upload can
+			// create one - that is upload's own acceptance item.
+			const unicodeName = "\u4e2d\u6587-w33.txt"
+			if err := os.WriteFile(filepath.Join(lsBase, unicodeName), []byte("x"), 0o644); err != nil {
+				failf(cmd, "staging %s on the host: %v", unicodeName, err)
+				return
+			}
+			_, ub, err := rpcCall(sess, serverPriv, serverPub, clientPub, 861, 5, protoStr(1, lsBase), 6)
+			if err != nil {
+				failf(cmd, "ls after staging a UTF-8 name: %v", err)
+				return
+			}
+			found := false
+			for _, fi := range lsFileInfos(ub[3]) {
+				if fi.name == unicodeName {
+					found = true
+				}
+			}
+			if !found {
+				failf(cmd, "the listing does not contain %q", unicodeName)
+				return
+			}
+			// Glob: `ls <dir>/<pattern>` filters, and a filtered listing has no "." row.
+			_, gb3, err := rpcCall(sess, serverPriv, serverPub, clientPub, 862, 5, protoStr(1, lsBase+"/*.txt"), 6)
+			if err != nil {
+				failf(cmd, "ls with a pattern: %v", err)
+				return
+			}
+			globbed := lsFileInfos(gb3[3])
+			for _, fi := range globbed {
+				if !strings.HasSuffix(fi.name, ".txt") {
+					failf(cmd, "pattern *.txt returned %q", fi.name)
+					return
+				}
+				if fi.name == "." {
+					failf(cmd, "a filtered listing still carries the %q row", ".")
+					return
+				}
+			}
+			if len(globbed) < 2 {
+				failf(cmd, "pattern *.txt matched %d entries, want at least 2", len(globbed))
+				return
+			}
+			// A directory that does not exist is an error, not an empty table.
+			_, mb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 863, 5,
+				protoStr(1, "build/w33-no-such-dir/x.txt"), 6)
+			if err != nil {
+				failf(cmd, "ls of a missing directory: %v", err)
+				return
+			}
+			if e := responseErr(mb[3]); e == "" {
+				failf(cmd, "ls of a missing directory returned %d entries and no error", len(lsFileInfos(mb[3])))
+				return
+			} else if strings.Contains(e, "successfully") || strings.Contains(e, "\u6210\u529f\u5b8c\u6210") {
+				// A stale Win32 error code renders as "The operation completed successfully."
+				failf(cmd, "the missing-directory error says %q, which is the success text", e)
+				return
+			}
+			okf(cmd, "%d entries, %d with a size, %d with a mode; zone %q %+ds east of UTC; %d owners; UTF-8 name kept; %d matched *.txt; missing dir refused",
+				named, sized, moded, zone, zoneOffset, owners, len(globbed))
 		}()
 
 		// whoami ------------------------------------------------------------
@@ -1746,7 +1846,10 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "ls %s after rm: %v", base, err)
 				return
 			}
-			if firstVarint(raw[3], 2) != 0 || len(lsNames(raw)) != 0 {
+			// The Go implant sets Exists from the *parent* directory when the request looks like a
+			// pattern (dir/name), so after a removal Exists stays 1 - what must be empty is the
+			// listing itself.
+			if len(lsNames(raw)) != 0 {
 				failf(cmd, "ls still sees %s (Exists=%d, %d entries)", base, firstVarint(raw[3], 2), len(lsNames(raw)))
 				return
 			}
@@ -3251,6 +3354,117 @@ func psParent(raw []byte, pid int64) (int64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// lsFileInfo is the subset of FileInfo the ls assertions read.
+type lsFileInfo struct {
+	name  string
+	uid   string
+	isDir bool
+}
+
+// lsFileInfos walks Ls.Files (field 3, repeated FileInfo) and collects Name (1) and Uid (7).
+func lsFileInfos(raw []byte) []lsFileInfo {
+	var out []lsFileInfo
+	i := 0
+	for i < len(raw) {
+		key, n := binary.Uvarint(raw[i:])
+		if n <= 0 {
+			break
+		}
+		i += n
+		field, wire := key>>3, key&7
+		if wire != 2 {
+			if wire == 0 {
+				_, n2 := binary.Uvarint(raw[i:])
+				if n2 <= 0 {
+					break
+				}
+				i += n2
+			}
+			continue
+		}
+		l, n2 := binary.Uvarint(raw[i:])
+		if n2 <= 0 {
+			break
+		}
+		i += n2
+		if field == 3 {
+			entry := raw[i : i+int(l)]
+			var fi lsFileInfo
+			j := 0
+			for j < len(entry) {
+				k, m := binary.Uvarint(entry[j:])
+				if m <= 0 {
+					break
+				}
+				j += m
+				f2, w2 := k>>3, k&7
+				if w2 == 0 {
+					v2, m2 := binary.Uvarint(entry[j:])
+					if m2 <= 0 {
+						break
+					}
+					j += m2
+					if f2 == 2 && v2 != 0 {
+						fi.isDir = true
+					}
+					continue
+				}
+				if w2 != 2 {
+					continue
+				}
+				sl, m2 := binary.Uvarint(entry[j:])
+				if m2 <= 0 {
+					break
+				}
+				j += m2
+				val := string(entry[j : j+int(sl)])
+				if f2 == 1 {
+					fi.name = val
+				} else if f2 == 7 {
+					fi.uid = val
+				}
+				j += int(sl)
+			}
+			out = append(out, fi)
+		}
+		i += int(l)
+	}
+	return out
+}
+
+// protoInt64Field returns a varint field from a raw message body.
+func protoInt64Field(raw []byte, want uint64) (int64, bool, error) {
+	i := 0
+	for i < len(raw) {
+		key, n := binary.Uvarint(raw[i:])
+		if n <= 0 {
+			return 0, false, fmt.Errorf("bad key in %d bytes", len(raw))
+		}
+		i += n
+		field, wire := key>>3, key&7
+		if wire == 0 {
+			v, n2 := binary.Uvarint(raw[i:])
+			if n2 <= 0 {
+				return 0, false, fmt.Errorf("bad varint")
+			}
+			i += n2
+			if field == want {
+				return int64(v), true, nil
+			}
+			continue
+		}
+		if wire != 2 {
+			return 0, false, fmt.Errorf("unexpected wire type %d", wire)
+		}
+		l, n2 := binary.Uvarint(raw[i:])
+		if n2 <= 0 {
+			return 0, false, fmt.Errorf("bad length")
+		}
+		i += n2 + int(l)
+	}
+	return 0, false, nil
 }
 
 // lsEntrySize returns FileInfo.Size for the entry named `name` in an Ls response. Ls.Files is

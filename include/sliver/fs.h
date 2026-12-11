@@ -21,6 +21,10 @@ typedef struct {
   int64_t mtime;    /* unix seconds */
   char mode[16];    /* "drwxrwxrwx" / "-rw-rw-rw-" style, as Go reports it */
   char link[256];   /* symlink target when available, else empty */
+  /* Numeric owner, POSIX only: the Go implant fills FileInfo.Uid/Gid from Stat_t and the client
+   * renders "uid:gid" as an owner column. Windows has no such number, so it stays empty there. */
+  char uid[32];
+  char gid[32];
 } sliver_dir_entry_t;
 
 typedef int (*sliver_dir_cb)(const sliver_dir_entry_t *entry, void *ctx);
@@ -31,6 +35,12 @@ typedef int (*sliver_dir_cb)(const sliver_dir_entry_t *entry, void *ctx);
 int sliver_fs_list(const char *path, sliver_dir_cb cb, void *ctx);
 
 int sliver_fs_exists(const char *path);
+/* Metadata for one path, used for the "." entry the Go implant prepends to every listing.
+ * `out->name` is left untouched; the caller sets it. */
+int sliver_fs_stat(const char *path, sliver_dir_entry_t *out);
+/* Wildcard match for `ls <dir>/<pattern>` (and `ls <file>`): supports * and ?, and follows the
+ * platform's name comparison - case-insensitive on Windows, case-sensitive on POSIX. */
+int sliver_path_match(const char *pattern, const char *name);
 int sliver_fs_is_dir(const char *path);
 int sliver_fs_getcwd(char *buf, size_t cap);
 int sliver_fs_chdir(const char *path);

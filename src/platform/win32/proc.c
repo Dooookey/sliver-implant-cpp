@@ -401,6 +401,36 @@ int sliver_proc_children(sliver_child_proc_t *out, int max) {
 }
 
 /* --- P2: environment mutation ------------------------------------------- */
+int sliver_local_timezone(char *name, size_t cap, int32_t *offset_seconds) {
+  TIME_ZONE_INFORMATION tz;
+  DWORD rc;
+  int bias_minutes;
+  WCHAR *zone_name;
+  int n;
+
+  if (name == NULL || cap == 0 || offset_seconds == NULL) {
+    return -1;
+  }
+  /* GetTimeZoneInformation reports UTC = local + Bias (minutes), plus DaylightBias while daylight
+   * time is in effect; Go's Zone() offset is measured east of UTC, hence the sign flip. */
+  rc = GetTimeZoneInformation(&tz);
+  if (rc == TIME_ZONE_ID_INVALID) {
+    return -1;
+  }
+  bias_minutes = (int)tz.Bias;
+  zone_name = tz.StandardName;
+  if (rc == TIME_ZONE_ID_DAYLIGHT) {
+    bias_minutes += (int)tz.DaylightBias;
+    zone_name = tz.DaylightName;
+  }
+  *offset_seconds = (int32_t)(-bias_minutes * 60);
+  n = WideCharToMultiByte(CP_UTF8, 0, zone_name, -1, name, (int)cap, NULL, NULL);
+  if (n <= 0) {
+    name[0] = '\0';
+  }
+  return 0;
+}
+
 unsigned long sliver_env_last_error = 0;
 
 int sliver_env_set(const char *key, const char *value) {

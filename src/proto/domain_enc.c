@@ -51,8 +51,9 @@ out:
   return rc;
 }
 
-int sliver_ls_encode(sliver_buf_t *out, const char *path, int exists,
-                     const sliver_file_info_t *files, size_t count) {
+int sliver_ls_encode(sliver_buf_t *out, const char *path, int exists, const char *timezone,
+                     int32_t timezone_offset, const sliver_file_info_t *files, size_t count,
+                     const char *err) {
   size_t i;
 
   if (out == NULL) {
@@ -64,12 +65,31 @@ int sliver_ls_encode(sliver_buf_t *out, const char *path, int exists,
   if (exists && sliver_buf_put_bool(out, 2, 1) != 0) {
     return -1;
   }
+  /* The console does time.FixedZone(ls.Timezone, int(ls.TimezoneOffset)) before formatting every
+   * mtime, so leaving these empty (the old behaviour) printed UTC timestamps on every host. */
+  if (sliver_buf_put_string(out, 4, timezone != NULL ? timezone : "") != 0 ||
+      sliver_buf_put_int32(out, 5, timezone_offset) != 0) {
+    return -1;
+  }
   for (i = 0; i < count; ++i) {
     if (encode_file_info(out, &files[i]) != 0) {
       return -1;
     }
   }
-  /* Empty commonpb.Response keeps the client-side GetResponse() non-nil. */
+  /* commonpb.Response{Err=1}. An empty Response keeps the client-side GetResponse() non-nil; a
+   * non-empty one is what the console prints instead of a (0 items) table. */
+  if (err != NULL && err[0] != '\0') {
+    sliver_buf_t resp;
+    int rc2;
+    sliver_buf_init(&resp);
+    if (sliver_buf_put_string(&resp, 1, err) != 0) {
+      sliver_buf_free(&resp);
+      return -1;
+    }
+    rc2 = sliver_buf_put_bytes(out, 9, resp.data, resp.len);
+    sliver_buf_free(&resp);
+    return rc2;
+  }
   if (sliver_buf_put_tag(out, 9, 2) != 0 || sliver_buf_put_varint(out, 0) != 0) {
     return -1;
   }

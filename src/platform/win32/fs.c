@@ -70,28 +70,58 @@ static int64_t filetime_to_unix(const FILETIME *ft) {
   return (int64_t)((v.QuadPart / 10000000ULL) - 11644473600ULL);
 }
 
+/* UTF-8 <-> UTF-16 helpers for the file APIs. The ANSI variants encode names in the system code
+ * page (GBK here), and a protobuf `string` field must be valid UTF-8 - a directory holding one
+ * Chinese file name made the whole Ls reply fail to unmarshal ("string field contains invalid
+ * UTF-8"). */
+static int utf8_to_wide(const char *in, WCHAR *out, size_t cap) {
+  int n;
+  if (in == NULL || out == NULL || cap == 0) {
+    return -1;
+  }
+  n = MultiByteToWideChar(CP_UTF8, 0, in, -1, out, (int)cap);
+  return n > 0 ? 0 : -1;
+}
+
+static int wide_to_utf8(const WCHAR *in, char *out, size_t cap) {
+  int n;
+  if (in == NULL || out == NULL || cap == 0) {
+    return -1;
+  }
+  n = WideCharToMultiByte(CP_UTF8, 0, in, -1, out, (int)cap, NULL, NULL);
+  return n > 0 ? 0 : -1;
+}
+
 int sliver_fs_list(const char *path, sliver_dir_cb cb, void *ctx) {
-  char pattern[MAX_PATH * 2];
-  WIN32_FIND_DATAA data;
+  WCHAR wpattern[MAX_PATH * 2];
+  WCHAR wbase[MAX_PATH * 2];
+  WIN32_FIND_DATAW data;
   HANDLE h;
   const char *base = (path == NULL || path[0] == '\0') ? "." : path;
 
-  if (snprintf(pattern, sizeof(pattern), "%s%s*", base,
-               (base[strlen(base) - 1] == '\\' || base[strlen(base) - 1] == '/') ? "" : "\\") >=
-      (int)sizeof(pattern)) {
+  if (utf8_to_wide(base, wbase, sizeof(wbase) / sizeof(wbase[0])) != 0) {
     return -1;
   }
-  h = FindFirstFileA(pattern, &data);
+  if (_snwprintf(wpattern, sizeof(wpattern) / sizeof(wpattern[0]), L"%s%s*", wbase,
+                 (wbase[wcslen(wbase) - 1] == L'\\' || wbase[wcslen(wbase) - 1] == L'/') ? L""
+                                                                                        : L"\\") >=
+      (int)(sizeof(wpattern) / sizeof(wpattern[0]))) {
+    return -1;
+  }
+  h = FindFirstFileW(wpattern, &data);
   if (h == INVALID_HANDLE_VALUE) {
+    sliver_fs_set_error((int)GetLastError());
     return -1;
   }
   do {
     sliver_dir_entry_t entry;
-    if (strcmp(data.cFileName, ".") == 0 || strcmp(data.cFileName, "..") == 0) {
+    if (wcscmp(data.cFileName, L".") == 0 || wcscmp(data.cFileName, L"..") == 0) {
       continue;
     }
     memset(&entry, 0, sizeof(entry));
-    (void)snprintf(entry.name, sizeof(entry.name), "%s", data.cFileName);
+    if (wide_to_utf8(data.cFileName, entry.name, sizeof(entry.name)) != 0) {
+      continue;
+    }
     entry.is_dir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     entry.size = ((int64_t)data.nFileSizeHigh << 32) | (int64_t)data.nFileSizeLow;
     entry.mtime = filetime_to_unix(&data.ftLastWriteTime);
@@ -102,19 +132,85 @@ int sliver_fs_list(const char *path, sliver_dir_cb cb, void *ctx) {
     if (cb(&entry, ctx) != 0) {
       break;
     }
-  } while (FindNextFileA(h, &data));
+  } while (FindNextFileW(h, &data));
   (void)FindClose(h);
+  return 0;
+}
+
+int sliver_fs_stat(const char *path, sliver_dir_entry_t *out) {
+  WIN32_FILE_ATTRIBUTE_DATA data;
+  WCHAR wpath[MAX_PATH * 2];
+  if (path == NULL || path[0] == '\0' || out == NULL) {
+    return -1;
+  }
+  if (utf8_to_wide(path, wpath, sizeof(wpath) / sizeof(wpath[0])) != 0) {
+    sliver_fs_set_error(ERROR_INVALID_PARAMETER);
+    return -1;
+  }
+  if (!GetFileAttributesExW(wpath, GetFileExInfoStandard, &data)) {
+    /* Record it: sliver_fs_error_message() formats whatever the last failure stored, and a stale
+     * 0 renders as "The operation completed successfully." - which is what the console showed for
+     * a directory that did not exist. */
+    sliver_fs_set_error((int)GetLastError());
+    return -1;
+  }
+  memset(out, 0, sizeof(*out));
+  out->is_dir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  out->size = ((int64_t)data.nFileSizeHigh << 32) | (int64_t)data.nFileSizeLow;
+  out->mtime = filetime_to_unix(&data.ftLastWriteTime);
+  mode_string(data.dwFileAttributes, out->is_dir, out->mode, sizeof(out->mode));
   return 0;
 }
 
 int sliver_fs_exists(const char *path) {
   DWORD attrs;
+  WCHAR wpath[MAX_PATH * 2];
   if (path == NULL || path[0] == '\0') {
     return 0;
   }
-  attrs = GetFileAttributesA(path);
+  if (utf8_to_wide(path, wpath, sizeof(wpath) / sizeof(wpath[0])) != 0) {
+    return 0;
+  }
+  attrs = GetFileAttributesW(wpath);
   return attrs != INVALID_FILE_ATTRIBUTES;
 }
+
+/* Wildcards for `ls <dir>/<pattern>`: Windows compares names case-insensitively. */
+static int match_wild(const char *pattern, const char *name) {
+  while (*pattern != '\0') {
+    if (*pattern == '*') {
+      while (*pattern == '*') {
+        ++pattern;
+      }
+      if (*pattern == '\0') {
+        return 1;
+      }
+      for (; *name != '\0'; ++name) {
+        if (match_wild(pattern, name) != 0) {
+          return 1;
+        }
+      }
+      return 0;
+    }
+    if (*name == '\0') {
+      return 0;
+    }
+    if (*pattern != '?' && tolower((unsigned char)*pattern) != tolower((unsigned char)*name)) {
+      return 0;
+    }
+    ++pattern;
+    ++name;
+  }
+  return *name == '\0';
+}
+
+int sliver_path_match(const char *pattern, const char *name) {
+  if (pattern == NULL || name == NULL) {
+    return 0;
+  }
+  return match_wild(pattern, name);
+}
+
 
 int sliver_fs_getcwd(char *buf, size_t cap) {
   DWORD n;

@@ -26,6 +26,11 @@ int sliver_plat_init(void);
 void sliver_plat_cleanup(void);
 
 uint64_t sliver_now_ms(void);
+
+/* The implant's current time zone: the abbreviation the Go implant reports (time.Now().Zone())
+ * and the offset in seconds east of UTC. The console rebuilds a FixedZone from both, so a wrong
+ * or missing offset shifts every timestamp ls prints. */
+int sliver_local_timezone(char *name, size_t cap, int32_t *offset_seconds);
 void sliver_sleep_ms(uint32_t ms);
 
 sliver_mutex_t *sliver_mutex_create(void);
