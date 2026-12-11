@@ -946,7 +946,7 @@ static int handle_cp_entry(const sliver_envelope_t *req, sliver_buf_t *out) {
   char src[1024];
   char dst[1024];
   int64_t written = 0;
-  char err[256];
+  char err[1400];
 
   if (sliver_src_dst_decode(req->data, req->data_len, src, sizeof(src), dst, sizeof(dst)) != 0) {
     return -1;
@@ -961,8 +961,7 @@ static int handle_cp_entry(const sliver_envelope_t *req, sliver_buf_t *out) {
   } else if (sliver_fs_copy(src, dst, &written) != 0) {
     char fserr[256];
     (void)sliver_fs_error_message(fserr, sizeof(fserr));
-    (void)snprintf(err, sizeof(err), "cp %.*s -> %.*s: %.*s", (int)(sizeof(err) / 4), src,
-                            (int)(sizeof(err) / 4), dst, (int)(sizeof(err) / 4), fserr);
+    (void)snprintf(err, sizeof(err), "cp %.600s -> %.600s: %.190s", src, dst, fserr);
   }
   LOG_DEBUG("rpc: cp %s -> %s (%lld bytes)", src, dst, (long long)written);
   return sliver_cp_encode(out, src, dst, written, err);
@@ -971,7 +970,7 @@ static int handle_cp_entry(const sliver_envelope_t *req, sliver_buf_t *out) {
 static int handle_mv_entry(const sliver_envelope_t *req, sliver_buf_t *out) {
   char src[1024];
   char dst[1024];
-  char err[256];
+  char err[1400];
 
   if (sliver_src_dst_decode(req->data, req->data_len, src, sizeof(src), dst, sizeof(dst)) != 0) {
     return -1;
@@ -986,8 +985,7 @@ static int handle_mv_entry(const sliver_envelope_t *req, sliver_buf_t *out) {
   } else if (sliver_fs_move(src, dst) != 0) {
     char fserr[256];
     (void)sliver_fs_error_message(fserr, sizeof(fserr));
-    (void)snprintf(err, sizeof(err), "mv %.*s -> %.*s: %.*s", (int)(sizeof(err) / 4), src,
-                            (int)(sizeof(err) / 4), dst, (int)(sizeof(err) / 4), fserr);
+    (void)snprintf(err, sizeof(err), "mv %.600s -> %.600s: %.190s", src, dst, fserr);
   }
   LOG_DEBUG("rpc: mv %s -> %s", src, dst);
   return sliver_mv_encode(out, src, dst, err);
