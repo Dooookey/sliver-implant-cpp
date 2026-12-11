@@ -149,7 +149,11 @@ int sliver_rpc_handle_pwd(const sliver_envelope_t *req, sliver_buf_t *out) {
 int sliver_rpc_handle_cd(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_path_req_t p;
   char cwd[1024];
-  char err[256];
+  /* The path itself can be 1023 bytes. The old buffer (256) formatted both the path and the
+   * platform reason with "%.*s" capped at a third of it, so a deep path came back truncated in
+   * the error - the operator could not tell which directory the implant actually failed on. The
+   * Go implant's os.Chdir error carries the whole path. */
+  char err[1280];
 
   if (sliver_path_req_decode(req->data, req->data_len, &p) != 0) {
     return -1;
@@ -158,8 +162,7 @@ int sliver_rpc_handle_cd(const sliver_envelope_t *req, sliver_buf_t *out) {
   if (sliver_fs_chdir(p.path) != 0) {
     char why[192];
     (void)sliver_fs_error_message(why, sizeof(why));
-    (void)snprintf(err, sizeof(err), "chdir %.*s: %.*s", (int)(sizeof(err) / 3), p.path,
-                   (int)(sizeof(err) / 3), why);
+    (void)snprintf(err, sizeof(err), "chdir %s: %s", p.path, why);
   }
   if (sliver_fs_getcwd(cwd, sizeof(cwd)) != 0) {
     (void)snprintf(cwd, sizeof(cwd), "%s", p.path);

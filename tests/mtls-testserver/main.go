@@ -1459,7 +1459,22 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "a refused cd moved the cwd: pwd=%q, was %q", got, cdPath)
 				return
 			}
-			okf(cmd, "cd %s -> %q, pwd agrees, missing path refused (%q)", base, cdPath, e)
+			// A deep path must come back whole. The handler used to format the path with "%.*s"
+			// capped at a third of a 256-byte buffer, so anything past ~85 bytes was cut off and
+			// the operator could not tell which directory failed (Go's os.Chdir keeps the path).
+			longMissing := strings.Repeat("d33", 30) + "/tail-marker-w33"
+			_, lb, err := rpcCall(sess, serverPriv, serverPub, clientPub, 8710, 11, protoStr(1, longMissing), 13)
+			if err != nil {
+				failf(cmd, "cd with a long path: %v", err)
+				return
+			}
+			le := responseErr(lb[3])
+			if !strings.Contains(le, "tail-marker-w33") {
+				failf(cmd, "cd into a %d-byte path said %.120q: the path is truncated", len(longMissing), le)
+				return
+			}
+			okf(cmd, "cd %s -> %q, pwd agrees, missing path refused (%q), %d-byte path reported whole",
+				base, cdPath, e, len(longMissing))
 		}()
 
 		// upload ------------------------------------------------------------
