@@ -22,10 +22,11 @@ typedef struct {
 } sliver_proc_t;
 
 typedef struct {
-  char key[256];
-  /* Long values (PATH and friends) are common; the Go implant sends them whole
-   * and protobuf-go rejects truncated-but-valid strings silently losing data. */
-  char value[4096];
+  /* Heap strings owned by sliver_env_free(). They used to be fixed arrays (256/4096 bytes), which
+   * silently emptied any value past 4096 bytes - Windows allows 32767 characters per value and the
+   * Go implant sends them whole. */
+  char *key;
+  char *value;
 } sliver_env_t;
 
 /* Returns a malloc'd array (caller frees with sliver_proc_free). */
@@ -37,6 +38,8 @@ int sliver_proc_terminate(int32_t pid, int force);
 
 int sliver_env_list(sliver_env_t **out, size_t *count);
 /* P2: mutate this process environment (SetEnvReq / UnsetEnvReq). 0 on success. */
+/* Win32 (or errno) code of the last failed environment mutation, for the handler's error text. */
+extern unsigned long sliver_env_last_error;
 int sliver_env_set(const char *key, const char *value);
 /* P2: minidump a process into a heap buffer (caller frees). 0 on success. */
 int sliver_process_dump(int32_t pid, unsigned char **out, size_t *out_len);

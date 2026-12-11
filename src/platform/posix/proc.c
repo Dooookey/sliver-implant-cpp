@@ -9,6 +9,7 @@
 #include "sliver/proc.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
@@ -182,16 +183,27 @@ int sliver_env_list(sliver_env_t **out, size_t *count) {
   for (it = environ; it != NULL && *it != NULL && n < SLIVER_MAX_ENV; ++it) {
     const char *eq = strchr(*it, '=');
     size_t klen;
+    size_t vlen;
+    char *key;
+    char *value;
+
     if (eq == NULL) {
       continue;
     }
     klen = (size_t)(eq - *it);
-    if (klen >= sizeof(vars[n].key)) {
-      klen = sizeof(vars[n].key) - 1;
+    vlen = strlen(eq + 1);
+    key = (char *)malloc(klen + 1);
+    value = (char *)malloc(vlen + 1);
+    if (key == NULL || value == NULL) {
+      free(key);
+      free(value);
+      break;
     }
-    memcpy(vars[n].key, *it, klen);
-    vars[n].key[klen] = '\0';
-    (void)snprintf(vars[n].value, sizeof(vars[n].value), "%s", eq + 1);
+    memcpy(key, *it, klen);
+    key[klen] = '\0';
+    memcpy(value, eq + 1, vlen + 1);
+    vars[n].key = key;
+    vars[n].value = value;
     n++;
   }
   *out = vars;
@@ -199,12 +211,19 @@ int sliver_env_list(sliver_env_t **out, size_t *count) {
   return 0;
 }
 
-void sliver_env_free(sliver_env_t *vars) { free(vars); }
+void sliver_env_free(sliver_env_t *vars) {
+  size_t i;
+  if (vars == NULL) {
+    return;
+  }
+  for (i = 0; i < SLIVER_MAX_ENV; ++i) {
+    free(vars[i].key);
+    free(vars[i].value);
+  }
+  free(vars);
+}
 
-
-
-
-/* Children of this process: scan /proc/<pid>/stat for PPid. */
+/* Children of this process (execute-children): scan /proc and match the parent pid. */
 int sliver_proc_children(sliver_child_proc_t *out, int max) {
   DIR *d;
   struct dirent *e;
@@ -282,11 +301,19 @@ int sliver_utf8_from_acp(const char *in, char *out, size_t out_cap) {
 }
 
 /* P2: environment mutation mirrors setenv/unsetenv. */
+unsigned long sliver_env_last_error = 0;
+
 int sliver_env_set(const char *key, const char *value) {
   if (key == NULL || value == NULL || key[0] == '\0') {
+    sliver_env_last_error = EINVAL;
     return -1;
   }
-  return setenv(key, value, 1) == 0 ? 0 : -1;
+  if (setenv(key, value, 1) == 0) {
+    sliver_env_last_error = 0;
+    return 0;
+  }
+  sliver_env_last_error = (unsigned long)errno;
+  return -1;
 }
 
 int sliver_env_key_equal(const char *a, const char *b) {

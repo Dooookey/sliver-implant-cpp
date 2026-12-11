@@ -2801,6 +2801,50 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 	}
 }
 
+// setenvLongValueCheck exercises the two setenv edges the console cannot reach with a short
+// value: Windows allows 32767 characters per value (the implant used to reject anything past
+// 4096 as "missing variable"), and a request with only a Key has to say what is missing.
+func setenvLongValueCheck(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey,
+	marker string) string {
+	longKey := marker + "_LONG"
+	longValue := strings.Repeat("L", 5000)
+	envVar := protoSub(1, []byte(longKey))
+	envVar = append(envVar, protoSub(2, []byte(longValue))...)
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 910, 68, protoSub(1, envVar), 69); err != nil {
+		return fmt.Sprintf("long value: transport: %v", err)
+	} else if e := responseErr(body); e != "" {
+		return fmt.Sprintf("long value refused: %s", e)
+	}
+	if _, body, err := rpcCall(sess, priv, pub, clientPub, 911, 66, protoStr(1, longKey), 67); err != nil {
+		return fmt.Sprintf("reading the long value back: %v", err)
+	} else if v, found := envValue(body[3], longKey); !found || len(v) != len(longValue) {
+		return fmt.Sprintf("long value came back as %d bytes (listed=%v), want %d", len(v), found, len(longValue))
+	}
+	// A Key without a Value is a legal request: the Go handler calls os.Setenv(key, "") and the
+	// console cannot produce it anyway. On Windows that removes the variable, so env answers with
+	// an empty entry - which is exactly what the ENV assertion pins.
+	emptyKey := marker + "_NOVALUE"
+	keyOnly := protoSub(1, []byte(emptyKey))
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 912, 68, protoSub(1, keyOnly), 69); err != nil {
+		return fmt.Sprintf("key without value: transport: %v", err)
+	} else if e := responseErr(body); e != "" {
+		return fmt.Sprintf("key without value refused: %s", e)
+	}
+	if _, body, err := rpcCall(sess, priv, pub, clientPub, 913, 66, protoStr(1, emptyKey), 67); err != nil {
+		return fmt.Sprintf("reading the key-only variable back: %v", err)
+	} else if v, found := envValue(body[3], emptyKey); !found || v != "" {
+		return fmt.Sprintf("key without value came back as %q (listed=%v), want an empty value", v, found)
+	}
+	// Garbage on the wire is the malformed case: it must name the fields and the limits instead of
+	// blaming a missing variable.
+	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 914, 68, []byte{0x07}, 69); err != nil {
+		return fmt.Sprintf("garbage request: transport: %v", err)
+	} else if e := responseErr(body); !strings.Contains(e, "malformed") || !strings.Contains(e, "32768") {
+		return fmt.Sprintf("garbage request said %q, want the malformed-request field list", e)
+	}
+	return ""
+}
+
 // reconfigureReconnect asks the implant to use a 1 s reconnect interval (ReconfigureReq field 1 is
 // ReconnectIntervalNs, a varint holding nanoseconds).
 func reconfigureReconnect(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey) {
@@ -4021,8 +4065,10 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		fail("setenv: child could not run")
 	} else if !strings.Contains(out, marker+"=harness") {
 		fail("setenv: child does not see %s=harness (output %d bytes)", marker, len(out))
+	} else if len(setenvLongValueCheck(sess, priv, pub, clientPub, marker)) != 0 {
+		fail("setenv: %s", setenvLongValueCheck(sess, priv, pub, clientPub, marker))
 	} else {
-		fmt.Printf("P2 SETENV ok: %s=harness inherited by a child\n", marker)
+		fmt.Printf("P2 SETENV ok: %s=harness inherited by a child; a 5000-byte value round-trips; a Key-only request sets an empty value; garbage is refused with the field list\n", marker)
 	}
 
 	// --- env unset (85 -> 85), verified the same way ----------------------

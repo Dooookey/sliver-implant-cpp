@@ -228,9 +228,8 @@ int sliver_env_list(sliver_env_t **out, size_t *count) {
   if (vars == NULL) {
     return -1;
   }
-  /* The W API: environment values are localised (GBK on Chinese Windows) and a
-   * protobuf `string` field must be valid UTF-8, otherwise the Go server rejects
-   * the whole message. */
+  /* The W API: environment values are localised (GBK on Chinese Windows) and a protobuf
+   * `string` field must be valid UTF-8, otherwise the Go server rejects the whole message. */
   block = GetEnvironmentStringsW();
   if (block == NULL) {
     free(vars);
@@ -239,6 +238,11 @@ int sliver_env_list(sliver_env_t **out, size_t *count) {
   for (cursor = block; *cursor != L'\0' && n < SLIVER_MAX_ENV; cursor += wcslen(cursor) + 1) {
     const WCHAR *eq;
     size_t klen;
+    int kbytes;
+    int vbytes;
+    char *key;
+    char *value;
+
     if (cursor[0] == L'=') {
       continue; /* hidden drive-current-directory variables */
     }
@@ -247,23 +251,45 @@ int sliver_env_list(sliver_env_t **out, size_t *count) {
       continue;
     }
     klen = (size_t)(eq - cursor);
-    if (klen >= sizeof(vars[n].key)) {
-      klen = sizeof(vars[n].key) - 1;
-    }
-    if (WideCharToMultiByte(CP_UTF8, 0, cursor, (int)klen, vars[n].key, (int)sizeof(vars[n].key) - 1,
-                            NULL, NULL) <= 0) {
+    kbytes = WideCharToMultiByte(CP_UTF8, 0, cursor, (int)klen, NULL, 0, NULL, NULL);
+    if (kbytes <= 0) {
       continue;
     }
-    if (WideCharToMultiByte(CP_UTF8, 0, eq + 1, -1, vars[n].value, (int)sizeof(vars[n].value),
-                            NULL, NULL) <= 0) {
-      vars[n].value[0] = '\0';
+    vbytes = WideCharToMultiByte(CP_UTF8, 0, eq + 1, -1, NULL, 0, NULL, NULL);
+    key = (char *)malloc((size_t)kbytes + 1);
+    value = (char *)malloc((size_t)(vbytes > 0 ? vbytes : 1));
+    if (key == NULL || value == NULL) {
+      free(key);
+      free(value);
+      break;
     }
+    (void)WideCharToMultiByte(CP_UTF8, 0, cursor, (int)klen, key, kbytes, NULL, NULL);
+    key[kbytes] = '\0';
+    if (vbytes > 0) {
+      (void)WideCharToMultiByte(CP_UTF8, 0, eq + 1, -1, value, vbytes, NULL, NULL);
+    } else {
+      value[0] = '\0';
+    }
+    vars[n].key = key;
+    vars[n].value = value;
     n++;
   }
   (void)FreeEnvironmentStringsW(block);
   *out = vars;
   *count = n;
   return 0;
+}
+
+void sliver_env_free(sliver_env_t *vars) {
+  size_t i;
+  if (vars == NULL) {
+    return;
+  }
+  for (i = 0; i < SLIVER_MAX_ENV; ++i) {
+    free(vars[i].key);
+    free(vars[i].value);
+  }
+  free(vars);
 }
 
 int sliver_utf8_from_acp(const char *in, char *out, size_t out_cap) {
@@ -308,7 +334,7 @@ int sliver_utf8_from_acp(const char *in, char *out, size_t out_cap) {
   }
 }
 
-void sliver_env_free(sliver_env_t *vars) { free(vars); }
+
 
 
 int sliver_acp_from_utf8(const char *in, size_t in_len, char *out, size_t out_cap,
@@ -375,11 +401,19 @@ int sliver_proc_children(sliver_child_proc_t *out, int max) {
 }
 
 /* --- P2: environment mutation ------------------------------------------- */
+unsigned long sliver_env_last_error = 0;
+
 int sliver_env_set(const char *key, const char *value) {
   if (key == NULL || value == NULL || key[0] == '\0') {
+    sliver_env_last_error = ERROR_INVALID_PARAMETER;
     return -1;
   }
-  return SetEnvironmentVariableA(key, value) ? 0 : -1;
+  if (SetEnvironmentVariableA(key, value)) {
+    sliver_env_last_error = 0;
+    return 0;
+  }
+  sliver_env_last_error = (unsigned long)GetLastError();
+  return -1;
 }
 
 int sliver_env_key_equal(const char *a, const char *b) {

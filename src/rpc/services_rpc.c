@@ -13,6 +13,7 @@
 #include "sliver/proc.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 int handle_services(const sliver_envelope_t *req, sliver_buf_t *out) {
@@ -104,17 +105,41 @@ int handle_service_remove(const sliver_envelope_t *req, sliver_buf_t *out) {
   return sliver_empty_response_encode(out, NULL);
 }
 
+/* Windows allows 32767 characters per environment value; the old 4096-byte buffer rejected
+ * anything longer as "missing variable", which is both wrong and unactionable. Keys are kept
+ * short (1024) because every platform limits them far below that in practice. */
+#define SLIVER_SETENV_KEY_MAX 1024
+#define SLIVER_SETENV_VALUE_MAX 32768
+
 int handle_setenv(const sliver_envelope_t *req, sliver_buf_t *out) {
-  char key[512];
-  char value[4096];
-  if (sliver_setenv_req_decode(req->data, req->data_len, key, sizeof(key), value,
-                               sizeof(value)) != 0) {
-    return sliver_empty_response_encode(out, "setenv: missing variable");
+  char key[SLIVER_SETENV_KEY_MAX];
+  char *value;
+  int rc;
+
+  /* On the heap: 32 KiB on the session read loop's stack is avoidable, and the buffer is short
+   * lived. */
+  value = (char *)malloc(SLIVER_SETENV_VALUE_MAX);
+  if (value == NULL) {
+    return sliver_empty_response_encode(out, "setenv: out of memory");
   }
-  if (sliver_env_set(key, value) != 0) {
-    return sliver_empty_response_encode(out, "setenv: cannot set the variable");
+  if (sliver_setenv_req_decode(req->data, req->data_len, key, sizeof(key), value,
+                               SLIVER_SETENV_VALUE_MAX) != 0) {
+    free(value);
+    /* The decoder rejects rather than truncates, so this covers malformed, missing and
+     * oversized fields; say which limits apply instead of blaming a missing variable. */
+    return sliver_empty_response_encode(
+        out, "setenv: malformed request (needs EnvVar{Key, Value}; key < 1024 bytes, value < 32768 bytes)");
+  }
+  rc = sliver_env_set(key, value);
+  if (rc != 0) {
+    char err[1200];
+    (void)snprintf(err, sizeof(err), "setenv %s: cannot set the variable (win32/errno %lu)", key,
+                   sliver_env_last_error);
+    free(value);
+    return sliver_empty_response_encode(out, err);
   }
   LOG_DEBUG("setenv: %s set (%u bytes)", key, (unsigned)strlen(value));
+  free(value);
   return sliver_empty_response_encode(out, NULL);
 }
 
