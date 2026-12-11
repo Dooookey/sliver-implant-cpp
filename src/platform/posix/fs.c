@@ -14,6 +14,7 @@
 #endif
 
 #include "sliver/fs.h"
+#include "sliver/platform.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -151,6 +152,13 @@ int sliver_path_match(const char *pattern, const char *name) {
     return 0;
   }
   return match_wild(pattern, name);
+}
+
+FILE *sliver_fs_fopen(const char *path, const char *mode) {
+  if (path == NULL || mode == NULL) {
+    return NULL;
+  }
+  return fopen(path, mode);
 }
 
 int sliver_fs_exists(const char *path) {

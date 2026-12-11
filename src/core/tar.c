@@ -229,3 +229,112 @@ int sliver_tar_finish(sliver_buf_t *out) {
   }
   return 0;
 }
+
+static int tar_octal(const unsigned char *field, size_t width, unsigned long long *out) {
+  unsigned long long v = 0;
+  size_t i;
+  int seen = 0;
+  for (i = 0; i < width; ++i) {
+    unsigned char c = field[i];
+    if (c == ' ' || c == 0) {
+      if (seen) {
+        break;
+      }
+      continue;
+    }
+    if (c < '0' || c > '7') {
+      return -1;
+    }
+    v = (v << 3) + (unsigned long long)(c - '0');
+    seen = 1;
+  }
+  *out = v;
+  return 0;
+}
+
+int sliver_tar_extract(const void *data, size_t len, const char *dest, int overwrite, int *written,
+                       int *skipped) {
+  const unsigned char *p = (const unsigned char *)data;
+  char long_name[512];
+  size_t off = 0;
+
+  if (data == NULL || dest == NULL || written == NULL || skipped == NULL) {
+    return -1;
+  }
+  *written = 0;
+  *skipped = 0;
+  long_name[0] = '\0';
+  while (off + TAR_BLOCK <= len) {
+    const unsigned char *hdr = p + off;
+    unsigned long long size = 0;
+    char name[256];
+    char path[1024];
+    char type;
+    int all_zero = 1;
+    size_t i;
+
+    for (i = 0; i < TAR_BLOCK; ++i) {
+      if (hdr[i] != 0) {
+        all_zero = 0;
+        break;
+      }
+    }
+    if (all_zero) {
+      break;
+    }
+    if (tar_octal(hdr + 124, 12, &size) != 0) {
+      (*skipped)++;
+      break;
+    }
+    type = (char)hdr[156];
+    if (long_name[0] != '\0' && type != 'L') {
+      (void)snprintf(name, sizeof(name), "%.255s", long_name);
+      long_name[0] = '\0';
+    } else {
+      (void)snprintf(name, sizeof(name), "%.100s", (const char *)hdr);
+    }
+    off += TAR_BLOCK;
+    if (off + (size_t)size > len) {
+      (*skipped)++;
+      break;
+    }
+    if (type == 'L') {
+      /* GNU long name: the payload is the next member's name. */
+      (void)snprintf(long_name, sizeof(long_name), "%.511s", (const char *)(p + off));
+    } else if (type == 'x' || type == 'g') {
+      /* pax extended header: nothing we need. */
+    } else if (type == '5') {
+      (void)snprintf(path, sizeof(path), "%.500s/%.200s", dest, name);
+      if (sliver_fs_mkdirs(path) == 0) {
+        (*written)++;
+      } else {
+        (*skipped)++;
+      }
+    } else if (type == '0' || type == 0) {
+      (void)snprintf(path, sizeof(path), "%.500s/%.200s", dest, name);
+      {
+        /* Make sure the parent exists: archives from the console carry dir entries, but not
+         * always in front of their children. */
+        char parent[1024];
+        char *slash;
+        (void)snprintf(parent, sizeof(parent), "%s", path);
+        slash = strrchr(parent, '/');
+        if (slash != NULL) {
+          *slash = '\0';
+          (void)sliver_fs_mkdirs(parent);
+        }
+      }
+      /* extractFiles() skips an existing member unless Overwrite was requested; writing in
+       * append mode doubled the content on a second upload. */
+      if (!overwrite && sliver_fs_exists(path)) {
+        (*skipped)++;
+      } else if (sliver_fs_write_chunk(path, p + off, (size_t)size, 1) == 0) {
+        (*written)++;
+      } else {
+        (*skipped)++;
+      }
+    }
+    off += (size_t)((size + TAR_BLOCK - 1) / TAR_BLOCK) * TAR_BLOCK;
+  }
+  return 0;
+}

@@ -9,6 +9,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,6 +32,10 @@ uint64_t sliver_now_ms(void);
  * and the offset in seconds east of UTC. The console rebuilds a FixedZone from both, so a wrong
  * or missing offset shifts every timestamp ls prints. */
 int sliver_local_timezone(char *name, size_t cap, int32_t *offset_seconds);
+
+/* fopen() that treats `path` as UTF-8. The C runtime opens ANSI paths, so on Windows a Chinese
+ * file name arrived as mojibake ("upload 中文.txt" created a different name). */
+FILE *sliver_fs_fopen(const char *path, const char *mode);
 void sliver_sleep_ms(uint32_t ms);
 
 sliver_mutex_t *sliver_mutex_create(void);

@@ -793,6 +793,12 @@ int sliver_upload_req_decode(const void *data, size_t len, sliver_upload_req_t *
       if (sliver_reader_string(&r, out->file_name, sizeof(out->file_name)) != 0) {
         return -1;
       }
+    } else if (field == 6 && wire == 0) {
+      uint64_t v;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      out->is_directory = v != 0;
     } else if (field == 7 && wire == 0) {
       uint64_t v;
       if (sliver_reader_varint(&r, &v) != 0) {

@@ -18,6 +18,12 @@ int sliver_tar_build(const char *root, const char *prefix, int recurse, size_t m
 int sliver_tar_add_file(sliver_buf_t *out, const char *disk_path, const char *member, int64_t size,
                         int64_t mtime);
 
+/* Unpacks an ustar archive into `dest` (created when missing). Directories become
+ * sliver_fs_mkdirs, regular files are written with the overwrite flag; pax/GNU long-name
+ * entries are understood because the console's Go writer emits them for long names. */
+int sliver_tar_extract(const void *data, size_t len, const char *dest, int overwrite, int *written,
+                       int *skipped);
+
 /* Writes the two zero blocks that terminate an archive. */
 int sliver_tar_finish(sliver_buf_t *out);
 

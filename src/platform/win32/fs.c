@@ -162,6 +162,19 @@ int sliver_fs_stat(const char *path, sliver_dir_entry_t *out) {
   return 0;
 }
 
+FILE *sliver_fs_fopen(const char *path, const char *mode) {
+  WCHAR wpath[MAX_PATH * 2];
+  WCHAR wmode[16];
+  if (path == NULL || mode == NULL) {
+    return NULL;
+  }
+  if (utf8_to_wide(path, wpath, sizeof(wpath) / sizeof(wpath[0])) != 0 ||
+      utf8_to_wide(mode, wmode, sizeof(wmode) / sizeof(wmode[0])) != 0) {
+    return NULL;
+  }
+  return _wfopen(wpath, wmode);
+}
+
 int sliver_fs_exists(const char *path) {
   DWORD attrs;
   WCHAR wpath[MAX_PATH * 2];
@@ -235,75 +248,47 @@ int sliver_fs_chdir(const char *path) {
 }
 
 int sliver_fs_abspath(const char *path, char *buf, size_t cap) {
+  WCHAR wpath[MAX_PATH * 2];
+  WCHAR wfull[MAX_PATH * 4];
   DWORD n;
   if (path == NULL || buf == NULL) {
     return -1;
   }
-  n = GetFullPathNameA(path, (DWORD)cap, buf, NULL);
-  if (n == 0 || n >= cap) {
+  /* Wide API: GetFullPathNameA turned a UTF-8 path into the ANSI code page, so an upload to a
+   * Chinese directory resolved to a different (mojibake) path. */
+  if (utf8_to_wide(path, wpath, sizeof(wpath) / sizeof(wpath[0])) != 0) {
+    return -1;
+  }
+  n = GetFullPathNameW(wpath, (DWORD)(sizeof(wfull) / sizeof(wfull[0])), wfull, NULL);
+  if (n == 0 || n >= sizeof(wfull) / sizeof(wfull[0])) {
+    return -1;
+  }
+  if (WideCharToMultiByte(CP_UTF8, 0, wfull, -1, buf, (int)cap, NULL, NULL) <= 0) {
     return -1;
   }
   return 0;
 }
 
 int sliver_fs_mkdir(const char *path) {
-  DWORD err;
+  WCHAR wdir[MAX_PATH * 2];
   DWORD attrs;
 
   if (path == NULL || path[0] == '\0') {
     return -1;
   }
-  if (CreateDirectoryA(path, NULL)) {
+  if (utf8_to_wide(path, wdir, sizeof(wdir) / sizeof(wdir[0])) != 0) {
+    return -1;
+  }
+  if (CreateDirectoryW(wdir, NULL)) {
     return 0;
   }
-  err = GetLastError();
-  /* An existing directory is success (os.MkdirAll semantics in the Go implant), but an
-   * existing *file* is not: CreateDirectoryA reports ERROR_ALREADY_EXISTS for both, and
-   * mapping both to success made `mkdir <existing file>` answer "created". */
-  if (err == ERROR_ALREADY_EXISTS) {
-    attrs = GetFileAttributesA(path);
-    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-      return 0;
-    }
-    err = ERROR_DIRECTORY;
+  /* An existing directory is success (os.MkdirAll semantics in the Go implant), but an existing
+   * *file* is not: CreateDirectory reports ERROR_ALREADY_EXISTS for both. */
+  if (GetLastError() != ERROR_ALREADY_EXISTS) {
+    return -1;
   }
-  sliver_fs_set_error((int)err);
-  return -1;
-}
-
-/* 1 when `path` names the root of a mounted volume. Removing that without force is refused
- * (the Go implant does the same in rmHandler): a typo in `rm -r C:\` is unrecoverable. */
-int sliver_fs_is_volume_root(const char *path) {
-  char root[MAX_PATH];
-  char full[MAX_PATH];
-  size_t len;
-
-  if (path == NULL || path[0] == '\0') {
-    return 0;
-  }
-  if (GetFullPathNameA(path, (DWORD)sizeof(full), full, NULL) == 0) {
-    return 0;
-  }
-  if (GetVolumePathNameA(full, root, (DWORD)sizeof(root)) == 0) {
-    return 0;
-  }
-  len = strlen(root);
-  /* GetVolumePathNameA returns the root with a trailing separator ("C:\\"); the requested
-   * path normally does not ("C:" + separator, or "C:\\" copied verbatim). Compare without
-   * the trailing separator, but only when what is left is the drive/share itself. */
-  while (len > 0 && (root[len - 1] == '\\' || root[len - 1] == '/')) {
-    root[--len] = '\0';
-  }
-  if (len == 0) {
-    return 0;
-  }
-  {
-    size_t full_len = strlen(full);
-    while (full_len > 0 && (full[full_len - 1] == '\\' || full[full_len - 1] == '/')) {
-      full[--full_len] = '\0';
-    }
-    return _stricmp(full, root) == 0 ? 1 : 0;
-  }
+  attrs = GetFileAttributesW(wdir);
+  return (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) ? 0 : -1;
 }
 
 static int remove_tree(const char *path, int force) {
@@ -357,12 +342,51 @@ static int remove_tree(const char *path, int force) {
   return DeleteFileA(path) ? 0 : -1;
 }
 
+int sliver_fs_is_volume_root(const char *path) {
+  char root[MAX_PATH];
+  char full[MAX_PATH];
+  size_t len;
+
+  if (path == NULL || path[0] == '\0') {
+    return 0;
+  }
+  if (GetFullPathNameA(path, (DWORD)sizeof(full), full, NULL) == 0) {
+    return 0;
+  }
+  if (GetVolumePathNameA(full, root, (DWORD)sizeof(root)) == 0) {
+    return 0;
+  }
+  len = strlen(root);
+  /* GetVolumePathNameA returns the root with a trailing separator ("C:\\"); the requested
+   * path normally does not ("C:" + separator, or "C:\\" copied verbatim). Compare without
+   * the trailing separator, but only when what is left is the drive/share itself. */
+  while (len > 0 && (root[len - 1] == '\\' || root[len - 1] == '/')) {
+    root[--len] = '\0';
+  }
+  if (len == 0) {
+    return 0;
+  }
+  {
+    size_t full_len = strlen(full);
+    while (full_len > 0 && (full[full_len - 1] == '\\' || full[full_len - 1] == '/')) {
+      full[--full_len] = '\0';
+    }
+    return _stricmp(full, root) == 0 ? 1 : 0;
+  }
+}
+
 int sliver_fs_remove(const char *path, int recursive, int force) {
   DWORD attrs;
   if (path == NULL || path[0] == '\0') {
     return -1;
   }
-  attrs = GetFileAttributesA(path);
+  {
+    WCHAR wattr[MAX_PATH * 2];
+    attrs = INVALID_FILE_ATTRIBUTES;
+    if (utf8_to_wide(path, wattr, sizeof(wattr) / sizeof(wattr[0])) == 0) {
+      attrs = GetFileAttributesW(wattr);
+    }
+  }
   if (attrs == INVALID_FILE_ATTRIBUTES) {
     sliver_fs_set_error((int)GetLastError());
     return -1;
@@ -387,7 +411,13 @@ int sliver_fs_is_dir(const char *path) {
   if (path == NULL || path[0] == '\0') {
     return 0;
   }
-  attrs = GetFileAttributesA(path);
+  {
+    WCHAR wattr[MAX_PATH * 2];
+    attrs = INVALID_FILE_ATTRIBUTES;
+    if (utf8_to_wide(path, wattr, sizeof(wattr) / sizeof(wattr[0])) == 0) {
+      attrs = GetFileAttributesW(wattr);
+    }
+  }
   return (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) ? 1 : 0;
 }
 
@@ -416,7 +446,13 @@ int sliver_fs_chmod(const char *path, const char *mode, int recursive) {
   if (path == NULL || path[0] == '\0') {
     return -1;
   }
-  attrs = GetFileAttributesA(path);
+  {
+    WCHAR wattr[MAX_PATH * 2];
+    attrs = INVALID_FILE_ATTRIBUTES;
+    if (utf8_to_wide(path, wattr, sizeof(wattr) / sizeof(wattr[0])) == 0) {
+      attrs = GetFileAttributesW(wattr);
+    }
+  }
   if (attrs == INVALID_FILE_ATTRIBUTES) {
     sliver_fs_set_error((int)GetLastError());
     return -1;

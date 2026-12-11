@@ -834,6 +834,12 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				named, sized, moded, zone, zoneOffset, owners, len(globbed))
 		}()
 
+		if detail := uploadEdges(sess, serverPriv, serverPub, clientPub); detail != "" {
+			failf("UPLOAD", "%s", detail)
+		} else {
+			okf("UPLOAD", "UTF-8 member name kept, FileName honoured, a tar.gz directory unpacked (2 files)")
+		}
+
 		// whoami ------------------------------------------------------------
 		identity := ""
 		func() {
@@ -1600,7 +1606,8 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				failf(cmd, "upload refused: %s", e)
 				return
 			}
-			if got := firstString(b[3], 1); got != "a.txt" {
+			// The Go handler answers with filepath.Abs(Path), so the reply carries the full path.
+			if got := firstString(b[3], 1); !strings.HasSuffix(got, "a.txt") {
 				failf(cmd, "Path=%q, want %q", got, "a.txt")
 				return
 			}
@@ -3220,6 +3227,97 @@ func protoBytes(field uint64, b []byte) []byte {
 
 // downloadData returns Download.Data (field 2).
 // Download.Data is field 6 (Path=1, Encoder=2, Exists=3, Start=4, Stop=5).
+// uploadEdges covers the three upload paths the console produces: a UTF-8 member name, a
+// directory upload (tar.gz with IsDirectory), and FileName used when the target is a directory.
+func uploadEdges(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey) string {
+	base := "build/w6-upload"
+	_, _, _ = rpcCall(sess, priv, pub, clientPub, 940, 16, protoStr(1, base), 17)
+
+	// 1. UTF-8 name: the implant opens paths through the platform's UTF-8 fopen.
+	const uniName = "\u4e2d\u6587-up.txt"
+	uniPath := base + "/" + uniName
+	body := append(protoStr(1, uniPath), protoStr(5, uniName)...)
+	body = append(body, protoBytes(3, []byte("utf8-ok"))...)
+	body = append(body, protoVarint(7, 1)...)
+	if _, _, err := rpcCall(sess, priv, pub, clientPub, 941, 9, body, 10); err != nil {
+		return fmt.Sprintf("utf8 upload: transport: %v", err)
+	}
+	_, lb, err := rpcCall(sess, priv, pub, clientPub, 942, 5, protoStr(1, base), 6)
+	if err != nil {
+		return fmt.Sprintf("ls after utf8 upload: %v", err)
+	}
+	found := false
+	for _, fi := range lsFileInfos(lb[3]) {
+		if fi.name == uniName {
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Sprintf("ls does not list %q after the upload", uniName)
+	}
+	if _, rb, err := rpcCall(sess, priv, pub, clientPub, 943, 7, protoStr(1, uniPath), 8); err != nil {
+		return fmt.Sprintf("reading the utf8 file: %v", err)
+	} else if got := string(downloadPayload(rb)); got != "utf8-ok" {
+		return fmt.Sprintf("utf8 file content is %q, want %q", got, "utf8-ok")
+	}
+
+	// 2. FileName: target is an existing directory, the member name comes from FileName.
+	if _, ub, err := rpcCall(sess, priv, pub, clientPub, 944, 9, append(append(
+		protoStr(1, base), protoStr(5, "by-name.txt")...), protoBytes(3, []byte("named"))...), 10); err != nil {
+		return fmt.Sprintf("FileName upload: transport: %v", err)
+	} else if e := responseErr(ub[3]); !strings.Contains(e, "exists") && e != "" {
+		return fmt.Sprintf("FileName upload said %q", e)
+	}
+	if _, rb, err := rpcCall(sess, priv, pub, clientPub, 945, 7, protoStr(1, base+"/by-name.txt"), 8); err != nil {
+		return fmt.Sprintf("reading the FileName member: %v", err)
+	} else if got := string(downloadPayload(rb)); got != "named" {
+		return fmt.Sprintf("FileName member is %q, want %q", got, "named")
+	}
+
+	// 3. Directory upload: a tar.gz built by the Go writer, IsDirectory set, into a new path.
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	for _, f := range []struct{ name, body string }{{"one.txt", "111"}, {"two.txt", "222"}} {
+		if err := tw.WriteHeader(&tar.Header{
+			Name: f.name, Mode: 0o644, Size: int64(len(f.body)), Typeflag: tar.TypeReg,
+		}); err != nil {
+			return fmt.Sprintf("tar header: %v", err)
+		}
+		if _, err := tw.Write([]byte(f.body)); err != nil {
+			return fmt.Sprintf("tar body: %v", err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return fmt.Sprintf("tar close: %v", err)
+	}
+	var gzBuf bytes.Buffer
+	zw := gzip.NewWriter(&gzBuf)
+	if _, err := zw.Write(tarBuf.Bytes()); err != nil {
+		return fmt.Sprintf("gzip: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		return fmt.Sprintf("gzip close: %v", err)
+	}
+	dirTarget := base + "/unpacked"
+	dirBody := append(protoStr(1, dirTarget), protoStr(2, "gzip")...)
+	dirBody = append(dirBody, protoBytes(3, gzBuf.Bytes())...)
+	dirBody = append(dirBody, protoVarint(6, 1)...)
+	dirBody = append(dirBody, protoVarint(7, 1)...) // Overwrite: the harness runs twice
+	if _, db, err := rpcCall(sess, priv, pub, clientPub, 946, 9, dirBody, 10); err != nil {
+		return fmt.Sprintf("directory upload: transport: %v", err)
+	} else if e := responseErr(db[3]); e != "" {
+		return fmt.Sprintf("directory upload said %q", e)
+	} else if firstVarint(db[3], 2) != 2 {
+		return fmt.Sprintf("directory upload wrote %d files, want 2", firstVarint(db[3], 2))
+	}
+	if _, rb, err := rpcCall(sess, priv, pub, clientPub, 947, 7, protoStr(1, dirTarget+"/two.txt"), 8); err != nil {
+		return fmt.Sprintf("reading an unpacked file: %v", err)
+	} else if got := string(downloadPayload(rb)); got != "222" {
+		return fmt.Sprintf("unpacked two.txt is %q, want %q", got, "222")
+	}
+	return ""
+}
+
 // downloadEdges covers what the console cannot show in one line: a directory has to arrive as a
 // readable tar.gz, MaxLines keeps the first N lines, a directory is refused when the command is
 // file-only, and a pattern that matches nothing says so.

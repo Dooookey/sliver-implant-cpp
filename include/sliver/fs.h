@@ -48,6 +48,8 @@ int sliver_fs_chdir(const char *path);
  * calls os.MkdirAll); a path that is already a file is an error, because EEXIST cannot tell
  * the two apart on its own. */
 int sliver_fs_mkdir(const char *path);
+/* os.MkdirAll: creates every missing component, an existing component is fine. */
+int sliver_fs_mkdirs(const char *path);
 /* 1 when `path` names the root of a mounted volume ("C:\\", "\\\\server\\share", "/").
  * Removing a volume root is refused without force, like the Go implant's rmHandler. */
 int sliver_fs_is_volume_root(const char *path);

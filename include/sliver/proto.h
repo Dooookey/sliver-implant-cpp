@@ -224,6 +224,7 @@ typedef struct {
   const void *data;
   size_t data_len;
   int overwrite;
+  int is_directory;
   char file_name[256];
   char encoder[32];
 } sliver_upload_req_t;

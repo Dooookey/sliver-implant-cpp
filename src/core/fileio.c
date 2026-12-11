@@ -8,14 +8,31 @@
 #include <stdio.h>
 #include <sys/types.h> /* off_t */
 
+#include "sliver/fs.h"
+#include "sliver/platform.h"
+
+
 #if defined(_WIN32)
 #include <windows.h>
 #endif
+
+/* One place that records why an open failed, so the RPC answer says "No such file or directory"
+ * instead of "No error information". */
+static int sliver_io_fail(void) {
+#if defined(_WIN32)
+  sliver_fs_set_error((int)GetLastError());
+#else
+  sliver_fs_set_error(errno);
+#endif
+  return -1;
+}
+
 
 #if defined(_WIN32)
 #define SLIVER_FSEEK(f, off) _fseeki64((f), (long long)(off), SEEK_SET)
 #define SLIVER_FSEEK_END(f)  _fseeki64((f), 0, SEEK_END)
 #define SLIVER_FTELL(f)      _ftelli64((f))
+
 #else
 #define SLIVER_FSEEK(f, off) fseeko((f), (off_t)(off), SEEK_SET)
 #define SLIVER_FSEEK_END(f)  fseeko((f), 0, SEEK_END)
@@ -37,9 +54,9 @@ int sliver_fs_read_chunk(const char *path, int64_t start, int64_t max, sliver_bu
   if (path == NULL || out == NULL || out->failed) {
     return -1;
   }
-  f = fopen(path, "rb");
+  f = sliver_fs_fopen(path, "rb");
   if (f == NULL) {
-    return -1;
+    return sliver_io_fail();
   }
   if (max <= 0) {
     max = 64 * 1024;
@@ -89,14 +106,35 @@ int sliver_fs_read_chunk(const char *path, int64_t start, int64_t max, sliver_bu
   return 0;
 }
 
+int sliver_fs_mkdirs(const char *path) {
+  char tmp[1024];
+  size_t i;
+
+  if (path == NULL || path[0] == '\0') {
+    return -1;
+  }
+  if (snprintf(tmp, sizeof(tmp), "%s", path) >= (int)sizeof(tmp)) {
+    return -1;
+  }
+  for (i = 1; tmp[i] != '\0'; ++i) {
+    if (tmp[i] == '/' || tmp[i] == '\\') {
+      char sep = tmp[i];
+      tmp[i] = '\0';
+      (void)sliver_fs_mkdir(tmp); /* an existing component is success */
+      tmp[i] = sep;
+    }
+  }
+  return sliver_fs_mkdir(tmp);
+}
+
 int sliver_fs_write_chunk(const char *path, const void *data, size_t len, int overwrite) {
   FILE *f;
   if (path == NULL) {
     return -1;
   }
-  f = fopen(path, overwrite ? "wb" : "ab");
+  f = sliver_fs_fopen(path, overwrite ? "wb" : "ab");
   if (f == NULL) {
-    return -1;
+    return sliver_io_fail();
   }
   if (len != 0 && fwrite(data, 1, len, f) != len) {
     (void)fclose(f);
@@ -124,9 +162,9 @@ int64_t sliver_fs_size(const char *path) {
   if (path == NULL) {
     return -1;
   }
-  f = fopen(path, "rb");
+  f = sliver_fs_fopen(path, "rb");
   if (f == NULL) {
-    return -1;
+    return sliver_io_fail();
   }
   /* Seek to the end first: ftell on a freshly opened file is always 0. */
   if (SLIVER_FSEEK_END(f) != 0) {
