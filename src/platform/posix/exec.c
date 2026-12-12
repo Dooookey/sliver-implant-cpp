@@ -104,6 +104,17 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
       argv_local[i + 1] = (char *)(args[i] != NULL ? args[i] : "");
     }
     argv_local[argc + 1] = NULL;
+    /* stdin must not be the implant's: a child that reads input would block the RPC (Go leaves
+     * cmd.Stdin nil, so the child gets the null device). */
+    {
+      int devnull_in = open("/dev/null", O_RDONLY);
+      if (devnull_in >= 0) {
+        (void)dup2(devnull_in, STDIN_FILENO);
+        if (devnull_in > STDERR_FILENO) {
+          (void)close(devnull_in);
+        }
+      }
+    }
     if (capture) {
       (void)dup2(out_pipe[1], STDOUT_FILENO);
       (void)dup2(err_pipe[1], STDERR_FILENO);

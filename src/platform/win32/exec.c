@@ -282,10 +282,20 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
   si.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
   si.StartupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
   si.StartupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-  if (capture && (si.StartupInfo.hStdInput == NULL || si.StartupInfo.hStdInput == INVALID_HANDLE_VALUE)) {
-    si.StartupInfo.hStdInput = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                               OPEN_EXISTING, 0, NULL);
-    if (si.StartupInfo.hStdInput == INVALID_HANDLE_VALUE) {
+  {
+    /* The child must never read the implant's stdin: `execute -o cmd.exe` (no arguments) waited
+     * for console input and the RPC hit its deadline. Go leaves cmd.Stdin nil, so the child sees
+     * the null device - do the same, whatever the inherited handle looks like. */
+    HANDLE nul = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                             OPEN_EXISTING, 0, NULL);
+    if (nul != INVALID_HANDLE_VALUE) {
+      if (nul_in != NULL && nul_in != INVALID_HANDLE_VALUE) {
+        (void)CloseHandle(nul_in);
+      }
+      nul_in = nul;
+      si.StartupInfo.hStdInput = nul;
+    } else if (capture && (si.StartupInfo.hStdInput == NULL ||
+                           si.StartupInfo.hStdInput == INVALID_HANDLE_VALUE)) {
       si.StartupInfo.hStdInput = NULL;
     }
   }
