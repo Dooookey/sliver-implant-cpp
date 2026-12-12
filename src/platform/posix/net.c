@@ -22,6 +22,8 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h> /* struct timeval for SO_*TIMEO */
+#include <pwd.h> /* getpwuid */
+#include <unistd.h> /* geteuid */
 #include <sys/types.h>
 #if defined(__linux__)
 #include <arpa/inet.h>
@@ -182,14 +184,29 @@ int sliver_hostname(char *buf, size_t cap) {
 }
 
 int sliver_username(char *buf, size_t cap) {
-  const char *user = getenv("USER");
-  if (user == NULL) {
-    user = getenv("LOGNAME");
-  }
-  if (buf == NULL || cap == 0 || user == NULL) {
+  /* os/user.Current(): the passwd entry for the effective uid, not an environment variable a
+   * service context may not have. */
+  struct passwd *pw;
+
+  if (buf == NULL || cap == 0) {
     return -1;
   }
-  (void)snprintf(buf, cap, "%s", user);
+  pw = getpwuid(geteuid());
+  if (pw != NULL && pw->pw_name != NULL && pw->pw_name[0] != '\0') {
+    (void)snprintf(buf, cap, "%s", pw->pw_name);
+    return 0;
+  }
+  {
+    const char *user = getenv("USER");
+    if (user == NULL) {
+      user = getenv("LOGNAME");
+    }
+    if (user != NULL) {
+      (void)snprintf(buf, cap, "%s", user);
+      return 0;
+    }
+  }
+  (void)snprintf(buf, cap, "%u", (unsigned)geteuid());
   return 0;
 }
 

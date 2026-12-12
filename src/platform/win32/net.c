@@ -5,6 +5,7 @@
 
 #include "sliver/platform.h"
 #include "sliver/proc.h"
+#include "sliver/token.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -176,12 +177,27 @@ int sliver_hostname(char *buf, size_t cap) {
 }
 
 int sliver_username(char *buf, size_t cap) {
-  const char *user = getenv("USERNAME");
-  if (buf == NULL || cap == 0 || user == NULL) {
+  /* The Go implant registers the account as DOMAIN\user, and that string is what `sessions` and
+   * whoami's "Logon ID" line show. A bare USERNAME made our sessions read "Dokey" where the
+   * official implant reads "DESKTOP-X\Dokey". */
+  const char *domain;
+  const char *user;
+
+  if (buf == NULL || cap == 0) {
     return -1;
   }
-  (void)snprintf(buf, cap, "%s", user);
-  return 0;
+  domain = getenv("USERDOMAIN");
+  user = getenv("USERNAME");
+  if (user != NULL && user[0] != '\0') {
+    if (domain != NULL && domain[0] != '\0') {
+      (void)snprintf(buf, cap, "%s\\%s", domain, user);
+    } else {
+      (void)snprintf(buf, cap, "%s", user);
+    }
+    return 0;
+  }
+  /* No environment (service context): resolve the token's owner SID instead. */
+  return sliver_token_owner(buf, cap);
 }
 
 unsigned sliver_current_pid(void) { return (unsigned)GetCurrentProcessId(); }
