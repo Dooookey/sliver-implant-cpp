@@ -213,6 +213,22 @@ int sliver_username(char *buf, size_t cap) {
   return 0;
 }
 
+int sliver_uid(char *buf, size_t cap) {
+  if (buf == NULL || cap == 0) {
+    return -1;
+  }
+  (void)snprintf(buf, cap, "%u", (unsigned)geteuid());
+  return 0;
+}
+
+int sliver_gid(char *buf, size_t cap) {
+  if (buf == NULL || cap == 0) {
+    return -1;
+  }
+  (void)snprintf(buf, cap, "%u", (unsigned)getegid());
+  return 0;
+}
+
 unsigned sliver_current_pid(void) { return (unsigned)getpid(); }
 
 void sliver_socket_set_recv_timeout(sliver_socket_t *s, int ms) {

@@ -409,6 +409,10 @@ static int run_mtls_session(int argc, char **argv) {
   }
   if (sliver_username(username, sizeof(username)) == 0) {
     (void)snprintf(reg.username, sizeof(reg.username), "%s", username);
+    /* Go reports user.Current().Uid/Gid here; the console's getuid/getgid print exactly
+     * these two strings (SID on Windows, numeric on POSIX). */
+    (void)sliver_uid(reg.uid, sizeof(reg.uid));
+    (void)sliver_gid(reg.gid, sizeof(reg.gid));
   }
   (void)snprintf(reg.uuid, sizeof(reg.uuid), "%s",
                  sliver_config_build_id()[0] != '\0' ? sliver_config_build_id()

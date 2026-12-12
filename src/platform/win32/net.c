@@ -200,6 +200,74 @@ int sliver_username(char *buf, size_t cap) {
   return sliver_token_owner(buf, cap);
 }
 
+/* The account SID of the token in effect, as a string: this is what Go's user.Current() reports on
+ * Windows for both Uid and Gid. */
+static int token_sid_string(char *buf, size_t cap) {
+  HANDLE token = NULL;
+  TOKEN_USER *user = NULL;
+  DWORD size = 0;
+  int rc = -1;
+
+  if (buf == NULL || cap == 0) {
+    return -1;
+  }
+  buf[0] = 0;
+  if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) &&
+      !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+    return -1;
+  }
+  (void)GetTokenInformation(token, TokenUser, NULL, 0, &size);
+  if (size != 0) {
+    user = (TOKEN_USER *)malloc(size);
+  }
+  if (user != NULL && GetTokenInformation(token, TokenUser, user, size, &size)) {
+    /* S-1-5-21-... assembled from the raw SID layout. The SID helper API needs headers that clash
+     * with the ordering this file uses, and the layout is three fixed fields plus a DWORD array:
+     * revision, sub-authority count, 6-byte authority, then the sub-authorities little-endian. */
+    const unsigned char *raw = (const unsigned char *)user->User.Sid;
+    unsigned revision;
+    unsigned count;
+    const unsigned char *authority;
+    const unsigned char *subs;
+    size_t used;
+    unsigned i;
+
+    /* A SID always starts with the revision byte; a zero revision means the buffer is not a SID. */
+    revision = raw[0];
+    if (revision == 0 || revision > 15) {
+      free(user);
+      (void)CloseHandle(token);
+      return -1;
+    }
+    count = raw[1];
+    authority = raw + 2;
+    subs = raw + 8;
+    used = (size_t)snprintf(buf, cap, "S-%u-", revision);
+    if (authority[0] == 0 && authority[1] == 0) {
+      unsigned long value = ((unsigned long)authority[2] << 24) | ((unsigned long)authority[3] << 16) |
+                            ((unsigned long)authority[4] << 8) | (unsigned long)authority[5];
+      used += (size_t)snprintf(buf + used, cap > used ? cap - used : 0, "%lu", value);
+    } else {
+      used += (size_t)snprintf(buf + used, cap > used ? cap - used : 0, "0x%02x%02x%02x%02x%02x%02x",
+                               authority[0], authority[1], authority[2], authority[3], authority[4],
+                               authority[5]);
+    }
+    for (i = 0; i < count && used < cap; ++i) {
+      unsigned long sub = (unsigned long)subs[i * 4] | ((unsigned long)subs[i * 4 + 1] << 8) |
+                          ((unsigned long)subs[i * 4 + 2] << 16) |
+                          ((unsigned long)subs[i * 4 + 3] << 24);
+      used += (size_t)snprintf(buf + used, cap - used, "-%lu", sub);
+    }
+    rc = 0;
+  }
+  free(user);
+  (void)CloseHandle(token);
+  return rc;
+}
+
+int sliver_uid(char *buf, size_t cap) { return token_sid_string(buf, cap); }
+int sliver_gid(char *buf, size_t cap) { return token_sid_string(buf, cap); }
+
 unsigned sliver_current_pid(void) { return (unsigned)GetCurrentProcessId(); }
 
 void sliver_socket_set_recv_timeout(sliver_socket_t *s, int ms) {

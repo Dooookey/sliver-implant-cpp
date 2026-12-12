@@ -584,6 +584,13 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		return
 	}
 	rv, rb := envelopeFields(bytesFields[3])
+	if len(rb[5]) == 0 {
+		fmt.Printf("REGISTER FAIL: Uid is empty (the console's getuid would print nothing)\n")
+	} else if len(rb[6]) == 0 {
+		fmt.Printf("REGISTER FAIL: Gid is empty (the console's getgid would print nothing)\n")
+	} else {
+		fmt.Printf("REGISTER uid=%q gid=%q\n", string(rb[5]), string(rb[6]))
+	}
 	fmt.Printf("REGISTER ok: name=%q hostname=%q os=%q arch=%q pid=%d config=%q c2=%q\n",
 		string(rb[1]), string(rb[2]), string(rb[7]), string(rb[8]), int64(rv[9]),
 		string(rb[16]), string(rb[11]))

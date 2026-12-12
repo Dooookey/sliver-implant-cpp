@@ -105,6 +105,11 @@ void sliver_resolve_exe(const char *path, char *out, size_t cap);
 
 
 int sliver_username(char *buf, size_t cap);
+
+/* The account identifiers the Go implant reports in Register.Uid/Gid: the numeric ids on POSIX,
+ * the account SID string on Windows (both fields carry it there). */
+int sliver_uid(char *buf, size_t cap);
+int sliver_gid(char *buf, size_t cap);
 unsigned sliver_current_pid(void);
 /* Terminates the implant process (KillSessionReq). Does not return. */
 void sliver_process_exit(int code);
