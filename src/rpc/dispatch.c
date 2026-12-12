@@ -634,11 +634,6 @@ int sliver_rpc_handle_download(const sliver_envelope_t *req, sliver_buf_t *out) 
   } else {
     /* Filtered: add just the matched files. A matched directory is counted unreadable - the Go
      * implant walks it through readMultipleFiles, which needs the pattern split per entry. */
-    int i;
-    for (i = 0; i < matches.count && i < 64; ++i) {
-      (void)i;
-      break;
-    }
     (void)snprintf(path, sizeof(path), "%.1023s/%.255s", dir, matches.first);
     if (matches.first_is_dir) {
       unreadable = 1;

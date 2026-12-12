@@ -33,20 +33,31 @@
 #include "sliver/os.h"
 
 int handle_getprivs(const sliver_envelope_t *req, sliver_buf_t *out) {
-  sliver_priv_t privs[64];
   char integrity[32];
   char proc_name[256];
+  sliver_priv_t *privs;
   int n;
+  int rc;
 
   (void)req;
   integrity[0] = 0;
   proc_name[0] = 0;
-  n = sliver_getprivs(privs, 64, integrity, sizeof(integrity), proc_name, sizeof(proc_name));
+  /* Heap, not a 25 KiB stack array: the RPC runs on the session read loop, and a token with many
+   * privileges (an elevated one) was enough to make the frame questionable. */
+  privs = (sliver_priv_t *)calloc(96, sizeof(sliver_priv_t));
+  if (privs == NULL) {
+    return sliver_getprivs_encode(out, NULL, 0, NULL, NULL, "getprivs: out of memory");
+  }
+  LOG_DEBUG("rpc: getprivs enter");
+  n = sliver_getprivs(privs, 96, integrity, sizeof(integrity), proc_name, sizeof(proc_name));
   LOG_DEBUG("rpc: getprivs -> %d privileges (%s)", n, integrity);
   if (n < 0) {
+    free(privs);
     return sliver_getprivs_encode(out, NULL, 0, NULL, NULL, "getprivs: token query failed");
   }
-  return sliver_getprivs_encode(out, privs, n, integrity, proc_name, NULL);
+  rc = sliver_getprivs_encode(out, privs, n, integrity, proc_name, NULL);
+  free(privs);
+  return rc;
 }
 
 int handle_rev2self(const sliver_envelope_t *req, sliver_buf_t *out) {

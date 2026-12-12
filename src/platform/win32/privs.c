@@ -96,6 +96,41 @@ static const char *priv_description(const char *name) {
   return name;
 }
 
+/* The Go implant describes a privilege with LookupPrivilegeDisplayNameW, which is localised by the
+ * system locale (Chinese names on a Chinese Windows). The built-in table is only a fallback: it is
+ * English and was the whole answer before. */
+static int priv_display_name(const char *name, char *out, size_t cap) {
+  WCHAR wname[256];
+  WCHAR wdisplay[512];
+  DWORD len = (DWORD)(sizeof(wdisplay) / sizeof(wdisplay[0]));
+  /* LPDWORD, not LANGID*: the API writes a DWORD and a 2-byte variable corrupted the stack. */
+  DWORD lang = 0;
+
+  if (out == NULL || cap == 0) {
+    return -1;
+  }
+  if (MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, (int)(sizeof(wname) / sizeof(wname[0]))) <= 0) {
+    return -1;
+  }
+  LOG_DEBUG("privs: display lookup for %s", name);
+  /* This call faulted on a host where the same code worked under a low-integrity token; until the
+   * reason is known it must not be able to take the implant down. SEH keeps the built-in table as
+   * the fallback. */
+  __try {
+    if (!LookupPrivilegeDisplayNameW(NULL, wname, wdisplay, &len, &lang)) {
+      return -1;
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    LOG_WARN("privs: LookupPrivilegeDisplayNameW faulted for %s", name);
+    return -1;
+  }
+  wdisplay[len < (DWORD)(sizeof(wdisplay) / sizeof(wdisplay[0])) ? len : 0] = L'\0';
+  if (WideCharToMultiByte(CP_UTF8, 0, wdisplay, -1, out, (int)cap, NULL, NULL) <= 0) {
+    return -1;
+  }
+  return 0;
+}
+
 static const char *integrity_name(DWORD rid) {
   if (rid >= SECURITY_MANDATORY_SYSTEM_RID) return "System";
   if (rid >= SECURITY_MANDATORY_HIGH_RID) return "High";
@@ -141,7 +176,13 @@ static void privs_fill_row(sliver_priv_t *row, LUID luid, DWORD attributes) {
     }
   }
   (void)snprintf(row->name, sizeof(row->name), "%s", name);
-  (void)snprintf(row->description, sizeof(row->description), "%s", priv_description(name));
+  LOG_DEBUG("privs: row name=%s attrs=0x%x", row->name, (unsigned)attributes);
+  if (priv_display_name(name, row->description, sizeof(row->description)) != 0) {
+    (void)snprintf(row->description, sizeof(row->description), "%s", priv_description(name));
+    LOG_DEBUG("privs: display lookup failed for %s, used the built-in table", row->name);
+  } else {
+    LOG_DEBUG("privs: display '%s'", row->description);
+  }
   row->enabled = (attributes & SE_PRIVILEGE_ENABLED) != 0;
   row->enabled_by_default = (attributes & SE_PRIVILEGE_ENABLED_BY_DEFAULT) != 0;
   row->removed = (attributes & SE_PRIVILEGE_REMOVED) != 0;
@@ -164,13 +205,26 @@ static TOKEN_PRIVILEGES *privs_query(HANDLE token) {
   TOKEN_PRIVILEGES *privs;
 
   (void)GetTokenInformation(token, TokenPrivileges, NULL, 0, &size);
-  privs = (TOKEN_PRIVILEGES *)calloc(1, (size_t)(size != 0 ? size : sizeof(TOKEN_PRIVILEGES)) + 64);
+  if (size < sizeof(TOKEN_PRIVILEGES)) {
+    /* The size query failed: passing 4096 as the length into a small allocation made
+     * GetTokenInformation write past the buffer (heap corruption, no log, instant death). */
+    return NULL;
+  }
+  privs = (TOKEN_PRIVILEGES *)calloc(1, (size_t)size + 64);
   if (privs == NULL) {
     return NULL;
   }
-  if (!GetTokenInformation(token, TokenPrivileges, privs, size != 0 ? size : 4096, &size)) {
+  if (!GetTokenInformation(token, TokenPrivileges, privs, size, &size)) {
     free(privs);
     return NULL;
+  }
+  /* Never trust the count more than the buffer we got back. */
+  {
+    size_t room = (size > sizeof(DWORD)) ? ((size_t)size - sizeof(DWORD)) / sizeof(LUID_AND_ATTRIBUTES)
+                                         : 0;
+    if ((size_t)privs->PrivilegeCount > room) {
+      privs->PrivilegeCount = (DWORD)room;
+    }
   }
   return privs;
 }
@@ -242,7 +296,10 @@ int sliver_getprivs(sliver_priv_t *out, int max, char *integrity, size_t integri
     (void)CloseHandle(token);
     return -1;
   }
+  LOG_DEBUG("privs: token holds %u privilege(s), writing up to %d", (unsigned)privs->PrivilegeCount,
+            max);
   count = privs_write_rows(privs, out, max);
+  LOG_DEBUG("privs: wrote %d row(s)", count);
   free(privs);
 
   if (count == 0) {
@@ -262,7 +319,9 @@ int sliver_getprivs(sliver_priv_t *out, int max, char *integrity, size_t integri
     }
   }
 
+  LOG_DEBUG("privs: reading integrity");
   privs_integrity(token, integrity, integrity_cap);
+  LOG_DEBUG("privs: integrity '%s'", integrity);
   (void)CloseHandle(token);
   return count;
 }
