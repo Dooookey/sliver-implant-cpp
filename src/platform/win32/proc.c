@@ -147,7 +147,7 @@ static void proc_cmdline(DWORD pid, char *out, size_t cap) {
   (void)CloseHandle(proc);
 }
 
-int sliver_proc_list(sliver_proc_t **out, size_t *count) {
+int sliver_proc_list(int full, sliver_proc_t **out, size_t *count) {
   HANDLE snap;
   PROCESSENTRY32 pe;
   sliver_proc_t *procs;
@@ -183,10 +183,14 @@ int sliver_proc_list(sliver_proc_t **out, size_t *count) {
           procs[n].session_id = (int32_t)session;
         }
       }
-      (void)snprintf(procs[n].arch, sizeof(procs[n].arch), "%s",
-                     proc_arch((DWORD)pe.th32ProcessID));
-      (void)proc_owner((DWORD)pe.th32ProcessID, procs[n].owner, sizeof(procs[n].owner));
-      proc_cmdline((DWORD)pe.th32ProcessID, procs[n].cmdline, sizeof(procs[n].cmdline));
+      if (full) {
+        /* Each of these opens the target process (token query / PEB read); `ps` without
+         * --full must not pay for them. */
+        (void)snprintf(procs[n].arch, sizeof(procs[n].arch), "%s",
+                       proc_arch((DWORD)pe.th32ProcessID));
+        (void)proc_owner((DWORD)pe.th32ProcessID, procs[n].owner, sizeof(procs[n].owner));
+        proc_cmdline((DWORD)pe.th32ProcessID, procs[n].cmdline, sizeof(procs[n].cmdline));
+      }
       n++;
     } while (Process32Next(snap, &pe));
   }

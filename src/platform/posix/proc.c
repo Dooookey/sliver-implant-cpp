@@ -66,7 +66,7 @@ static const char *proc_arch(long pid) {
   return "?";
 }
 
-int sliver_proc_list(sliver_proc_t **out, size_t *count) {
+int sliver_proc_list(int full, sliver_proc_t **out, size_t *count) {
   DIR *dir;
   struct dirent *de;
   sliver_proc_t *procs;
@@ -112,6 +112,10 @@ int sliver_proc_list(sliver_proc_t **out, size_t *count) {
     (void)snprintf(path, sizeof(path), "/proc/%ld/comm", pid);
     if (read_file_line(path, procs[n].exe, sizeof(procs[n].exe)) != 0) {
       (void)snprintf(procs[n].exe, sizeof(procs[n].exe), "?");
+    }
+    if (!full) {
+      n++;
+      continue;
     }
     (void)snprintf(path, sizeof(path), "/proc/%ld", pid);
     if (stat(path, &st) == 0) {

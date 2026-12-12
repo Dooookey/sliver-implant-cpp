@@ -159,7 +159,7 @@ static uint32_t getsystem_find_pid(const char *exe) {
   size_t i;
   uint32_t pid = 0;
 
-  if (sliver_proc_list(&procs, &count) != 0) {
+  if (sliver_proc_list(0, &procs, &count) != 0) {
     return 0;
   }
   for (i = 0; i < count; ++i) {

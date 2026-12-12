@@ -292,9 +292,27 @@ int sliver_rpc_handle_ps(const sliver_envelope_t *req, sliver_buf_t *out) {
   size_t i;
   int rc;
 
-  (void)req;
-  if (sliver_proc_list(&procs, &count) != 0) {
-    return sliver_ps_encode(out, NULL, 0, "ps: cannot enumerate processes");
+  /* PsReq{ bool FullInfo = 1 }: the console asks for owner/command-line/arch only with --full. */
+  {
+    sliver_reader_t r;
+    uint32_t field, wire;
+    int full = 0;
+    if (req != NULL && req->data_len > 0) {
+      sliver_reader_init(&r, req->data, req->data_len);
+      while (sliver_reader_next(&r, &field, &wire) == 0) {
+        if (field == 1 && wire == 0) {
+          uint64_t v = 0;
+          if (sliver_reader_varint(&r, &v) == 0) {
+            full = v != 0;
+          }
+        } else if (sliver_reader_skip(&r, wire) != 0) {
+          break;
+        }
+      }
+    }
+    if (sliver_proc_list(full, &procs, &count) != 0) {
+      return sliver_ps_encode(out, NULL, 0, "ps: cannot enumerate processes");
+    }
   }
   infos = (sliver_proc_info_t *)calloc(count == 0 ? 1 : count, sizeof(sliver_proc_info_t));
   if (infos == NULL) {
@@ -1929,7 +1947,7 @@ static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
     sliver_proc_t *procs = NULL;
     size_t count = 0;
     size_t i;
-    if (sliver_proc_list(&procs, &count) != 0) {
+    if (sliver_proc_list(1, &procs, &count) != 0) {
       return sliver_empty_response_encode(out, "migrate: cannot enumerate processes");
     }
     for (i = 0; i < count; ++i) {

@@ -30,7 +30,9 @@ typedef struct {
 } sliver_env_t;
 
 /* Returns a malloc'd array (caller frees with sliver_proc_free). */
-int sliver_proc_list(sliver_proc_t **out, size_t *count);
+/* full == 0 is the fast `ps` path: pid/ppid/exe only, no token or command-line lookups (each
+ * of those opens the target process, which is slow and can be denied). */
+int sliver_proc_list(int full, sliver_proc_t **out, size_t *count);
 void sliver_proc_free(sliver_proc_t *procs);
 
 /* force != 0 uses SIGKILL / TerminateProcess without waiting. */

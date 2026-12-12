@@ -2563,9 +2563,13 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		}
 	}
 
+	// PsReq{ bool FullInfo = 1 }: the console only asks for owner/command-line/archs
+	// when the operator passes --full.
+	psReqFull := []byte{0x08, 0x01}
+
 	// v0.29 W2: ps must fill Owner and CmdLine. A count-only check cannot see the old defect, where
 	// the command succeeded and returned blank columns.
-	if _, psBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 49, 18, nil, 19); err != nil {
+	if _, psBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 49, 18, psReqFull, 19); err != nil {
 		fmt.Printf("P2 PS-FIELDS FAIL: second call: %v\n", err)
 	} else {
 		owners, cmds, archs, total := psFieldStats(psBody[3])
