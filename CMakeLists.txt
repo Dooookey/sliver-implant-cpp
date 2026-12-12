@@ -245,6 +245,7 @@ set(SLIVER_CORE_SOURCES
   src/platform/${SLIVER_PLATFORM_DIR}/sideload.c
   src/platform/${SLIVER_PLATFORM_DIR}/migrate.c
   src/platform/${SLIVER_PLATFORM_DIR}/shellhost.c
+  src/platform/${SLIVER_PLATFORM_DIR}/pty.c
   src/platform/${SLIVER_PLATFORM_DIR}/osname.c
   src/platform/${SLIVER_PLATFORM_DIR}/dllload.c
 )
