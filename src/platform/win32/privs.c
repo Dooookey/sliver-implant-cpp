@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include "sliver/log.h"
+#include "sliver/token.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -339,9 +340,11 @@ int sliver_priv_enable(const char *name) {
     return -1;
   }
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+    sliver_token_set_error((unsigned long)GetLastError());
     return -1;
   }
   if (!LookupPrivilegeValueA(NULL, name, &luid)) {
+    sliver_token_set_error((unsigned long)GetLastError());
     (void)CloseHandle(token);
     return -1;
   }
@@ -349,10 +352,18 @@ int sliver_priv_enable(const char *name) {
   tp.Privileges[0].Luid = luid;
   tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
   if (!AdjustTokenPrivileges(token, FALSE, &tp, 0, NULL, NULL)) {
+    sliver_token_set_error((unsigned long)GetLastError());
     (void)CloseHandle(token);
     return -1;
   }
+  /* AdjustTokenPrivileges succeeds with ERROR_NOT_ALL_ASSIGNED (1300) when the token never held
+   * the privilege - the normal case for a UAC-filtered administrator token. Reporting error 0 here
+   * made getsystem say "SeDebugPrivilege unavailable (win32 0)". */
   err = GetLastError();
   (void)CloseHandle(token);
-  return err == ERROR_SUCCESS ? 0 : -1;
+  if (err != ERROR_SUCCESS) {
+    sliver_token_set_error((unsigned long)err);
+    return -1;
+  }
+  return 0;
 }

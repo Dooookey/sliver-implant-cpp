@@ -857,7 +857,7 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		if detail := getsystemBigPayload(sess, serverPriv, serverPub, clientPub); detail != "" {
 			failf("GETSYSTEM", "%s", detail)
 		} else {
-			okf("GETSYSTEM", "a 300 KiB payload is received and answered")
+			okf("GETSYSTEM", "a 9 MiB payload is received and answered")
 		}
 		if detail := uploadEdges(sess, serverPriv, serverPub, clientPub); detail != "" {
 			failf("UPLOAD", "%s", detail)
@@ -3264,14 +3264,15 @@ func protoBytes(field uint64, b []byte) []byte {
 // getsystemBigPayload reproduces the frame the console sends for `getsystem`: a ~300 KiB implant
 // payload in one request. The implant must read it (yamux frame + stream window) and answer.
 func getsystemBigPayload(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey) string {
-	payload := bytes.Repeat([]byte{0x41}, 300*1024)
+	// 9 MiB: over the old 8 MiB envelope cap, under the 64 MiB one.
+	payload := bytes.Repeat([]byte{0x41}, 9*1024*1024)
 	body := append(protoBytes(1, payload), protoStr(2, "nosuchproc-w33.exe")...)
 	_, b, err := rpcCall(sess, priv, pub, clientPub, 900, 32, body, 33)
 	if err != nil {
-		return fmt.Sprintf("getsystem with a 300 KiB payload: transport: %v", err)
+		return fmt.Sprintf("getsystem with a 9 MiB payload: transport: %v", err)
 	}
 	if e := responseErr(b[3]); e == "" {
-		return "getsystem with a 300 KiB payload answered without an error"
+		return "getsystem with a 9 MiB payload answered without an error"
 	} else if !strings.Contains(e, "getsystem") {
 		return fmt.Sprintf("getsystem refusal %q does not name the operation", e)
 	}

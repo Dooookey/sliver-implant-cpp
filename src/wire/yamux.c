@@ -435,7 +435,7 @@ static int yamux_handle_data(sliver_yamux_t *y, uint32_t id, uint16_t flags, uin
       sliver_atomic_store(&y->failed, 1);
       return -1;
     }
-    if (s->in.len + n > SLIVER_YAMUX_INITIAL_WINDOW * 2) {
+    if (s->in.len + n > SLIVER_YAMUX_MAX_BUFFERED) {
       /* Over-window data: drop it and reset the stream instead of growing the heap
        * without limit. */
       remaining -= n;

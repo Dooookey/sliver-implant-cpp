@@ -15,3 +15,6 @@ int sliver_inject_shellcode(uint32_t pid, const unsigned char *data, size_t len,
   LOG_DEBUG("inject: remote shellcode injection is not implemented on this platform");
   return -1;
 }
+
+unsigned long sliver_inject_last_error(void) { return 0; }
+const char *sliver_inject_last_step(void) { return "unsupported"; }

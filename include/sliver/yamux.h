@@ -33,6 +33,9 @@ extern "C" {
  * sends a ~262 KB implant payload in one frame, which a 64 KiB limit rejected by failing the
  * whole session. The header carries a 32-bit length, so 1 MiB is a safe ceiling. */
 #define SLIVER_YAMUX_MAX_FRAME (1024u * 1024u)
+/* How much a stream may buffer while the reader catches up. It has to exceed the largest envelope
+ * (a getsystem request is ~22 MB), otherwise the pump resets a stream that is perfectly valid. */
+#define SLIVER_YAMUX_MAX_BUFFERED (32u * 1024u * 1024u)
 /* Pending accepts: the session thread may be busy in a handler while several
  * server streams open (Go keeps a 256 slot backlog). */
 #define SLIVER_YAMUX_MAX_PENDING 32u

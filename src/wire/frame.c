@@ -1,6 +1,7 @@
 /* src/wire/frame.c - signed envelope framing (see include/sliver/frame.h). */
 #include "sliver/frame.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -164,8 +165,15 @@ static int frame_read_prefix(sliver_io_read_fn read_fn, void *ctx, unsigned char
     return -1;
   }
   if (!frame_prefix_ok(window)) {
+    char hex[3 * 96 + 1];
+    size_t hx;
+    for (hx = 0; hx < 78 && hx < sizeof(window); ++hx) {
+      (void)snprintf(hex + hx * 3, 4, "%02x ", window[hx]);
+    }
+    hex[78 * 3] = 0;
     LOG_WARN("frame: prefix sig=%02x%02x len=%u looks misaligned, resynchronising",
              window[0], window[1], (unsigned)get_u32_le(window + SLIVER_FRAME_SIG_LEN));
+    LOG_WARN("frame: prefix bytes: %s", hex);
     for (;;) {
       size_t i;
       int found = 0;

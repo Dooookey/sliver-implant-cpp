@@ -29,7 +29,10 @@ extern "C" {
 
 #define SLIVER_FRAME_SIG_LEN 74
 #define SLIVER_FRAME_RESYNC_WINDOW (64u * 1024u)
-#define SLIVER_FRAME_MAX_ENVELOPE (8u * 1024u * 1024u) /* sanity bound, protocol allows 512 MiB */
+/* The console sends a whole new implant inside InvokeGetSystemReq: the getsystem request measured
+ * 23210182 bytes on a real server. An 8 MiB cap rejected that valid frame and the reader treated it
+ * as a desynchronised stream. The protocol allows 512 MiB; 64 MiB covers the payload with room. */
+#define SLIVER_FRAME_MAX_ENVELOPE (64u * 1024u * 1024u)
 
 typedef struct {
   unsigned char seed[32];

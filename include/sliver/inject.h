@@ -15,6 +15,10 @@ extern "C" {
  * Windows only; returns -1 on other platforms (POSIX has no equivalent primitive here). */
 int sliver_inject_shellcode(uint32_t pid, const unsigned char *data, size_t len, int rwx_pages);
 
+/* The Win32 call that made the last injection fail, plus its error code. */
+unsigned long sliver_inject_last_error(void);
+const char *sliver_inject_last_step(void);
+
 #ifdef __cplusplus
 }
 #endif
