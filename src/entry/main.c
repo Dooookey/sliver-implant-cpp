@@ -648,7 +648,7 @@ static int run_privs_selftest(void) {
 static int run_screenshot_selftest(void) {
   uint8_t *data = NULL;
   size_t len = 0;
-  if (sliver_screenshot_capture(&data, &len) != 0 || data == NULL) {
+  if (sliver_screenshot_capture(&data, &len, (size_t)SLIVER_DOWNLOAD_MAX_BYTES) != 0 || data == NULL) {
     LOG_ERROR("screenshot selftest: capture failed");
     return 1;
   }

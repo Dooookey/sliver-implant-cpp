@@ -1237,7 +1237,7 @@ static int handle_screenshot(const sliver_envelope_t *req, sliver_buf_t *out) {
   int rc;
 
   (void)req;
-  if (sliver_screenshot_capture(&data, &len) != 0) {
+  if (sliver_screenshot_capture(&data, &len, (size_t)SLIVER_DOWNLOAD_MAX_BYTES) != 0) {
     return sliver_screenshot_encode(out, NULL, 0, "screenshot: capture failed");
   }
   rc = sliver_screenshot_encode(out, data, len, NULL);

@@ -3,6 +3,7 @@
 #error "src/platform/win32/screenshot.c must only be compiled for win32 targets"
 #endif
 
+#include "sliver/log.h"
 #include "sliver/screenshot.h"
 
 #include <windows.h>
@@ -52,7 +53,7 @@ static int drain_stream(IStream *stream, uint8_t **out, size_t *out_len) {
   return 0;
 }
 
-int sliver_screenshot_capture(uint8_t **out, size_t *out_len) {
+static int capture_scaled(int scale, uint8_t **out, size_t *out_len) {
   IWICImagingFactory *factory = NULL;
   IWICBitmap *wic_bitmap = NULL;
   IWICBitmapEncoder *encoder = NULL;
@@ -103,6 +104,11 @@ int sliver_screenshot_capture(uint8_t **out, size_t *out_len) {
     return -1;
   }
 
+  if (scale > 1) {
+    /* Halving keeps the image useful while fitting the message budget. */
+    width = width / scale > 0 ? width / scale : 1;
+    height = height / scale > 0 ? height / scale : 1;
+  }
   screen = GetDC(NULL);
   mem_dc = CreateCompatibleDC(screen);
   bitmap = CreateCompatibleBitmap(screen, width, height);
@@ -110,9 +116,19 @@ int sliver_screenshot_capture(uint8_t **out, size_t *out_len) {
     goto cleanup;
   }
   old = SelectObject(mem_dc, bitmap);
-  if (!BitBlt(mem_dc, 0, 0, width, height, screen, GetSystemMetrics(SM_XVIRTUALSCREEN),
-              GetSystemMetrics(SM_YVIRTUALSCREEN), SRCCOPY)) {
-    goto cleanup;
+  if (scale == 1) {
+    if (!BitBlt(mem_dc, 0, 0, width, height, screen, GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN), SRCCOPY)) {
+      goto cleanup;
+    }
+  } else {
+    (void)SetStretchBltMode(mem_dc, HALFTONE);
+    (void)SetBrushOrgEx(mem_dc, 0, 0, NULL);
+    if (!StretchBlt(mem_dc, 0, 0, width, height, screen, GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN), SRCCOPY)) {
+      goto cleanup;
+    }
   }
   if (FAILED(factory->lpVtbl->CreateBitmapFromHBITMAP(factory, bitmap, NULL, WICBitmapIgnoreAlpha,
                                                       &wic_bitmap))) {
@@ -167,3 +183,26 @@ cleanup:
   return rc;
 }
 
+int sliver_screenshot_capture(uint8_t **out, size_t *out_len, size_t max_bytes) {
+  int scale;
+
+  if (out == NULL || out_len == NULL) {
+    return -1;
+  }
+  for (scale = 1; scale <= 8; scale *= 2) {
+    if (capture_scaled(scale, out, out_len) != 0) {
+      return -1;
+    }
+    if (max_bytes == 0 || *out_len <= max_bytes) {
+      return 0;
+    }
+    /* Too big for one message: drop it and retry smaller rather than letting the transport
+     * refuse the frame and close the session. */
+    LOG_WARN("screenshot: %u bytes at 1/%d exceeds the %u byte budget, retrying smaller",
+             (unsigned)*out_len, scale, (unsigned)max_bytes);
+    free(*out);
+    *out = NULL;
+    *out_len = 0;
+  }
+  return -1;
+}
