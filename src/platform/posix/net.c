@@ -12,6 +12,7 @@
 #include "sliver/proc.h"
 
 #include <netdb.h>
+#include <net/if.h> /* if_nametoindex */
 #include <dirent.h>
 #include <strings.h> /* strcasecmp */
 #if defined(__APPLE__)
@@ -249,6 +250,11 @@ static void iface_copy_mac(const struct ifaddrs *cur, char *out, size_t cap) {
     return;
   }
   m = sll->sll_addr;
+  if (m[0] == 0 && m[1] == 0 && m[2] == 0 && m[3] == 0 && m[4] == 0 && m[5] == 0) {
+    /* `lo` reports a zero-filled hardware address; Go's net.Interfaces() leaves HardwareAddr
+     * nil for it and the console prints an empty cell. Six zeros looked like a real MAC. */
+    return;
+  }
   (void)snprintf(out, cap, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
 }
 
@@ -362,7 +368,11 @@ int sliver_net_list(sliver_iface_t *out, int max) {
     }
     if (idx < 0) {
       idx = count++;
-      (void)snprintf(out[idx].name, sizeof(out[idx].name), "%s", cur->ifa_name != NULL ? cur->ifa_name : "");
+      (void)snprintf(out[idx].name, sizeof(out[idx].name), "%s",
+                     cur->ifa_name != NULL ? cur->ifa_name : "");
+      /* Go reports net.Interface.Index, which is if_nametoindex(): the console sorts by it and
+       * operators cross-check against `ip link`. A positional number looked wrong next to it. */
+      out[idx].index = (int)if_nametoindex(out[idx].name);
     }
     if (cur->ifa_addr == NULL) {
       continue;
