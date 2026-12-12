@@ -531,8 +531,16 @@ int sliver_fs_settimes(const char *path, int64_t atime, int64_t mtime) {
   if (path == NULL) {
     return -1;
   }
-  h = CreateFileA(path, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                  OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  {
+    /* UTF-8 path: CreateFileA took the ANSI code page, so chtimes on a Chinese name failed. */
+    WCHAR wpath[MAX_PATH * 2];
+    if (utf8_to_wide(path, wpath, sizeof(wpath) / sizeof(wpath[0])) != 0) {
+      sliver_fs_set_error(ERROR_INVALID_PARAMETER);
+      return -1;
+    }
+    h = CreateFileW(wpath, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  }
   if (h == INVALID_HANDLE_VALUE) {
     sliver_fs_set_error((int)GetLastError());
     return -1;
@@ -545,6 +553,8 @@ int sliver_fs_settimes(const char *path, int64_t atime, int64_t mtime) {
     if (atime < kMin || atime > kMax || mtime < kMin || mtime > kMax) {
       LOG_WARN("settimes: timestamp out of range (atime=%lld mtime=%lld)", (long long)atime,
                (long long)mtime);
+      /* Record a reason: an unset code made the console print a stale message. */
+      sliver_fs_set_error(ERROR_INVALID_PARAMETER);
       (void)CloseHandle(h);
       return -1;
     }

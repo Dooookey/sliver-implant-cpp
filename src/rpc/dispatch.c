@@ -1036,7 +1036,7 @@ static int handle_chtimes_entry(const sliver_envelope_t *req, sliver_buf_t *out)
   char path[1024];
   int64_t atime = 0;
   int64_t mtime = 0;
-  char err[256];
+  char err[1280];
 
   if (sliver_chtimes_req_decode(req->data, req->data_len, path, sizeof(path), &atime, &mtime) != 0) {
     return -1;
@@ -1045,7 +1045,7 @@ static int handle_chtimes_entry(const sliver_envelope_t *req, sliver_buf_t *out)
   if (sliver_fs_settimes(path, atime, mtime) != 0) {
     char fserr[256];
     (void)sliver_fs_error_message(fserr, sizeof(fserr));
-    (void)snprintf(err, sizeof(err), "chtimes %.*s: %.*s", (int)(sizeof(err) / 3), path, (int)(sizeof(err) / 3), fserr);
+    (void)snprintf(err, sizeof(err), "chtimes %s: %s", path, fserr);
   }
   return sliver_path_resp_encode(out, path, err);
 }
