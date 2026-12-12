@@ -28,7 +28,7 @@ int sliver_sideload_run(const char *lib_path, const char *entry, const char *arg
     argc = 2;
   }
 
-  if (sliver_proc_exec("rundll32.exe", argv, argc, 1, captured, err, pid, status, 0, NULL, 0) != 0) {
+  if (sliver_proc_exec("rundll32.exe", argv, argc, 1, captured, err, pid, status, 0, NULL, 0, 0) != 0) {
     return SLIVER_SIDELOAD_FAILED;
   }
   return SLIVER_SIDELOAD_OK;

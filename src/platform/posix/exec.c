@@ -1,3 +1,6 @@
+/* execvpe() lives behind _GNU_SOURCE. */
+#define _GNU_SOURCE 1
+
 /* src/platform/posix/exec.c - capture a child process (POSIX). */
 #define _POSIX_C_SOURCE 200809L
 
@@ -25,15 +28,14 @@
 int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int capture,
                      sliver_buf_t *out, sliver_buf_t *err, uint32_t *pid_out,
                      uint32_t *status_out, uint32_t ppid,
-                     const sliver_exec_env_t *env, size_t env_count) {
+                     const sliver_exec_env_t *env, size_t env_count, int env_inherit) {
   int out_pipe[2] = {-1, -1};
   int err_pipe[2] = {-1, -1};
   pid_t pid;
   int status = 0;
+  char **child_envp = NULL;
 
   (void)ppid;      /* parent-process pinning is a Windows feature (PROC_THREAD_ATTRIBUTE) */
-  (void)env;       /* custom environment not yet plumbed on posix */
-  (void)env_count;
 
   if (path == NULL) {
     return -1;
@@ -49,6 +51,37 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
       (void)close(out_pipe[1]);
       return -1;
     }
+  }
+  if (env_count != 0) {
+    /* env_inherit keeps the parent environment and overlays `env`; without it only `env` is
+     * passed. env_count == 0 leaves the inherited environment alone (Go: cmd.Env unset). */
+    extern char **environ;
+    size_t base = 0;
+    size_t i;
+    if (env_inherit) {
+      while (environ != NULL && environ[base] != NULL) {
+        base++;
+      }
+    }
+    child_envp = (char **)calloc(base + env_count + 1, sizeof(char *));
+    if (child_envp == NULL) {
+      return -1;
+    }
+    for (i = 0; i < base; ++i) {
+      child_envp[i] = environ[i];
+    }
+    for (i = 0; i < env_count; ++i) {
+      size_t need = strlen(env[i].key) + strlen(env[i].value) + 2;
+      char *pair = (char *)malloc(need);
+      if (pair == NULL) {
+        free(child_envp);
+        child_envp = NULL;
+        return -1;
+      }
+      (void)snprintf(pair, need, "%s=%s", env[i].key, env[i].value);
+      child_envp[base + i] = pair;
+    }
+    child_envp[base + env_count] = NULL;
   }
   pid = fork();
   if (pid < 0) {
@@ -79,7 +112,11 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
       (void)close(err_pipe[0]);
       (void)close(err_pipe[1]);
     }
-    execvp(path, argv_local);
+    if (child_envp != NULL) {
+      execvpe(path, argv_local, child_envp);
+    } else {
+      execvp(path, argv_local);
+    }
     _exit(127);
   }
   if (capture) {

@@ -891,6 +891,12 @@ int sliver_execute_req_decode(const void *data, size_t len, sliver_execute_req_t
         }
       }
       out->env_count++;
+    } else if (field == 6 && wire == 0) {
+      uint64_t v;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      out->env_inherit = v != 0;
     } else if (field == 8 && wire == 0) {
       uint64_t v;
       if (sliver_reader_varint(&r, &v) != 0) {

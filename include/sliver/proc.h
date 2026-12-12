@@ -73,13 +73,15 @@ int sliver_utf8_from_acp(const char *in, char *out, size_t out_cap);
 #if defined(_WIN32)
 /* Windows environment block ("K=V\0...\0") with `env` overriding the inherited
  * environment. NULL when env_count == 0 (inherit). Caller frees. Exposed for tests. */
-char *sliver_build_env_block(const sliver_exec_env_t *env, size_t env_count);
+/* env_inherit != 0 keeps the parent environment and overlays `env`; otherwise `env` alone is
+ * passed. env_count == 0 always inherits (the Go implant's "cmd.Env unset" case). */
+char *sliver_build_env_block(const sliver_exec_env_t *env, size_t env_count, int env_inherit);
 #endif
 
 int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int capture,
                      sliver_buf_t *out, sliver_buf_t *err, uint32_t *pid_out,
                      uint32_t *status_out, uint32_t ppid,
-                     const sliver_exec_env_t *env, size_t env_count);
+                     const sliver_exec_env_t *env, size_t env_count, int env_inherit);
 
 /* --- interactive child (shell tunnels) ---------------------------------- */
 typedef struct sliver_child sliver_child_t;

@@ -780,6 +780,7 @@ typedef struct {
   uint32_t ppid;
   sliver_exec_env_t env[SLIVER_EXEC_MAX_ENV];
   size_t env_count;
+  int env_inherit;
   int64_t envelope_id;
 } exec_job_t;
 
@@ -830,7 +831,7 @@ static void execute_worker(void *arg) {
         start_err = "execute: cannot start process";
       }
     } else if (sliver_proc_exec(job->path, argv, job->argc, job->output, &out_buf, &err_buf,
-                                &pid, &status, job->ppid, job->env, job->env_count) != 0) {
+                                &pid, &status, job->ppid, job->env, job->env_count, job->env_inherit) != 0) {
       /* Only a failure to *start* the child is an error: a non-zero exit code is
        * reported through Status like the Go implant does. The Win32 code is the
        * only way to tell "bad path" from "ppid refused" apart. */
@@ -905,6 +906,7 @@ int sliver_rpc_execute_async(const sliver_envelope_t *req) {
     (void)snprintf(job->args[i], sizeof(job->args[i]), "%s", ex.args[i]);
   }
   job->output = ex.output;
+  job->env_inherit = ex.env_inherit;
   job->background = ex.background;
   job->ppid = ex.ppid > 0 ? (uint32_t)ex.ppid : 0u;
   job->env_count = ex.env_count;
@@ -1787,7 +1789,7 @@ static int handle_execute_assembly(const sliver_envelope_t *req, sliver_buf_t *o
   argv[2] = NULL;
   sliver_buf_init(&captured);
   sliver_buf_init(&stderr_buf);
-  rc = sliver_proc_exec(argv[0], argv + 1, 1, 1, &captured, &stderr_buf, &pid, &status, 0, NULL, 0);
+  rc = sliver_proc_exec(argv[0], argv + 1, 1, 1, &captured, &stderr_buf, &pid, &status, 0, NULL, 0, 0);
   (void)remove(path);
   if (rc != 0) {
     sliver_buf_free(&captured);

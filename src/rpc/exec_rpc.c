@@ -56,7 +56,7 @@ static void execute_windows_worker(void *arg) {
     LOG_DEBUG("execute-windows: %s (args %u, ppid %u, capture %d)", path, (unsigned)argc,
               (unsigned)ppid, capture);
     if (sliver_proc_exec(path, argv, argc, capture, &so, &se, &pid, &status, ppid, NULL,
-                         0) != 0) {
+                         0, 0) != 0) {
       (void)sliver_execute_encode(&out, 0, NULL, 0, NULL, 0, 0,
                                   "execute: cannot start the process");
     } else if (sliver_rpc_reply_limit() != 0 && (so.len + se.len) > sliver_rpc_reply_limit()) {

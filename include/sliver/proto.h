@@ -298,6 +298,7 @@ typedef struct {
   size_t argc;
   int output;
   int background;
+  int env_inherit;
   char stdout_path[1024];
   char stderr_path[1024];
   int32_t ppid;
