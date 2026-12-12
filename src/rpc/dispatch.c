@@ -1040,7 +1040,7 @@ static int handle_chtimes_entry(const sliver_envelope_t *req, sliver_buf_t *out)
   if (sliver_fs_settimes(path, atime, mtime) != 0) {
     char fserr[256];
     (void)sliver_fs_error_message(fserr, sizeof(fserr));
-    (void)snprintf(err, sizeof(err), "chtimes %s: %s", path, fserr);
+    (void)snprintf(err, sizeof(err), "chtimes %.900s: %.190s", path, fserr);
   }
   return sliver_path_resp_encode(out, path, err);
 }

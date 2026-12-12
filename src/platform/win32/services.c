@@ -7,6 +7,7 @@
 
 #include "sliver/log.h"
 #include "sliver/proc.h" /* sliver_utf8_from_acp */
+#include "sliver/token.h"
 
 #include <windows.h>
 
@@ -242,7 +243,15 @@ int sliver_service_create_start(const char *name, const char *bin_path, const ch
   return rc;
 }
 
-int sliver_revert_to_self(void) { return RevertToSelf() ? 0 : -1; }
+int sliver_revert_to_self(void) {
+  /* RevertToSelf succeeds when the thread is not impersonating, which is what the operator sees
+   * after a fresh start; a real failure has to carry the Win32 code. */
+  if (RevertToSelf()) {
+    return 0;
+  }
+  sliver_token_set_error((unsigned long)GetLastError());
+  return -1;
+}
 
 
 /* --- P2: stop / remove a service ---------------------------------------- */

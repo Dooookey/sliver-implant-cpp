@@ -63,7 +63,12 @@ int handle_getprivs(const sliver_envelope_t *req, sliver_buf_t *out) {
 int handle_rev2self(const sliver_envelope_t *req, sliver_buf_t *out) {
   (void)req;
   if (sliver_revert_to_self() != 0) {
-    return sliver_empty_response_encode(out, "rev2self: RevertToSelf failed");
+    char err[128];
+    /* Tag the reason: without the code the operator cannot tell a missing privilege from a
+     * broken impersonation state. The Go implant prints RevertToSelf's error verbatim. */
+    (void)snprintf(err, sizeof(err), "rev2self: RevertToSelf failed (%s %lu)",
+                   sliver_fs_error_tag(), sliver_token_last_error());
+    return sliver_empty_response_encode(out, err);
   }
   return sliver_empty_response_encode(out, NULL);
 }

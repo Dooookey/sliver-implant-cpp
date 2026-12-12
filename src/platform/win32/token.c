@@ -139,6 +139,7 @@ int sliver_impersonate_cached(const char *username) {
 }
 
 unsigned long sliver_token_last_error(void) { return g_token_error; }
+void sliver_token_set_error(unsigned long code) { g_token_error = code; }
 
 /* DOMAIN\user of the token this thread is currently running as (falls back to
  * the process token). The Go implant reports the same shape; getenv("USERNAME")
@@ -214,8 +215,15 @@ int sliver_make_token(const char *username, const char *password, const char *do
   if (username == NULL || username[0] == 0) {
     return -1;
   }
-  ok = LogonUserA(username, domain != NULL && domain[0] != 0 ? domain : NULL,
-                  password != NULL ? password : "", type, LOGON32_PROVIDER_DEFAULT, &token);
+  /* NEW_CREDENTIALS is only honoured by the WINNT50 provider: with PROVIDER_DEFAULT LogonUser
+   * answers 1367 (the logon type is not permitted for this user), which is what the operator saw
+   * for `make-token -u Dokey -p ...` even with the right password. The Go implant switches the
+   * provider the same way; it also passes an empty domain string rather than NULL. */
+  ok = LogonUserA(username, domain != NULL ? domain : "",
+                  password != NULL ? password : "", type,
+                  type == LOGON32_LOGON_NEW_CREDENTIALS ? LOGON32_PROVIDER_WINNT50
+                                                        : LOGON32_PROVIDER_DEFAULT,
+                  &token);
   if (!ok) {
     g_token_error = (unsigned long)GetLastError();
     LOG_DEBUG("token: LogonUser(%s\\%s) failed (%lu)", domain, username, g_token_error);
