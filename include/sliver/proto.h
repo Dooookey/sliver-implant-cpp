@@ -203,10 +203,9 @@ int sliver_chtimes_req_decode(const void *data, size_t len, char *path, size_t p
 /* Largest single-file response: the signed frame is capped at 8 MiB
  * (SLIVER_FRAME_MAX_ENVELOPE), so a download that must fit in one envelope
  * stays below it. */
-/* One Download response must fit inside one envelope (SLIVER_FRAME_MAX_ENVELOPE = 64 MiB). The
- * console sends a single DownloadReq per file with no range flags, so this ceiling is what decides
- * "can the operator pull that file at all". */
-#define SLIVER_DOWNLOAD_MAX_BYTES (48 * 1024 * 1024)
+/* One Download response must fit inside one envelope (SLIVER_FRAME_MAX_ENVELOPE = 256 MiB). Above
+ * this the download is *refused* with the size and the limit; it is never silently truncated. */
+#define SLIVER_DOWNLOAD_MAX_BYTES (192 * 1024 * 1024)
 /* Upper bound for a decoded Upload payload. The request envelope itself is capped, so a gzip
  * body can only expand so far; the limit exists to stop a crafted stream (a few KiB of
  * deflate) from turning into an unbounded allocation inside the implant. */

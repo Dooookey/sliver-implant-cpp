@@ -32,7 +32,10 @@ extern "C" {
 /* The console sends a whole new implant inside InvokeGetSystemReq: the getsystem request measured
  * 23210182 bytes on a real server. An 8 MiB cap rejected that valid frame and the reader treated it
  * as a desynchronised stream. The protocol allows 512 MiB; 64 MiB covers the payload with room. */
-#define SLIVER_FRAME_MAX_ENVELOPE (64u * 1024u * 1024u)
+/* One envelope must be able to carry a whole file: the official console sends a single DownloadReq
+ * with no range flags and the Go server accepts up to 2 GiB. 256 MiB keeps a wide margin over the
+ * largest file we support (192 MiB) while staying inside a 32-bit size. */
+#define SLIVER_FRAME_MAX_ENVELOPE (256u * 1024u * 1024u)
 
 typedef struct {
   unsigned char seed[32];
