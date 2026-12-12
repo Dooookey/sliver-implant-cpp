@@ -34,10 +34,19 @@ static int pty_open_master(char *name, size_t name_cap) {
   return fd;
 }
 
+/* A 0 row/col request means "the console could not measure its terminal". Leaving the kernel
+ * default gives 0x0, and a 0x0 terminal renders nothing at all - vim/top draw an empty screen.
+ * 80x24 matches the Windows side's default and is what a PTY-less console expects. */
+#define SLIVER_PTY_DEFAULT_ROWS 24u
+#define SLIVER_PTY_DEFAULT_COLS 80u
+
 static int pty_set_size(int fd, uint16_t rows, uint16_t cols) {
   struct winsize ws;
-  if (rows == 0 || cols == 0) {
-    return 0;
+  if (rows == 0) {
+    rows = SLIVER_PTY_DEFAULT_ROWS;
+  }
+  if (cols == 0) {
+    cols = SLIVER_PTY_DEFAULT_COLS;
   }
   memset(&ws, 0, sizeof(ws));
   ws.ws_row = rows;
@@ -60,6 +69,12 @@ int sliver_pty_spawn(const char *path, const char *const *args, size_t argc, uin
   if (master < 0) {
     LOG_DEBUG("pty: /dev/ptmx unavailable (%s)", strerror(errno));
     return -1;
+  }
+  if (rows == 0) {
+    rows = SLIVER_PTY_DEFAULT_ROWS;
+  }
+  if (cols == 0) {
+    cols = SLIVER_PTY_DEFAULT_COLS;
   }
   (void)pty_set_size(master, rows, cols);
   /* Non-blocking so the session loop can poll it: EAGAIN becomes "nothing yet" (-2). */
@@ -113,6 +128,11 @@ int sliver_pty_spawn(const char *path, const char *const *args, size_t argc, uin
   return 0;
 }
 
+/* A master fd is a master fd: if /dev/ptmx opens, a child on the slave talks
+ * through it. A host without /dev/ptmx reports it at spawn time instead, and the
+ * shell handler falls back to pipes then. */
+int sliver_pty_available(void) { return 1; }
+
 long sliver_pty_read(sliver_pty_t *p, void *buf, size_t len) {
   ssize_t n;
   if (p == NULL || !p->open || buf == NULL || len == 0) {
@@ -127,6 +147,12 @@ long sliver_pty_read(sliver_pty_t *p, void *buf, size_t len) {
   }
   if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
     return -2;
+  }
+  /* The last slave fd closing is reported as EIO on a Linux master, not as 0.
+   * Reporting it as EOF is what lets the shell reader close the tunnel; mapping
+   * it to -1 would poll a dead terminal forever. */
+  if (errno == EIO) {
+    return 0;
   }
   return -1;
 }

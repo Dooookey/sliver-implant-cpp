@@ -261,6 +261,12 @@ typedef struct {
 } sliver_shell_req_t;
 
 typedef struct {
+  uint32_t rows;
+  uint32_t cols;
+  uint64_t tunnel_id;
+} sliver_shell_resize_req_t;
+
+typedef struct {
   const void *data;
   size_t data_len;
   int closed;
@@ -271,6 +277,8 @@ typedef struct {
 
 /* ShellReq{Path=1,EnablePTY=2,Pid=3,Rows=4,Cols=5,TunnelID=8}. */
 int sliver_shell_req_decode(const void *data, size_t len, sliver_shell_req_t *out);
+/* ShellResizeReq{Rows=1,Cols=2,TunnelID=8}: the console sends it on every terminal resize. */
+int sliver_shell_resize_req_decode(const void *data, size_t len, sliver_shell_resize_req_t *out);
 /* Shell{Path=1,EnablePTY=2,Pid=3,TunnelID=8,Response=9}. */
 int sliver_shell_encode(sliver_buf_t *out, const char *path, int pty, uint32_t pid,
                         uint64_t tunnel_id, const char *err);

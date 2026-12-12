@@ -81,7 +81,7 @@ static void test_env_block(void) {
   memset(env, 0, sizeof(env));
 
   /* No overrides: inherit means "pass NULL to CreateProcess". */
-  block = sliver_build_env_block(env, 0);
+  block = sliver_build_env_block(env, 0, 1);
   if (block != NULL) {
     printf("FAIL env block: env_count=0 must return NULL\n");
     failures++;
@@ -93,7 +93,9 @@ static void test_env_block(void) {
   (void)snprintf(env[0].value, sizeof(env[0].value), "%s", "one");
   (void)snprintf(env[1].key, sizeof(env[1].key), "%s", "SLIVER_UNIT_B");
   (void)snprintf(env[1].value, sizeof(env[1].value), "%s", "two");
-  block = sliver_build_env_block(env, 2);
+  /* env_inherit=0 is the "only these variables" semantics (issue #111): the block
+   * must then hold exactly the two overrides, with nothing inherited around them. */
+  block = sliver_build_env_block(env, 2, 0);
   if (block == NULL) {
     printf("FAIL env block: got NULL for two overrides\n");
     failures++;
@@ -116,10 +118,7 @@ static void test_env_block(void) {
     }
     expect_int("env block: A present", seen_a, 1);
     expect_int("env block: B present", seen_b, 1);
-    if (count < 2) {
-      printf("FAIL env block: only %d entries\n", count);
-      failures++;
-    }
+    expect_int("env block: only the two overrides", count, 2);
     free(block);
   }
 }

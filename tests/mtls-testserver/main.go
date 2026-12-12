@@ -2868,6 +2868,122 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 			fmt.Printf("P2 SHELL order FAIL: first=%d second=%d third=%d out=%q\n", idxFirst,
 				idxSecond, idxThird, oooOut)
 		}
+
+		/* Shell over a PTY. EnablePTY=1 asks for a terminal instead of pipes; which
+		 * carrier answers is the implant's decision, so the response's EnablePTY says
+		 * it and the assertions below only demand what that answer implies:
+		 *   - always: the tunnel carries keystrokes both ways (echo round trip);
+		 *   - carrier=PTY: ShellResizeReq(50x132) is honoured - checked from inside
+		 *     the shell with "mode con", which reports the console the child sees.
+		 * A host that cannot carry a PTY child's stdio (ConPTY builds that withhold
+		 * the stream, machines whose security tooling rewrites CreateProcess) must
+		 * answer EnablePTY=0 and still deliver a working shell - never a silent one. */
+		ptyTunnel := uint64(0xAABBCC22)
+		ptyReq := append(protoStr(1, cmdExe), protoVarint(2, 1)...) // Path, EnablePTY
+		ptyReq = append(ptyReq, protoVarint(4, 30)...)              // Rows
+		ptyReq = append(ptyReq, protoVarint(5, 100)...)             // Cols
+		ptyReq = append(ptyReq, protoVarint(8, ptyTunnel)...)       // TunnelID
+		ptyFail := func(format string, a ...interface{}) {
+			fmt.Printf("P2 SHELL-PTY FAIL: %s\n", fmt.Sprintf(format, a...))
+		}
+		// One blob of operator keystrokes on the PTY tunnel (TunnelData to the implant).
+		ptySend := func(seq uint64, stdin string) {
+			payload := protoStrBytes(1, []byte(stdin))
+			payload = appendUvarint(payload, 3<<3) // Sequence
+			payload = appendUvarint(payload, seq)
+			payload = appendUvarint(payload, 8<<3) // TunnelID
+			payload = appendUvarint(payload, ptyTunnel)
+			env := makeEnvelope(90+seq, 22, payload)
+			if st, serr := sess.OpenStream(); serr == nil {
+				_ = writeFrame(st, rawSignature(serverPriv, serverPub, env), env)
+			}
+		}
+		// Console text for this tunnel only, matched after escape sequences are
+		// stripped (a PTY renderer interleaves cursor/colour control with the text).
+		ptyRead := func(marker string, budget time.Duration) (string, int) {
+			text := ""
+			frames := 0
+			stop := time.AfterFunc(budget, func() { _ = sess.Close() })
+			for frames < 400 {
+				rs, aerr := sess.AcceptStream()
+				if aerr != nil {
+					break
+				}
+				_, envOut, rerr := readFrame(rs)
+				rs.Close()
+				if rerr != nil {
+					break
+				}
+				v, b := envelopeFields(envOut)
+				if v[2] != 22 || firstVarint(b[3], 8) != ptyTunnel {
+					continue // another tunnel's frame (portfwd, the piped shell)
+				}
+				if _, db := envelopeFields(b[3]); len(db[1]) != 0 {
+					text += string(db[1])
+					frames++
+				}
+				if marker != "" && strings.Contains(stripANSI(text), marker) {
+					break
+				}
+			}
+			stop.Stop()
+			return text, frames
+		}
+		if _, pb, perr := rpcCall(sess, serverPriv, serverPub, clientPub, 61, 20, ptyReq, 21); perr != nil {
+			ptyFail("ShellReq(EnablePTY=1) no response: %v", perr)
+		} else if pe := responseErr(pb[3]); pe != "" {
+			ptyFail("ShellReq(EnablePTY=1) refused: %s", pe)
+		} else {
+			carrier := firstVarint(pb[3], 2)
+			ptyPid := firstVarint(pb[3], 3)
+			ptyGot := firstVarint(pb[3], 8)
+			switch {
+			case ptyGot != ptyTunnel:
+				ptyFail("TunnelID=%#x, asked %#x", ptyGot, ptyTunnel)
+			case ptyPid == 0:
+				ptyFail("Pid=0")
+			default:
+				ptySend(0, "echo pty-echo-ok\r\n")
+				echoed, echoFrames := ptyRead("pty-echo-ok", 20*time.Second)
+				if !strings.Contains(stripANSI(echoed), "pty-echo-ok") {
+					ptyFail("no echo on the tunnel (carrier=%d, %d frame(s)): %q", carrier, echoFrames,
+						strings.TrimSpace(stripANSI(echoed)))
+				} else if carrier == 0 {
+					fmt.Printf("P2 SHELL-PTY ok: EnablePTY=1 answered carrier=pipes (host cannot carry a "+
+						"PTY child's stdio), pid=%d, echo round trip %d frame(s)\n", ptyPid, echoFrames)
+				} else {
+					// Geometry: spawn 30x100, then ShellResizeReq 50x132. "mode con" is the
+					// child's own view of the console it is attached to.
+					resize := append(protoVarint(1, 50), protoVarint(2, 132)...)
+					resize = append(resize, protoVarint(8, ptyTunnel)...)
+					if _, rb, rerr := rpcCall(sess, serverPriv, serverPub, clientPub, 63, 135, resize, 0); rerr != nil {
+						ptyFail("ShellResizeReq no response: %v", rerr)
+					} else if re := responseErr(rb[3]); re != "" {
+						ptyFail("ShellResizeReq refused: %s", re)
+					} else {
+						ptySend(1, "mode con\r\n")
+						geo, geoFrames := ptyRead("Columns:", 20*time.Second)
+						geo = stripANSI(geo)
+						cols, colsOK := consoleGeometry(geo, "Columns:")
+						rows, rowsOK := consoleGeometry(geo, "Lines:")
+						if !colsOK || !rowsOK {
+							ptyFail("mode con printed no geometry (%d frame(s)): %q", geoFrames,
+								strings.TrimSpace(geo))
+						} else if rows != 50 || cols != 132 {
+							ptyFail("geometry after ShellResizeReq(50x132) is %dx%d", cols, rows)
+						} else {
+							fmt.Printf("P2 SHELL-PTY ok: EnablePTY=1 answered carrier=pty, pid=%d, echo "+
+								"round trip %d frame(s), geometry 132x50 honoured\n", ptyPid, echoFrames)
+						}
+					}
+				}
+			}
+			ptyClose := makeEnvelope(64, 23, appendUvarint(appendUvarint(nil, 8<<3), ptyTunnel))
+			if cs, cerr := sess.OpenStream(); cerr == nil {
+				_ = writeFrame(cs, rawSignature(serverPriv, serverPub, ptyClose), ptyClose)
+			}
+		}
+
 		closeEnv := makeEnvelope(54, 23, appendUvarint(appendUvarint(nil, 8<<3), tunnel))
 		if cs, cerr := sess.OpenStream(); cerr == nil {
 			_ = writeFrame(cs, rawSignature(serverPriv, serverPub, closeEnv), closeEnv)
@@ -3807,6 +3923,62 @@ func firstString(raw []byte, field uint64) string {
 		}
 	}
 	return ""
+}
+
+// stripANSI drops VT escape sequences. A PTY renderer (ConPTY) interleaves cursor
+// moves, colours and screen clears with the text, so a marker is only reliably
+// findable after they are gone.
+func stripANSI(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != 0x1b {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		if i >= len(s) {
+			break
+		}
+		switch s[i] {
+		case '[': // CSI: ESC [ params final
+			i++
+			for i < len(s) && !((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z')) {
+				i++
+			}
+		case ']': // OSC: ESC ] ... BEL (or ESC \)
+			for i < len(s) && s[i] != 0x07 {
+				if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+					i++
+					break
+				}
+				i++
+			}
+		}
+	}
+	return b.String()
+}
+
+// consoleGeometry finds "<label>  <digits>" in console text. Windows pads the
+// value with spaces, and the label is ASCII while the rest of "mode con" output is
+// localised, so the label is the only stable anchor.
+func consoleGeometry(text, label string) (int, bool) {
+	idx := strings.Index(text, label)
+	if idx < 0 {
+		return 0, false
+	}
+	rest := strings.TrimLeft(text[idx+len(label):], " \t")
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0, false
+	}
+	v, err := strconv.Atoi(rest[:end])
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 // repeatedNames counts length-delimited entries at `field` and returns the first entry's field 1 as a

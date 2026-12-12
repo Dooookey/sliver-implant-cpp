@@ -19,6 +19,23 @@ target_link_libraries(test_platform PRIVATE sliver_core)
 sliver_apply_warnings(test_platform)
 add_test(NAME platform_units COMMAND test_platform)
 
+# The PTY carrier (ConPTY / /dev/ptmx) is exercised end to end by this, so a
+# terminal that spawns but never echoes - or ignores a resize - fails here
+# instead of only showing up as a broken `shell --pty` on the operator's side.
+add_executable(test_pty unit/test_pty.c)
+target_link_libraries(test_pty PRIVATE sliver_core)
+sliver_apply_warnings(test_pty)
+add_test(NAME pty_units COMMAND test_pty)
+
+# The shell command's PTY wiring: ShellReq{EnablePTY} -> terminal -> TunnelData ->
+# ShellResizeReq -> MsgTunnelClose, driven through the real handlers. A console
+# cannot prove this on its own (the Windows client never asks for a PTY, and a Linux
+# console without a terminal aborts before forwarding a keystroke).
+add_executable(test_shell_pty unit/test_shell_pty.c)
+target_link_libraries(test_shell_pty PRIVATE sliver_core)
+sliver_apply_warnings(test_shell_pty)
+add_test(NAME shell_pty_wiring COMMAND test_shell_pty)
+
 if(IMPLANT_CRYPTO)
   add_executable(test_crypto unit/test_crypto.c)
   target_link_libraries(test_crypto PRIVATE sliver_core)
@@ -86,8 +103,9 @@ add_test(NAME reconnect_backoff COMMAND test_reconnect)
 # directory resolves to "Development", and ctest then cannot find the executable
 # ("Not Run") even though it was built.
 foreach(_test_target test_config test_crypto test_wire test_gzip test_tar test_cipher
-                     test_age_keyex test_encoders test_platform test_beacon_queue
-                     test_refcount test_rpc_table test_proto_reject test_reconnect test_yamux)
+                     test_age_keyex test_encoders test_platform test_pty test_shell_pty
+                     test_beacon_queue test_refcount test_rpc_table test_proto_reject
+                     test_reconnect test_yamux)
   if(TARGET ${_test_target})
     set_target_properties(${_test_target} PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"

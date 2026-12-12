@@ -979,6 +979,36 @@ int sliver_shell_req_decode(const void *data, size_t len, sliver_shell_req_t *ou
   return rc == 1 ? 0 : -1;
 }
 
+int sliver_shell_resize_req_decode(const void *data, size_t len, sliver_shell_resize_req_t *out) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  int rc;
+
+  if (out == NULL) {
+    return -1;
+  }
+  memset(out, 0, sizeof(*out));
+  sliver_reader_init(&r, data, len);
+  while ((rc = sliver_reader_next(&r, &field, &wire)) == 0) {
+    if (wire == 0 && (field == 1 || field == 2 || field == 8)) {
+      uint64_t v;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      if (field == 1) {
+        out->rows = (uint32_t)v;
+      } else if (field == 2) {
+        out->cols = (uint32_t)v;
+      } else {
+        out->tunnel_id = v;
+      }
+    } else if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return rc == 1 ? 0 : -1;
+}
+
 int sliver_shell_encode(sliver_buf_t *out, const char *path, int pty, uint32_t pid,
                         uint64_t tunnel_id, const char *err) {
   if (out == NULL) {
