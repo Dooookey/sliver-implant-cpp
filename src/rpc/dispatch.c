@@ -1214,17 +1214,80 @@ static int handle_netstat(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_sock_t socks[512];
   int n;
 
-  (void)req;
-  n = sliver_net_sockets(socks, (int)(sizeof(socks) / sizeof(socks[0])));
-  LOG_DEBUG("rpc: netstat -> %d entries", n);
-  if (n <= 0) {
-    /* An empty table is reported as such: "0 sockets" is a fact the operator should see, not an
-     * empty list they have to interpret. Negative means the platform call failed. */
-    char err[96];
-    (void)snprintf(err, sizeof(err), "netstat: %s (%d entries)",
-                   n < 0 ? "enumeration failed" : "no sockets found", n);
-    return sliver_netstat_encode(out, socks, 0, err);
+  /* NetstatReq{ bool TCP = 1; bool UDP = 2; bool IP4 = 3; bool IP6 = 5; bool Listening = 6; } */
+  int want_tcp = 0;
+  int want_udp = 0;
+  int want_ip4 = 0;
+  int want_ip6 = 0;
+  int want_listen = 0;
+
+  {
+    sliver_reader_t r;
+    uint32_t field, wire;
+    if (req != NULL && req->data_len > 0) {
+      sliver_reader_init(&r, req->data, req->data_len);
+      while (sliver_reader_next(&r, &field, &wire) == 0) {
+        if (wire == 0 && (field == 1 || field == 2 || field == 3 || field == 5 || field == 6)) {
+          uint64_t v = 0;
+          if (sliver_reader_varint(&r, &v) != 0) {
+            break;
+          }
+          if (field == 1) {
+            want_tcp = v != 0;
+          } else if (field == 2) {
+            want_udp = v != 0;
+          } else if (field == 3) {
+            want_ip4 = v != 0;
+          } else if (field == 5) {
+            want_ip6 = v != 0;
+          } else {
+            want_listen = v != 0;
+          }
+        } else if (sliver_reader_skip(&r, wire) != 0) {
+          break;
+        }
+      }
+    }
   }
+  n = sliver_net_sockets(socks, (int)(sizeof(socks) / sizeof(socks[0])));
+  LOG_DEBUG("rpc: netstat -> %d entries (tcp=%d udp=%d ip4=%d ip6=%d listen=%d)", n, want_tcp,
+            want_udp, want_ip4, want_ip6, want_listen);
+  if (n > 0) {
+    /* Filter in place: the platform layer reports every socket with its protocol and state, and the
+     * request decides which families and states the operator asked for. */
+    int keep = 0;
+    int i;
+    for (i = 0; i < n; ++i) {
+      const char *proto = socks[i].proto;
+      int is_udp = (proto != NULL && strncmp(proto, "udp", 3) == 0);
+      int is_tcp = (proto != NULL && strncmp(proto, "tcp", 3) == 0);
+      int is6 = (proto != NULL && strstr(proto, "6") != NULL);
+      int listening;
+      int wanted_family = is6 ? want_ip6 : want_ip4;
+
+      if ((is_udp && !want_udp) || (is_tcp && !want_tcp) || (!is_udp && !is_tcp)) {
+        continue;
+      }
+      if (!wanted_family) {
+        continue;
+      }
+      listening = strcmp(socks[i].state, "LISTEN") == 0;
+      if (is_tcp && (want_listen ? !listening : listening)) {
+        continue;
+      }
+      if (keep != i) {
+        socks[keep] = socks[i];
+      }
+      keep++;
+    }
+    n = keep;
+    LOG_DEBUG("rpc: netstat kept %d entries", n);
+  }
+  if (n < 0) {
+    return sliver_netstat_encode(out, socks, 0, "netstat: enumeration failed");
+  }
+  /* An empty table is a normal answer (the Go implant returns an empty list, not an error), which
+   * the console renders as an empty table. */
   return sliver_netstat_encode(out, socks, n, NULL);
 }
 

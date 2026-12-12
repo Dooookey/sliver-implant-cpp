@@ -12,6 +12,8 @@
 #include "sliver/proc.h"
 
 #include <netdb.h>
+#include <dirent.h>
+#include <strings.h> /* strcasecmp */
 #if defined(__APPLE__)
 #include <net/if_dl.h>
 #endif
@@ -391,30 +393,163 @@ int sliver_net_list(sliver_iface_t *out, int max) {
 
 
 /* --- sockets (netstat) --------------------------------------------------- */
+/* /proc/net/tcp{,6} state column is a hex code; the console and the Go implant use the names.
+ * Without this `netstat -l` matched nothing (it filters on "LISTEN") and every row showed "0A". */
+static const char *sock_state_name(const char *hex) {
+  static const struct {
+    const char *code;
+    const char *name;
+  } kStates[] = {
+      {"01", "ESTABLISHED"}, {"02", "SYN_SENT"},   {"03", "SYN_RECV"}, {"04", "FIN_WAIT1"},
+      {"05", "FIN_WAIT2"},   {"06", "TIME_WAIT"},  {"07", "CLOSE"},    {"08", "CLOSE_WAIT"},
+      {"09", "LAST_ACK"},    {"0A", "LISTEN"},     {"0B", "CLOSING"},
+  };
+  size_t i;
+  for (i = 0; i < sizeof(kStates) / sizeof(kStates[0]); ++i) {
+    if (strcasecmp(hex, kStates[i].code) == 0) {
+      return kStates[i].name;
+    }
+  }
+  return hex;
+}
+
 static int hex_addr_to_ip(const char *hex, int v6, char *out, size_t cap) {
-  unsigned int b[16];
-  int i;
+  if (out == NULL || cap == 0) {
+    return -1;
+  }
   if (!v6) {
+    /* "0100007F" is the little-endian 32-bit word. */
     unsigned int v = (unsigned int)strtoul(hex, NULL, 16);
     return snprintf(out, cap, "%u.%u.%u.%u", v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff,
                     (v >> 24) & 0xff) > 0
                ? 0
                : -1;
   }
-  for (i = 0; i < 4; ++i) {
-    char chunk[9];
-    memcpy(chunk, hex + i * 8, 8);
-    chunk[8] = 0;
-    b[i] = (unsigned int)strtoul(chunk, NULL, 16);
+  {
+    /* Four 32-bit words, each in host (little-endian) order: byte-swap every word, then let
+     * inet_ntop produce the canonical compressed form the Go implant prints (":", "::1", ...).
+     * The old code printed the words as-is, so every IPv6 address came out mangled. */
+    unsigned char raw[16];
+    char canon[64];
+    int i;
+    for (i = 0; i < 4; ++i) {
+      char chunk[9];
+      unsigned int word;
+      memcpy(chunk, hex + i * 8, 8);
+      chunk[8] = 0;
+      word = (unsigned int)strtoul(chunk, NULL, 16);
+      /* The file prints each 32-bit word as a number in host (little-endian) order, so the
+       * address bytes are the word stored little-endian: 01000000 -> 00 00 00 01 (::1). */
+      raw[i * 4 + 0] = (unsigned char)(word & 0xff);
+      raw[i * 4 + 1] = (unsigned char)((word >> 8) & 0xff);
+      raw[i * 4 + 2] = (unsigned char)((word >> 16) & 0xff);
+      raw[i * 4 + 3] = (unsigned char)((word >> 24) & 0xff);
+    }
+    if (inet_ntop(AF_INET6, raw, canon, sizeof(canon)) == NULL) {
+      return -1;
+    }
+    return snprintf(out, cap, "%s", canon) > 0 ? 0 : -1;
   }
-  /* /proc/net/tcp6 stores four 32-bit words in host byte order; print all eight 16-bit
-   * groups. The old format printed only the first two words, so every IPv6 address came
-   * out truncated (and the callers passed v6 = 0, so they were parsed as IPv4). */
-  return snprintf(out, cap, "%04x:%04x:%04x:%04x:%04x:%04x:%04x:%04x", (b[0] >> 16) & 0xffff,
-                  b[0] & 0xffff, (b[1] >> 16) & 0xffff, b[1] & 0xffff, (b[2] >> 16) & 0xffff,
-                  b[2] & 0xffff, (b[3] >> 16) & 0xffff, b[3] & 0xffff) > 0
-             ? 0
-             : -1;
+}
+
+/* --- inode -> pid --------------------------------------------------------- */
+/* /proc/net/tcp lists the socket inode, and the owner is whichever process holds
+ * /proc/<pid>/fd/<n> -> socket:[<inode>]. Without this the PID column was always empty on Linux,
+ * while the Windows table fills it from the OS (the Go implant scans the same way). */
+#define SLIVER_SOCK_INODES 8192
+
+typedef struct {
+  unsigned long inode;
+  int32_t pid;
+  char exe[64];
+} sock_inode_entry_t;
+
+static sock_inode_entry_t g_sock_inodes[SLIVER_SOCK_INODES];
+static int g_sock_inode_count = 0;
+
+static void sock_inode_add(unsigned long inode, int32_t pid, const char *exe) {
+  if (g_sock_inode_count >= SLIVER_SOCK_INODES) {
+    return;
+  }
+  g_sock_inodes[g_sock_inode_count].inode = inode;
+  g_sock_inodes[g_sock_inode_count].pid = pid;
+  (void)snprintf(g_sock_inodes[g_sock_inode_count].exe, sizeof(g_sock_inodes[0].exe), "%s",
+                 exe != NULL ? exe : "");
+  g_sock_inode_count++;
+}
+
+static const sock_inode_entry_t *sock_inode_find(unsigned long inode) {
+  int i;
+  for (i = 0; i < g_sock_inode_count; ++i) {
+    if (g_sock_inodes[i].inode == inode) {
+      return &g_sock_inodes[i];
+    }
+  }
+  return NULL;
+}
+
+static void sock_scan_fds(void) {
+  DIR *d;
+  struct dirent *e;
+
+  g_sock_inode_count = 0;
+  d = opendir("/proc");
+  if (d == NULL) {
+    return;
+  }
+  while ((e = readdir(d)) != NULL) {
+    char fddir[96];
+    char path[256];
+    char comm[64];
+    char *end = NULL;
+    long pid;
+    DIR *fds;
+    struct dirent *fd;
+    FILE *cf;
+
+    pid = strtol(e->d_name, &end, 10);
+    if (end == NULL || *end != '\0' || pid <= 0) {
+      continue;
+    }
+    (void)snprintf(comm, sizeof(comm), "?");
+    (void)snprintf(path, sizeof(path), "/proc/%ld/comm", pid);
+    cf = fopen(path, "r");
+    if (cf != NULL) {
+      if (fgets(comm, sizeof(comm), cf) != NULL) {
+        size_t n = strlen(comm);
+        while (n > 0 && (comm[n - 1] == '\n' || comm[n - 1] == '\r')) {
+          comm[--n] = 0;
+        }
+      }
+      (void)fclose(cf);
+    }
+    (void)snprintf(fddir, sizeof(fddir), "/proc/%ld/fd", pid);
+    fds = opendir(fddir);
+    if (fds == NULL) {
+      continue;
+    }
+    while ((fd = readdir(fds)) != NULL) {
+      char target[128];
+      ssize_t got;
+      if (fd->d_name[0] == '.') {
+        continue;
+      }
+      (void)snprintf(path, sizeof(path), "%.90s/%.100s", fddir, fd->d_name);
+      got = readlink(path, target, sizeof(target) - 1);
+      if (got <= 0) {
+        continue;
+      }
+      target[got] = 0;
+      if (strncmp(target, "socket:[", 8) == 0) {
+        unsigned long inode = strtoul(target + 8, NULL, 10);
+        if (inode != 0) {
+          sock_inode_add(inode, (int32_t)pid, comm);
+        }
+      }
+    }
+    (void)closedir(fds);
+  }
+  (void)closedir(d);
 }
 
 static int read_net_file(const char *path, const char *proto, sliver_sock_t *out, int max, int v6,
@@ -433,10 +568,11 @@ static int read_net_file(const char *path, const char *proto, sliver_sock_t *out
     unsigned int lport = 0;
     unsigned int rport = 0;
     unsigned long uid = 0;
+    unsigned long inode = 0;
     sliver_sock_t *e;
 
-    if (sscanf(line, "%*d: %63[0-9A-Fa-f]:%X %63[0-9A-Fa-f]:%X %15s %*x:%*x %*x:%*x %*x %lu",
-               local, &lport, remote, &rport, state, &uid) < 6) {
+    if (sscanf(line, "%*d: %63[0-9A-Fa-f]:%X %63[0-9A-Fa-f]:%X %15s %*x:%*x %*x:%*x %*x %lu %*u %lu",
+               local, &lport, remote, &rport, state, &uid, &inode) < 6) {
       continue;
     }
     e = &out[count];
@@ -445,9 +581,16 @@ static int read_net_file(const char *path, const char *proto, sliver_sock_t *out
     (void)hex_addr_to_ip(remote, v6, e->remote_ip, sizeof(e->remote_ip));
     e->local_port = lport;
     e->remote_port = rport;
-    (void)snprintf(e->state, sizeof(e->state), "%s", state);
+    (void)snprintf(e->state, sizeof(e->state), "%s", sock_state_name(state));
     e->uid = (uint32_t)uid;
     e->pid = -1;
+    {
+      const sock_inode_entry_t *owner = (inode != 0) ? sock_inode_find(inode) : NULL;
+      if (owner != NULL) {
+        e->pid = owner->pid;
+        (void)snprintf(e->exe, sizeof(e->exe), "%s", owner->exe);
+      }
+    }
     (void)snprintf(e->proto, sizeof(e->proto), "%s", proto);
     count++;
   }
@@ -460,6 +603,7 @@ int sliver_net_sockets(sliver_sock_t *out, int max) {
   if (out == NULL || max <= 0) {
     return -1;
   }
+  sock_scan_fds();
   count = read_net_file("/proc/net/tcp", "tcp", out, max, 0, 0);
   count = read_net_file("/proc/net/tcp6", "tcp6", out, max, 1, count);
   /* UDP matters too: a listener the operator cannot see is a listener they will not investigate.

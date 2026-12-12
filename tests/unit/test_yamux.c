@@ -246,7 +246,7 @@ static void test_oversized_frame_fails_fast(void) {
   (void)sliver_yamux_client(&y, fake_pipe_read, fake_pipe_write, &pipe);
   (void)sliver_yamux_open(&y, &sid);
   /* unknown type, length far above SLIVER_YAMUX_MAX_FRAME, no body at all */
-  peer_push_frame(&pipe, 9, 0, sid, NULL, 0x00100000u);
+  peer_push_frame(&pipe, 9, 0, sid, NULL, SLIVER_YAMUX_MAX_FRAME + 1u);
   started = (uint64_t)sliver_now_ms();
   rc = sliver_yamux_pump(&y);
   elapsed_ms = (unsigned long long)((uint64_t)sliver_now_ms() - started);

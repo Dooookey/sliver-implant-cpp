@@ -2548,9 +2548,13 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 		stopEcho()
 	}
 
+	// NetstatReq{TCP=1, UDP=2, IP4=3, IP6=5}: ask for everything so the filter plumbing is
+	// exercised (the console sends the same fields, with different values).
+	netstatReqAll := []byte{0x08, 0x01, 0x10, 0x01, 0x18, 0x01, 0x28, 0x01}
+
 	// v0.29 W2: netstat must return sockets, and UDP specifically - a TCP-only listing looks fine
 	// while hiding every UDP listener on the host.
-	if _, nsBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 750, 49, nil, 49); err != nil {
+	if _, nsBody, err := rpcCall(sess, serverPriv, serverPub, clientPub, 750, 49, netstatReqAll, 49); err != nil {
 		fmt.Printf("P2 NETSTAT FAIL: %v\n", err)
 	} else {
 		total, udp := netstatProtoStats(nsBody[3])
