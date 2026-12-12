@@ -28,6 +28,7 @@ extern "C" {
 #endif
 
 #define SLIVER_FRAME_SIG_LEN 74
+#define SLIVER_FRAME_RESYNC_WINDOW (64u * 1024u)
 #define SLIVER_FRAME_MAX_ENVELOPE (8u * 1024u * 1024u) /* sanity bound, protocol allows 512 MiB */
 
 typedef struct {

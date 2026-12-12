@@ -368,6 +368,53 @@ static void test_fixture_semantics(void) {
   fake_pipe_free(&pipe);
 }
 
+/* A server message arrives as three DATA frames (74-byte signature, 4-byte length, body) once it
+ * exceeds one stream window. The getsystem request is exactly that shape: 74 + 4 + 262066. */
+static void test_split_envelope(void) {
+  sliver_yamux_t y;
+  fake_pipe_t pipe;
+  uint32_t sid = 0;
+  unsigned char payload[300];
+  unsigned char sig[74];
+  unsigned char len_le[4];
+  unsigned char buf[512];
+  size_t got = 0;
+  size_t i;
+  long n;
+
+  for (i = 0; i < sizeof(payload); ++i) {
+    payload[i] = (unsigned char)(i & 0xff);
+  }
+  for (i = 0; i < sizeof(sig); ++i) {
+    sig[i] = (unsigned char)(0x40 + (i & 0x3f));
+  }
+  put32(len_le, (unsigned int)sizeof(payload));
+
+  fake_pipe_init(&pipe);
+  (void)sliver_yamux_client(&y, fake_pipe_read, fake_pipe_write, &pipe);
+  peer_push_frame(&pipe, 1 /* WINDOW_UPDATE */, 1 /* SYN */, 2, NULL, 0);
+  (void)sliver_yamux_pump(&y);
+  check(sliver_yamux_accept(&y, &sid) == 0 && sid == 2, "split: the peer stream is accepted");
+  peer_push_frame(&pipe, 0 /* DATA */, 0, 2, sig, (unsigned int)sizeof(sig));
+  peer_push_frame(&pipe, 0 /* DATA */, 0, 2, len_le, 4);
+  peer_push_frame(&pipe, 0 /* DATA */, 0, 2, payload, (unsigned int)sizeof(payload));
+  while (got < sizeof(sig) + sizeof(len_le) + sizeof(payload)) {
+    n = sliver_yamux_read(&y, 2, buf + got, sizeof(buf) - got);
+    if (n <= 0) {
+      break;
+    }
+    got += (size_t)n;
+  }
+  check(got == sizeof(sig) + sizeof(len_le) + sizeof(payload),
+        "split: one envelope spanning three frames is read whole");
+  check(memcmp(buf, sig, sizeof(sig)) == 0 &&
+            memcmp(buf + sizeof(sig) + 4, payload, 16) == 0,
+        "split: the bytes arrive in order");
+  sliver_yamux_forget(&y, 2);
+  sliver_yamux_free(&y);
+  fake_pipe_free(&pipe);
+}
+
 int main(void) {
   test_outbound();
   test_inbound();
@@ -377,6 +424,7 @@ int main(void) {
   test_pump_idle();
   test_go_away();
   test_fixture_semantics();
+  test_split_envelope();
 
   if (failures != 0) {
     printf("%d yamux check(s) failed\n", failures);

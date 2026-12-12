@@ -456,8 +456,9 @@ static int yamux_handle_data(sliver_yamux_t *y, uint32_t id, uint16_t flags, uin
     s->fin_received = 1;
   }
   if (length != 0 && !s->fin_received) {
-    LOG_DEBUG("yamux: replenish stream %u by %u", id, (unsigned)length);
-    (void)replenish(y, id, length);
+    int rrc = replenish(y, id, length);
+    (void)rrc;
+    LOG_DEBUG("yamux: replenish stream %u by %u rc=%d", id, (unsigned)length, rrc);
   }
   LOG_DEBUG("yamux: data done stream %u buffered %u", id, (unsigned)s->in.len);
   maybe_release(s);
@@ -486,8 +487,11 @@ static int yamux_handle_window_update(sliver_yamux_t *y, uint32_t id, uint16_t f
       return 0;
     }
     /* Peer initiated stream: acknowledge and remember it for accept. */
+    LOG_DEBUG("yamux: peer SYN stream %u", id);
     if (alloc_stream(y, id) != NULL) {
-      (void)send_frame(y, YAMUX_TYPE_WINDOW_UPDATE, YAMUX_FLAG_ACK, id, NULL, 0);
+      int arc = send_frame(y, YAMUX_TYPE_WINDOW_UPDATE, YAMUX_FLAG_ACK, id, NULL, 0);
+      (void)arc;
+      LOG_DEBUG("yamux: ACK stream %u rc=%d", id, arc);
       pending_push(y, id);
     } else {
       /* No slot for a peer-initiated stream: reset it instead of leaving the peer to wait
@@ -497,6 +501,8 @@ static int yamux_handle_window_update(sliver_yamux_t *y, uint32_t id, uint16_t f
     return 0;
   }
   if (s != NULL) {
+    LOG_DEBUG("yamux: window/idle frame stream %u flags 0x%x len %u", id, (unsigned)flags,
+              (unsigned)length);
     /* hashicorp/yamux carries FIN and RST on windowUpdate frames
      * (stream.sendClose, session.incomingStream). */
     if ((flags & YAMUX_FLAG_RST) != 0) {
