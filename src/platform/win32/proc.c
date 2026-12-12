@@ -446,6 +446,13 @@ int sliver_env_set(const char *key, const char *value) {
   return -1;
 }
 
+int sliver_exe_name_equal(const char *a, const char *b) {
+  if (a == NULL || b == NULL) {
+    return 0;
+  }
+  return _stricmp(a, b) == 0;
+}
+
 int sliver_env_key_equal(const char *a, const char *b) {
   if (a == NULL || b == NULL) {
     return 0;

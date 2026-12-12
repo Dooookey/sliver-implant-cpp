@@ -402,8 +402,13 @@ static int yamux_drain_body(sliver_yamux_t *y, uint32_t length) {
 /* YAMUX_TYPE_DATA: append to the stream buffer, keeping the advertised window. */
 static int yamux_handle_data(sliver_yamux_t *y, uint32_t id, uint16_t flags, uint32_t length) {
   sliver_yamux_stream_t *s = find_stream(y, id);
-  uint8_t chunk[SLIVER_YAMUX_MAX_FRAME];
+  /* The I/O buffer is fixed and small: sizing it by SLIVER_YAMUX_MAX_FRAME put a 1 MiB array
+   * on the stack, and the loop below already reads the body in pieces. */
+  uint8_t chunk[16 * 1024];
   uint32_t remaining = length;
+
+  LOG_DEBUG("yamux: data stream %u len %u flags 0x%x buffered %u", id, (unsigned)length,
+            (unsigned)flags, (unsigned)s->in.len);
 
   if (s == NULL) {
     /* Unknown stream (already released): still replenish its window so the peer's
@@ -451,8 +456,10 @@ static int yamux_handle_data(sliver_yamux_t *y, uint32_t id, uint16_t flags, uin
     s->fin_received = 1;
   }
   if (length != 0 && !s->fin_received) {
+    LOG_DEBUG("yamux: replenish stream %u by %u", id, (unsigned)length);
     (void)replenish(y, id, length);
   }
+  LOG_DEBUG("yamux: data done stream %u buffered %u", id, (unsigned)s->in.len);
   maybe_release(s);
   return 0;
 }
@@ -809,6 +816,7 @@ long sliver_yamux_read(sliver_yamux_t *y, uint32_t stream_id, void *buf, size_t 
     }
     prc = sliver_yamux_pump(y);
     if (prc < 0) {
+      LOG_DEBUG("yamux: read stream %u pump failed (%d)", stream_id, prc);
       return -1;
     }
   }

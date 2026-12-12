@@ -47,6 +47,10 @@ int sliver_env_unset(const char *key);
 /* Compares environment variable *names* the way this platform's getenv does: case-insensitive on
  * Windows, case-sensitive on POSIX. `env <name>` needs it to answer like os.Getenv does. */
 int sliver_env_key_equal(const char *a, const char *b);
+
+/* Compares two executable names the way the platform does: case-insensitive on Windows,
+ * case-sensitive on POSIX. `getsystem` needs it to find the hosting process. */
+int sliver_exe_name_equal(const char *a, const char *b);
 void sliver_env_free(sliver_env_t *vars);
 
 /* Converts valid UTF-8 into the system ANSI code page (936 on Chinese Windows)

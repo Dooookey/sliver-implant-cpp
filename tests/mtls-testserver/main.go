@@ -854,6 +854,11 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 				named, sized, moded, zone, zoneOffset, owners, len(globbed))
 		}()
 
+		if detail := getsystemBigPayload(sess, serverPriv, serverPub, clientPub); detail != "" {
+			failf("GETSYSTEM", "%s", detail)
+		} else {
+			okf("GETSYSTEM", "a 300 KiB payload is received and answered")
+		}
 		if detail := uploadEdges(sess, serverPriv, serverPub, clientPub); detail != "" {
 			failf("UPLOAD", "%s", detail)
 		} else {
@@ -982,7 +987,7 @@ func handle(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519.Priva
 					failf(cmd, "refusal %q does not name the operation", e)
 					return
 				}
-				okf(cmd, "refused without admin (%q)", e)
+				okf(cmd, "refused (%q) - the harness sends no payload, and it never has SeDebugPrivilege", e)
 				return
 			}
 			okf(cmd, "reported success (elevated host)")
@@ -3248,6 +3253,23 @@ func protoBytes(field uint64, b []byte) []byte {
 
 // downloadData returns Download.Data (field 2).
 // Download.Data is field 6 (Path=1, Encoder=2, Exists=3, Start=4, Stop=5).
+// getsystemBigPayload reproduces the frame the console sends for `getsystem`: a ~300 KiB implant
+// payload in one request. The implant must read it (yamux frame + stream window) and answer.
+func getsystemBigPayload(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey) string {
+	payload := bytes.Repeat([]byte{0x41}, 300*1024)
+	body := append(protoBytes(1, payload), protoStr(2, "nosuchproc-w33.exe")...)
+	_, b, err := rpcCall(sess, priv, pub, clientPub, 900, 32, body, 33)
+	if err != nil {
+		return fmt.Sprintf("getsystem with a 300 KiB payload: transport: %v", err)
+	}
+	if e := responseErr(b[3]); e == "" {
+		return "getsystem with a 300 KiB payload answered without an error"
+	} else if !strings.Contains(e, "getsystem") {
+		return fmt.Sprintf("getsystem refusal %q does not name the operation", e)
+	}
+	return ""
+}
+
 // uploadEdges covers the three upload paths the console produces: a UTF-8 member name, a
 // directory upload (tar.gz with IsDirectory), and FileName used when the target is a directory.
 func uploadEdges(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed25519.PublicKey) string {

@@ -142,10 +142,11 @@ static int mtls_recv(sliver_channel_t *c, sliver_buf_t *env_out) {
   stream.stream_id = sid;
   stream.failed = 0;
 
+  LOG_DEBUG("mtls: reading envelope on stream %u", sid);
   rc = sliver_frame_read(m->server_pubkey, stream_read, &stream, env_out);
   (void)sliver_yamux_close_write(&m->yamux, sid);
   if (rc != 0) {
-    LOG_WARN("mtls: bad frame on stream %u", sid);
+    LOG_WARN("mtls: bad frame on stream %u (rc=%d, stream_failed=%d)", sid, rc, stream.failed);
     sliver_yamux_forget(&m->yamux, sid);
     return -1;
   }
