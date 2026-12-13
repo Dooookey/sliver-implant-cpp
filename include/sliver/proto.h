@@ -392,6 +392,9 @@ typedef struct {
   uint64_t ack;
   uint64_t tunnel_id;
   uint64_t capabilities;
+  /* SocksData.Username/Password carry the destination: host and port. */
+  char username[256];
+  char password[32];
 } sliver_socks_data_t;
 
 int sliver_socks_data_decode(const void *data, size_t len, sliver_socks_data_t *out);

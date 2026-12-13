@@ -859,6 +859,14 @@ int sliver_socks_data_decode(const void *data, size_t len, sliver_socks_data_t *
         return -1;
       }
       out->data = bytes;
+    } else if (field == 3 && wire == 2) {
+      if (sliver_reader_string(&r, out->username, sizeof(out->username)) != 0) {
+        return -1;
+      }
+    } else if (field == 4 && wire == 2) {
+      if (sliver_reader_string(&r, out->password, sizeof(out->password)) != 0) {
+        return -1;
+      }
     } else if (wire == 0 && (field == 2 || field == 5 || field == 6 || field == 7 || field == 8)) {
       uint64_t v = 0;
       if (sliver_reader_varint(&r, &v) != 0) {

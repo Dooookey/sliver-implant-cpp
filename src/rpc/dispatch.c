@@ -2342,6 +2342,33 @@ static int handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out) {
            (unsigned long long)sd.tunnel_id, (unsigned long long)sd.sequence,
            (unsigned long long)sd.ack, (unsigned)sd.data_len, sd.close_conn,
            (unsigned long long)sd.capabilities);
+  /* The destination rides in Username/Password. Prove reachability now: the bidirectional pump is the
+   * next step, but a dial failure here is the operator's actual error and worth reporting precisely. */
+  if (sd.username[0] != '\0') {
+    unsigned long port = 0;
+    for (const char *p = sd.password; *p != '\0'; ++p) {
+      if (*p < '0' || *p > '9') {
+        port = 0;
+        break;
+      }
+      port = port * 10 + (unsigned long)(*p - '0');
+      if (port > 65535ul) {
+        port = 0;
+        break;
+      }
+    }
+    {
+      sliver_socket_t *sock = sliver_tcp_connect(sd.username, (uint16_t)port);
+      if (sock == NULL) {
+        LOG_WARN("socks: tunnel %llu target %s:%lu unreachable", (unsigned long long)sd.tunnel_id,
+                 sd.username, port);
+      } else {
+        LOG_INFO("socks: tunnel %llu target %s:%lu dial ok (relay is the next step)",
+                 (unsigned long long)sd.tunnel_id, sd.username, port);
+        sliver_socket_close(sock);
+      }
+    }
+  }
   /* V0 does not advertise SOCKS_FLOW_CONTROL_V1, so the peer must not wait for acks. */
   return 0;
 }
