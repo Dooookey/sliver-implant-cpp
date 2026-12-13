@@ -79,6 +79,8 @@ static void socks_release(socks_tunnel_t *t) {
   if (t == NULL || !t->used) {
     return;
   }
+  /* Keep `used`/`stop`/`id` meaningful: the reader thread still reads them while it unwinds, and
+   * clearing them made it emit a CloseConn frame for tunnel 0. */
   t->stop = 1;
   if (t->sock != NULL) {
     sliver_socket_close(t->sock);
@@ -88,7 +90,12 @@ static void socks_release(socks_tunnel_t *t) {
     sliver_mutex_destroy(t->lock);
     t->lock = NULL;
   }
-  memset(t, 0, sizeof(*t));
+  t->state = SOCKS_STATE_GREETING;
+  t->hs_len = 0;
+  t->sequence = 0;
+  t->want_user[0] = '\0';
+  t->want_pass[0] = '\0';
+  t->used = 0;
 }
 
 static int socks_send_frame(socks_tunnel_t *t, const void *data, size_t len, int close_conn) {
@@ -123,6 +130,7 @@ static int socks_send_frame(socks_tunnel_t *t, const void *data, size_t len, int
 static void socks_reader(void *arg) {
   socks_reader_arg_t *r = (socks_reader_arg_t *)arg;
   socks_tunnel_t *t = r->tunnel;
+  uint64_t tunnel_id = t->id;
   char buf[SLIVER_SOCKS_READ_CHUNK];
   long n;
 
@@ -141,9 +149,9 @@ static void socks_reader(void *arg) {
   }
   if (!t->stop) {
     (void)socks_send_frame(t, NULL, 0, 1);
-    LOG_INFO("socks: tunnel %llu relay finished", (unsigned long long)t->id);
+    LOG_INFO("socks: tunnel %llu relay finished", (unsigned long long)tunnel_id);
+    socks_release(t);
   }
-  socks_release(t);
 }
 
 /* Drops the consumed prefix of the handshake buffer. */
