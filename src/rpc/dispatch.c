@@ -2328,50 +2328,6 @@ int handle_spawn_dll(const sliver_envelope_t *req, sliver_buf_t *out) {
   return sliver_empty_response_encode(out, NULL);
 }
 
-/* SocksData frame. V0 skeleton: decode and account for it so the wire format is pinned down before
- * the relay lands. Like the shell tunnel this is a data frame: no response envelope. */
-static int handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out) {
-  sliver_socks_data_t sd;
-
-  (void)out;
-  if (sliver_socks_data_decode(req->data, req->data_len, &sd) != 0) {
-    LOG_WARN("socks: malformed frame dropped");
-    return 0;
-  }
-  LOG_INFO("socks: tunnel %llu frame seq=%llu ack=%llu len=%u close=%d caps=0x%llx",
-           (unsigned long long)sd.tunnel_id, (unsigned long long)sd.sequence,
-           (unsigned long long)sd.ack, (unsigned)sd.data_len, sd.close_conn,
-           (unsigned long long)sd.capabilities);
-  /* The destination rides in Username/Password. Prove reachability now: the bidirectional pump is the
-   * next step, but a dial failure here is the operator's actual error and worth reporting precisely. */
-  if (sd.username[0] != '\0') {
-    unsigned long port = 0;
-    for (const char *p = sd.password; *p != '\0'; ++p) {
-      if (*p < '0' || *p > '9') {
-        port = 0;
-        break;
-      }
-      port = port * 10 + (unsigned long)(*p - '0');
-      if (port > 65535ul) {
-        port = 0;
-        break;
-      }
-    }
-    {
-      sliver_socket_t *sock = sliver_tcp_connect(sd.username, (uint16_t)port);
-      if (sock == NULL) {
-        LOG_WARN("socks: tunnel %llu target %s:%lu unreachable", (unsigned long long)sd.tunnel_id,
-                 sd.username, port);
-      } else {
-        LOG_INFO("socks: tunnel %llu target %s:%lu dial ok (relay is the next step)",
-                 (unsigned long long)sd.tunnel_id, sd.username, port);
-        sliver_socket_close(sock);
-      }
-    }
-  }
-  /* V0 does not advertise SOCKS_FLOW_CONTROL_V1, so the peer must not wait for acks. */
-  return 0;
-}
 
 static const rpc_entry_t g_handlers[] = {
   {SLIVER_MSG_EXECUTE_WINDOWS_REQ, SLIVER_MSG_EXECUTE_WINDOWS, handle_execute_windows_async_entry},
@@ -2396,7 +2352,7 @@ static const rpc_entry_t g_handlers[] = {
   {SLIVER_MSG_EXECUTE_REQ, SLIVER_MSG_EXECUTE_REQ, sliver_rpc_handle_execute_async_entry},
   {SLIVER_MSG_SHELL_REQ, SLIVER_MSG_SHELL, sliver_rpc_handle_shell},
   {SLIVER_MSG_TUNNEL_DATA, 0, sliver_rpc_handle_tunnel_data},
-  {SLIVER_MSG_SOCKS_DATA, 0, handle_socks_data},
+  {SLIVER_MSG_SOCKS_DATA, 0, sliver_rpc_handle_socks_data},
   {SLIVER_MSG_TUNNEL_CLOSE, 0, sliver_rpc_handle_tunnel_close},
   {SLIVER_MSG_SHELL_RESIZE_REQ, 0, sliver_rpc_handle_shell_resize},
   {SLIVER_MSG_PORTFWD_REQ, SLIVER_MSG_PORTFWD, sliver_rpc_handle_portfwd},

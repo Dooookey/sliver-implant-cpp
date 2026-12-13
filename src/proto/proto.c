@@ -842,6 +842,26 @@ int sliver_upload_encode(sliver_buf_t *out, const char *path, int written, int f
 
 /* SocksData: bytes Data=1, bool CloseConn=2, uint64 Sequence=5, uint64 Ack=6,
  * uint64 Capabilities=7, uint64 TunnelID=8. */
+int sliver_socks_data_encode(sliver_buf_t *out, const void *data, size_t len, int close_conn,
+                             uint64_t sequence, uint64_t tunnel_id) {
+  if (out == NULL) {
+    return -1;
+  }
+  if (data != NULL && len != 0 && sliver_buf_put_bytes(out, 1, data, len) != 0) {
+    return -1;
+  }
+  if (close_conn && sliver_buf_put_bool(out, 2, 1) != 0) {
+    return -1;
+  }
+  if (sequence != 0 && sliver_buf_put_uint64(out, 5, sequence) != 0) {
+    return -1;
+  }
+  if (sliver_buf_put_uint64(out, 8, tunnel_id) != 0) {
+    return -1;
+  }
+  return out->failed ? -1 : 0;
+}
+
 int sliver_socks_data_decode(const void *data, size_t len, sliver_socks_data_t *out) {
   sliver_reader_t r;
   uint32_t field, wire;

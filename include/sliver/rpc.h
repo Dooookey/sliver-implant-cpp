@@ -50,6 +50,9 @@ int sliver_rpc_handle_download(const sliver_envelope_t *req, sliver_buf_t *out);
 int sliver_rpc_handle_upload(const sliver_envelope_t *req, sliver_buf_t *out);
 int sliver_rpc_handle_shell(const sliver_envelope_t *req, sliver_buf_t *out);
 int sliver_rpc_handle_tunnel_data(const sliver_envelope_t *req, sliver_buf_t *out);
+/* SOCKS relay. Frames arrive as MsgSocksData; outbound frames go through the tunnel sender the mode
+ * installs (the same callback the shell tunnel uses). */
+int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out);
 int sliver_rpc_handle_tunnel_close(const sliver_envelope_t *req, sliver_buf_t *out);
 int sliver_rpc_handle_shell_resize(const sliver_envelope_t *req, sliver_buf_t *out);
 
@@ -65,6 +68,7 @@ int sliver_portfwd_tunnel_data(const sliver_tunnel_data_t *td);
 int sliver_portfwd_bind(uint64_t tunnel_id);
 int sliver_portfwd_tunnel_close(uint64_t tunnel_id);
 void sliver_portfwd_set_sender(sliver_shell_send_fn fn);
+void sliver_socks_set_sender(sliver_shell_send_fn fn);
 void sliver_portfwd_shutdown(void);
 
 /* Long running handlers (execute) answer out-of-band so the read loop keeps

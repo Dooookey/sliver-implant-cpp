@@ -398,6 +398,9 @@ typedef struct {
 } sliver_socks_data_t;
 
 int sliver_socks_data_decode(const void *data, size_t len, sliver_socks_data_t *out);
+/* Outbound frame: Data=1, CloseConn=2, Sequence=5, TunnelID=8. */
+int sliver_socks_data_encode(sliver_buf_t *out, const void *data, size_t len, int close_conn,
+                             uint64_t sequence, uint64_t tunnel_id);
 
 #define SLIVER_MSG_PORTFWD_REQ 80u
 #define SLIVER_MSG_PORTFWD 81u
