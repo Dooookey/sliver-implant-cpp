@@ -299,6 +299,7 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
   tx.closed = 0;
   g_tx = &tx;
   sliver_shell_set_sender(shell_send_adapter);
+  sliver_socks_set_sender(shell_send_adapter);
   sliver_portfwd_set_sender(shell_send_adapter);
   sliver_rpc_set_sender(rpc_send_adapter);
   /* A session has a live duplex link, so shell/tunnels/port forwarding work. */

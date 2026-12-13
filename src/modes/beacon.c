@@ -755,6 +755,7 @@ int sliver_beacon_run(const char *argv0) {
    * allowed because its frames are queued and delivered on later check-ins
    * (SLIVER_CAP_SHELL_BUFFERED gates exactly that). */
   sliver_shell_set_sender(beacon_shell_send);
+  sliver_socks_set_sender(beacon_shell_send);
   sliver_rpc_set_capabilities(SLIVER_CAP_SHELL_BUFFERED);
 
   /* Register once. */
