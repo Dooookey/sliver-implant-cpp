@@ -229,6 +229,9 @@ typedef struct {
   int is_directory;
   char file_name[256];
   char encoder[32];
+  /* Our extension: UploadReq field 8. A chunked upload sends the first slice with Overwrite and the
+   * rest with Append so the implant keeps appending instead of failing on "already exists". */
+  int append;
 } sliver_upload_req_t;
 
 /* DownloadReq{Path=1,Start=2,Stop=3,Recurse=4,MaxBytes=5,MaxLines=6}. */

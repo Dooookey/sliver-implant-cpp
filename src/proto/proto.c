@@ -799,6 +799,12 @@ int sliver_upload_req_decode(const void *data, size_t len, sliver_upload_req_t *
         return -1;
       }
       out->is_directory = v != 0;
+    } else if (field == 8 && wire == 0) {
+      uint64_t v;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      out->append = v != 0;
     } else if (field == 7 && wire == 0) {
       uint64_t v;
       if (sliver_reader_varint(&r, &v) != 0) {

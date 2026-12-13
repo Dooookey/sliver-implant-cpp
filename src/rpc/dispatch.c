@@ -585,6 +585,19 @@ int sliver_rpc_handle_download(const sliver_envelope_t *req, sliver_buf_t *out) 
     }
     if (dl.max_bytes > 0 && dl.max_bytes < limit) {
       limit = dl.max_bytes;
+    } else if (dl.max_bytes == 0) {
+      /* Default request: no explicit byte range, so the whole file (or the requested Start/Stop
+       * window) has to fit in one response. Say so instead of handing back a truncated file. */
+      int64_t file_size = sliver_fs_size(path);
+      int64_t span = (dl.stop > dl.start) ? (dl.stop - dl.start) : (file_size > dl.start ? file_size - dl.start : 0);
+      if (span > limit) {
+        char too_big[320];
+        (void)snprintf(too_big, sizeof(too_big),
+                       "download %.190s: %lld bytes exceeds the %lld byte limit of one response",
+                       path, (long long)span, (long long)limit);
+        return sliver_download_encode(out, path, 0, dl.start, 0, NULL, 0, 0, 0, NULL, 0,
+                                      too_big);
+      }
     } else if (dl.max_bytes < 0) {
       int64_t size = sliver_fs_size(path);
       int64_t want = -dl.max_bytes;
@@ -724,7 +737,8 @@ int sliver_rpc_handle_upload(const sliver_envelope_t *req, sliver_buf_t *out) {
     (void)snprintf(target, sizeof(target), "%.1023s", absolute);
   }
 
-  if (!up.is_directory && sliver_fs_exists(target) && !sliver_fs_is_dir(target) && !up.overwrite) {
+  if (!up.is_directory && !up.append && sliver_fs_exists(target) && !sliver_fs_is_dir(target) &&
+      !up.overwrite) {
     /* Same wording as the Go handler. */
     (void)snprintf(err, sizeof(err), "%.1400s exists, but the overwrite flag was not set", target);
     return sliver_upload_encode(out, target, 0, 1, err);
