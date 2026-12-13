@@ -1,8 +1,9 @@
 /* src/modes/socks.c - SOCKS5 relay over tunnels (MsgSocksData).
  *
- * The console runs the SOCKS5 protocol itself: it opens a tunnel per connection, carries the
- * destination in SocksData.Username (host) and SocksData.Password (port), and forwards the raw bytes.
- * The implant dials that destination and pumps bytes both ways.
+ * The console's in-band proxy forwards the local application's bytes verbatim, so the implant is the
+ * SOCKS5 server: greeting -> optional username/password auth (credentials arrive in
+ * SocksData.Username/Password) -> CONNECT(address,port) -> dial -> bidirectional relay. No flow control
+ * is advertised, so frames are plain sequence-numbered data.
  */
 #include "sliver/rpc.h"
 
@@ -10,13 +11,21 @@
 #include "sliver/platform.h"
 #include "sliver/proto.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define SLIVER_SOCKS_MAX_TUNNELS 8
 #define SLIVER_SOCKS_READ_CHUNK 16384
-/* Bounded recv so the reader notices a close or a stop request instead of blocking forever. */
 #define SLIVER_SOCKS_RECV_TIMEOUT_MS 1000
+#define SLIVER_SOCKS_HANDSHAKE_MAX 600
+
+typedef enum {
+  SOCKS_STATE_GREETING = 0,
+  SOCKS_STATE_AUTH,
+  SOCKS_STATE_CONNECT,
+  SOCKS_STATE_RELAY
+} socks_state_t;
 
 typedef struct {
   uint64_t id;
@@ -25,6 +34,11 @@ typedef struct {
   int stop;
   uint64_t sequence;
   sliver_mutex_t *lock;
+  socks_state_t state;
+  char want_user[256];
+  char want_pass[256];
+  unsigned char hs[SLIVER_SOCKS_HANDSHAKE_MAX];
+  size_t hs_len;
 } socks_tunnel_t;
 
 typedef struct {
@@ -36,26 +50,6 @@ static sliver_shell_send_fn g_socks_send = NULL;
 
 void sliver_socks_set_sender(sliver_shell_send_fn fn) { g_socks_send = fn; }
 
-/* "8080" -> 8080. Zero when the field is not a plain port number. */
-static uint16_t socks_parse_port(const char *text) {
-  unsigned long port = 0;
-  const char *p;
-
-  if (text == NULL || text[0] == '\0') {
-    return 0;
-  }
-  for (p = text; *p != '\0'; ++p) {
-    if (*p < '0' || *p > '9') {
-      return 0;
-    }
-    port = port * 10 + (unsigned long)(*p - '0');
-    if (port > 65535ul) {
-      return 0;
-    }
-  }
-  return (uint16_t)port;
-}
-
 static socks_tunnel_t *socks_find(uint64_t id) {
   size_t i;
   for (i = 0; i < SLIVER_SOCKS_MAX_TUNNELS; ++i) {
@@ -66,17 +60,15 @@ static socks_tunnel_t *socks_find(uint64_t id) {
   return NULL;
 }
 
-static socks_tunnel_t *socks_alloc(uint64_t id, sliver_socket_t *sock) {
+static socks_tunnel_t *socks_alloc(uint64_t id) {
   size_t i;
   for (i = 0; i < SLIVER_SOCKS_MAX_TUNNELS; ++i) {
     if (!g_socks[i].used) {
+      memset(&g_socks[i], 0, sizeof(g_socks[i]));
       g_socks[i].used = 1;
       g_socks[i].id = id;
-      g_socks[i].sock = sock;
-      g_socks[i].stop = 0;
-      g_socks[i].sequence = 0;
+      g_socks[i].state = SOCKS_STATE_GREETING;
       g_socks[i].lock = sliver_mutex_create();
-      sliver_socket_set_recv_timeout(sock, SLIVER_SOCKS_RECV_TIMEOUT_MS);
       return &g_socks[i];
     }
   }
@@ -99,8 +91,6 @@ static void socks_release(socks_tunnel_t *t) {
   memset(t, 0, sizeof(*t));
 }
 
-/* Sends one frame to the console. Sequence is taken under the tunnel lock so two producers cannot
- * reuse an id; the peer treats them as an ordered stream. */
 static int socks_send_frame(socks_tunnel_t *t, const void *data, size_t len, int close_conn) {
   sliver_buf_t msg;
   uint64_t seq;
@@ -142,11 +132,8 @@ static void socks_reader(void *arg) {
       break;
     }
     n = sliver_socket_recv(t->sock, buf, sizeof(buf));
-    if (n < 0) {
-      break; /* timeout or a dead socket: timeout is -1 with the recv timeout in place */
-    }
-    if (n == 0) {
-      break; /* EOF */
+    if (n <= 0) {
+      break; /* timeout, EOF or a dead socket */
     }
     if (socks_send_frame(t, buf, (size_t)n, 0) != 0) {
       break;
@@ -157,6 +144,205 @@ static void socks_reader(void *arg) {
     LOG_INFO("socks: tunnel %llu relay finished", (unsigned long long)t->id);
   }
   socks_release(t);
+}
+
+/* Drops the consumed prefix of the handshake buffer. */
+static void socks_hs_consume(socks_tunnel_t *t, size_t n) {
+  if (n >= t->hs_len) {
+    t->hs_len = 0;
+    return;
+  }
+  memmove(t->hs, t->hs + n, t->hs_len - n);
+  t->hs_len -= n;
+}
+
+static void socks_reply(socks_tunnel_t *t, const unsigned char *reply, size_t len) {
+  (void)socks_send_frame(t, reply, len, 0);
+}
+
+/* Sends a SOCKS5 CONNECT failure: 05 REP 00 01 0 0 0 0. */
+static void socks_reply_fail(socks_tunnel_t *t, unsigned char rep) {
+  unsigned char buf[10];
+  buf[0] = 0x05;
+  buf[1] = rep;
+  buf[2] = 0x00;
+  buf[3] = 0x01;
+  memset(buf + 4, 0, 6);
+  socks_reply(t, buf, sizeof(buf));
+}
+
+static int socks_start_relay(socks_tunnel_t *t, const char *host, uint16_t port) {
+  sliver_socket_t *sock;
+  socks_reader_arg_t *arg;
+  sliver_thread_t *thread;
+  unsigned char ok[10];
+
+  sock = sliver_tcp_connect(host, port);
+  if (sock == NULL) {
+    LOG_WARN("socks: tunnel %llu target %s:%u unreachable", (unsigned long long)t->id, host,
+             (unsigned)port);
+    socks_reply_fail(t, 0x05); /* connection refused */
+    return -1;
+  }
+  t->sock = sock;
+  sliver_socket_set_recv_timeout(sock, SLIVER_SOCKS_RECV_TIMEOUT_MS);
+  t->state = SOCKS_STATE_RELAY;
+  ok[0] = 0x05;
+  ok[1] = 0x00;
+  ok[2] = 0x00;
+  ok[3] = 0x01;
+  memset(ok + 4, 0, 6); /* BND.ADDR 0.0.0.0:0 - the console only needs the success code */
+  socks_reply(t, ok, sizeof(ok));
+
+  arg = (socks_reader_arg_t *)calloc(1, sizeof(*arg));
+  if (arg == NULL) {
+    socks_release(t);
+    return -1;
+  }
+  arg->tunnel = t;
+  thread = sliver_thread_create(socks_reader, arg);
+  if (thread == NULL) {
+    free(arg);
+    socks_release(t);
+    LOG_WARN("socks: cannot start the relay thread for tunnel %llu", (unsigned long long)t->id);
+    return -1;
+  }
+  sliver_thread_detach(thread);
+  LOG_INFO("socks: tunnel %llu relay to %s:%u open", (unsigned long long)t->id, host,
+           (unsigned)port);
+  return 0;
+}
+
+/* Consumes whatever handshake bytes are buffered. Returns 1 when the handshake is done and the rest of
+ * the buffer (if any) is payload, 0 when more bytes are needed, -1 when the tunnel must be dropped. */
+static int socks_handshake(socks_tunnel_t *t) {
+  for (;;) {
+    if (t->state == SOCKS_STATE_RELAY) {
+      return 1;
+    }
+    if (t->state == SOCKS_STATE_GREETING) {
+      size_t need;
+      unsigned char reply[2];
+      int want_auth;
+
+      if (t->hs_len < 2) {
+        return 0;
+      }
+      if (t->hs[0] != 0x05) {
+        LOG_WARN("socks: tunnel %llu bad version %02x", (unsigned long long)t->id, t->hs[0]);
+        return -1;
+      }
+      need = 2u + (size_t)t->hs[1];
+      if (t->hs_len < need) {
+        return 0;
+      }
+      want_auth = (t->want_user[0] != '\0');
+      reply[0] = 0x05;
+      reply[1] = want_auth ? 0x02 : 0x00;
+      socks_reply(t, reply, sizeof(reply));
+      socks_hs_consume(t, need);
+      t->state = want_auth ? SOCKS_STATE_AUTH : SOCKS_STATE_CONNECT;
+      continue;
+    }
+    if (t->state == SOCKS_STATE_AUTH) {
+      size_t ulen, plen, need;
+      unsigned char reply[2];
+
+      if (t->hs_len < 2) {
+        return 0;
+      }
+      if (t->hs[0] != 0x01) {
+        LOG_WARN("socks: tunnel %llu bad auth version %02x", (unsigned long long)t->id, t->hs[0]);
+        return -1;
+      }
+      ulen = (size_t)t->hs[1];
+      if (t->hs_len < 2 + ulen + 1) {
+        return 0;
+      }
+      plen = (size_t)t->hs[2 + ulen];
+      need = 2 + ulen + 1 + plen;
+      if (t->hs_len < need) {
+        return 0;
+      }
+      reply[0] = 0x01;
+      reply[1] = 0x00;
+      socks_reply(t, reply, sizeof(reply));
+      socks_hs_consume(t, need);
+      t->state = SOCKS_STATE_CONNECT;
+      continue;
+    }
+    /* CONNECT: 05 CMD RSV ATYP ADDR PORT */
+    if (t->hs_len < 4) {
+      return 0;
+    }
+    if (t->hs[0] != 0x05) {
+      return -1;
+    }
+    if (t->hs[1] != 0x01) {
+      LOG_WARN("socks: tunnel %llu unsupported CMD %02x", (unsigned long long)t->id, t->hs[1]);
+      socks_reply_fail(t, 0x07); /* command not supported */
+      return -1;
+    }
+    {
+      unsigned char atyp = t->hs[3];
+      size_t addr_off = 4;
+      size_t addr_len = 0;
+      size_t need;
+      char host[256];
+      uint16_t port = 0;
+
+      host[0] = '\0';
+      if (atyp == 0x01) {
+        addr_len = 4;
+      } else if (atyp == 0x03) {
+        if (t->hs_len < 5) {
+          return 0;
+        }
+        addr_len = (size_t)t->hs[4];
+        addr_off = 5;
+      } else if (atyp == 0x04) {
+        addr_len = 16;
+      } else {
+        LOG_WARN("socks: tunnel %llu bad ATYP %02x", (unsigned long long)t->id, atyp);
+        socks_reply_fail(t, 0x08); /* address type not supported */
+        return -1;
+      }
+      need = addr_off + addr_len + 2;
+      if (t->hs_len < need) {
+        return 0;
+      }
+      if (atyp == 0x01) {
+        (void)snprintf(host, sizeof(host), "%u.%u.%u.%u", t->hs[addr_off], t->hs[addr_off + 1],
+                       t->hs[addr_off + 2], t->hs[addr_off + 3]);
+      } else if (atyp == 0x03) {
+        size_t i;
+        if (addr_len >= sizeof(host)) {
+          socks_reply_fail(t, 0x08);
+          return -1;
+        }
+        for (i = 0; i < addr_len; ++i) {
+          host[i] = (char)t->hs[addr_off + i];
+        }
+        host[addr_len] = '\0';
+      } else {
+        (void)snprintf(host, sizeof(host), "%x:%x:%x:%x:%x:%x:%x:%x", t->hs[addr_off],
+                       (unsigned)((t->hs[addr_off + 1] << 8) | t->hs[addr_off + 2]),
+                       (unsigned)((t->hs[addr_off + 3] << 8) | t->hs[addr_off + 4]),
+                       (unsigned)((t->hs[addr_off + 5] << 8) | t->hs[addr_off + 6]),
+                       (unsigned)((t->hs[addr_off + 7] << 8) | t->hs[addr_off + 8]),
+                       (unsigned)((t->hs[addr_off + 9] << 8) | t->hs[addr_off + 10]),
+                       (unsigned)((t->hs[addr_off + 11] << 8) | t->hs[addr_off + 12]),
+                       (unsigned)((t->hs[addr_off + 13] << 8) | t->hs[addr_off + 14]));
+        LOG_WARN("socks: tunnel %llu IPv6 target %s (dial may fail)", (unsigned long long)t->id, host);
+      }
+      port = (uint16_t)(((uint16_t)t->hs[addr_off + addr_len] << 8) | t->hs[addr_off + addr_len + 1]);
+      socks_hs_consume(t, need);
+      if (socks_start_relay(t, host, port) != 0) {
+        return -1;
+      }
+      return 1;
+    }
+  }
 }
 
 int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out) {
@@ -182,53 +368,43 @@ int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out
     return -2;
   }
   if (t == NULL) {
-    uint16_t port = socks_parse_port(sd.password);
-    sliver_socket_t *sock;
-    socks_reader_arg_t *arg;
-    sliver_thread_t *thread;
-
-    if (sd.username[0] == '\0' || port == 0) {
-      LOG_WARN("socks: tunnel %llu has no destination (user=%s pass=%s)",
-               (unsigned long long)sd.tunnel_id, sd.username, sd.password);
-      return -2;
-    }
-    sock = sliver_tcp_connect(sd.username, port);
-    if (sock == NULL) {
-      LOG_WARN("socks: tunnel %llu target %s:%u unreachable", (unsigned long long)sd.tunnel_id,
-               sd.username, (unsigned)port);
-      return -2;
-    }
-    t = socks_alloc(sd.tunnel_id, sock);
+    t = socks_alloc(sd.tunnel_id);
     if (t == NULL) {
-      LOG_WARN("socks: tunnel table full, dropping %s:%u", sd.username, (unsigned)port);
-      sliver_socket_close(sock);
-      return -2;
-    }
-    arg = (socks_reader_arg_t *)calloc(1, sizeof(*arg));
-    if (arg == NULL) {
-      sliver_socket_close(sock);
-      socks_release(t);
-      return -2;
-    }
-    arg->tunnel = t;
-    thread = sliver_thread_create(socks_reader, arg);
-    if (thread == NULL) {
-      free(arg);
-      socks_release(t);
-      LOG_WARN("socks: cannot start the relay thread for tunnel %llu",
+      LOG_WARN("socks: tunnel table full, dropping tunnel %llu",
                (unsigned long long)sd.tunnel_id);
       return -2;
     }
-    sliver_thread_detach(thread);
-    LOG_INFO("socks: tunnel %llu relay to %s:%u open", (unsigned long long)sd.tunnel_id, sd.username,
-             (unsigned)port);
+    (void)snprintf(t->want_user, sizeof(t->want_user), "%s", sd.username);
+    (void)snprintf(t->want_pass, sizeof(t->want_pass), "%s", sd.password);
+    LOG_INFO("socks: tunnel %llu opened (auth=%s)", (unsigned long long)sd.tunnel_id,
+             t->want_user[0] != '\0' ? "user/pass" : "none");
   }
-  if (sd.data_len != 0 && t != NULL && t->sock != NULL) {
-    long sent = sliver_socket_send(t->sock, sd.data, sd.data_len);
-    LOG_DEBUG("socks: tunnel %llu forwarded %u byte(s) -> %ld", (unsigned long long)sd.tunnel_id,
-              (unsigned)sd.data_len, sent);
+
+  if (sd.data_len != 0) {
+    size_t room;
+    size_t take;
+
+    room = sizeof(t->hs) - t->hs_len;
+    take = sd.data_len < room ? sd.data_len : room;
+    if (take != 0) {
+      memcpy(t->hs + t->hs_len, sd.data, take);
+      t->hs_len += take;
+    }
+    if (t->state != SOCKS_STATE_RELAY) {
+      int hs = socks_handshake(t);
+      if (hs < 0) {
+        socks_release(t);
+        return -2;
+      }
+    }
+    if (t->state == SOCKS_STATE_RELAY && t->hs_len != 0) {
+      long sent = sliver_socket_send(t->sock, t->hs, t->hs_len);
+      LOG_DEBUG("socks: tunnel %llu forwarded %u byte(s) -> %ld", (unsigned long long)t->id,
+                (unsigned)t->hs_len, sent);
+      t->hs_len = 0;
+    }
   }
-  /* -2: this handler answers through the reader thread, so the dispatcher must not try to emit an
-   * empty reply - that wrote a 0-byte frame and killed the session. */
+  /* -2: this handler answers through its own frames (handshake replies and the reader thread), so the
+   * dispatcher must not emit an empty reply - that wrote a 0-byte frame and killed the session. */
   return -2;
 }

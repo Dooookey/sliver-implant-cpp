@@ -129,7 +129,10 @@ static void test_fire_and_forget_rows(void) {
    * reply (and a failure there can only be logged, not reported). */
   static const uint32_t allowed[] = {SLIVER_MSG_TUNNEL_DATA, SLIVER_MSG_TUNNEL_CLOSE,
                                      SLIVER_MSG_SHELL_RESIZE_REQ,
-                                     SLIVER_MSG_KILL_SESSION_REQ};
+                                     SLIVER_MSG_KILL_SESSION_REQ,
+                                     /* SOCKS5 relay: the handshake replies and the reader thread
+                                      * send their own MsgSocksData frames. */
+                                     SLIVER_MSG_SOCKS_DATA};
   size_t count = sliver_rpc_table_count();
   size_t i;
 
