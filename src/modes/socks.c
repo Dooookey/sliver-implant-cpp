@@ -179,7 +179,7 @@ int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out
       LOG_INFO("socks: tunnel %llu closed by the peer", (unsigned long long)sd.tunnel_id);
       socks_release(t);
     }
-    return 0;
+    return -2;
   }
   if (t == NULL) {
     uint16_t port = socks_parse_port(sd.password);
@@ -196,19 +196,19 @@ int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out
     if (sock == NULL) {
       LOG_WARN("socks: tunnel %llu target %s:%u unreachable", (unsigned long long)sd.tunnel_id,
                sd.username, (unsigned)port);
-      return 0;
+      return -2;
     }
     t = socks_alloc(sd.tunnel_id, sock);
     if (t == NULL) {
       LOG_WARN("socks: tunnel table full, dropping %s:%u", sd.username, (unsigned)port);
       sliver_socket_close(sock);
-      return 0;
+      return -2;
     }
     arg = (socks_reader_arg_t *)calloc(1, sizeof(*arg));
     if (arg == NULL) {
       sliver_socket_close(sock);
       socks_release(t);
-      return 0;
+      return -2;
     }
     arg->tunnel = t;
     thread = sliver_thread_create(socks_reader, arg);
@@ -217,7 +217,7 @@ int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out
       socks_release(t);
       LOG_WARN("socks: cannot start the relay thread for tunnel %llu",
                (unsigned long long)sd.tunnel_id);
-      return 0;
+      return -2;
     }
     sliver_thread_detach(thread);
     LOG_INFO("socks: tunnel %llu relay to %s:%u open", (unsigned long long)sd.tunnel_id, sd.username,
