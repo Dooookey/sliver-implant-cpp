@@ -166,7 +166,7 @@ int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out
   (void)out; /* data frame: no response envelope, exactly like the shell tunnel */
   if (sliver_socks_data_decode(req->data, req->data_len, &sd) != 0) {
     LOG_WARN("socks: malformed frame dropped");
-    return 0;
+    return -2;
   }
   LOG_DEBUG("socks: tunnel %llu frame seq=%llu ack=%llu len=%u close=%d caps=0x%llx",
             (unsigned long long)sd.tunnel_id, (unsigned long long)sd.sequence,
@@ -190,7 +190,7 @@ int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out
     if (sd.username[0] == '\0' || port == 0) {
       LOG_WARN("socks: tunnel %llu has no destination (user=%s pass=%s)",
                (unsigned long long)sd.tunnel_id, sd.username, sd.password);
-      return 0;
+      return -2;
     }
     sock = sliver_tcp_connect(sd.username, port);
     if (sock == NULL) {
@@ -228,5 +228,7 @@ int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out
     LOG_DEBUG("socks: tunnel %llu forwarded %u byte(s) -> %ld", (unsigned long long)sd.tunnel_id,
               (unsigned)sd.data_len, sent);
   }
-  return 0;
+  /* -2: this handler answers through the reader thread, so the dispatcher must not try to emit an
+   * empty reply - that wrote a 0-byte frame and killed the session. */
+  return -2;
 }
