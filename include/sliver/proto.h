@@ -378,6 +378,24 @@ int sliver_execute_encode(sliver_buf_t *out, uint32_t status, const void *stdout
 /* Response id of rev2self (MsgRevToSelf). The service side matches responses by
  * envelope id, so this is informational, but it keeps the table honest. */
 #define SLIVER_MSG_REV_TO_SELF 30u
+/* SocksData - one frame of a SOCKS connection relayed through a tunnel. 82 follows
+ * MsgPortfwd/MsgPortfwdReq (80/81) in the official enum. */
+#define SLIVER_MSG_SOCKS_DATA 82u
+
+/* SocksData{Data=1, CloseConn=2, Username=3, Password=4, Sequence=5, Ack=6, Capabilities=7,
+ * TunnelID=8, Request=9}. Only the fields the relay needs are decoded. */
+typedef struct {
+  const void *data;
+  size_t data_len;
+  int close_conn;
+  uint64_t sequence;
+  uint64_t ack;
+  uint64_t tunnel_id;
+  uint64_t capabilities;
+} sliver_socks_data_t;
+
+int sliver_socks_data_decode(const void *data, size_t len, sliver_socks_data_t *out);
+
 #define SLIVER_MSG_PORTFWD_REQ 80u
 #define SLIVER_MSG_PORTFWD 81u
 #define SLIVER_MSG_BEACON_REGISTER 93u

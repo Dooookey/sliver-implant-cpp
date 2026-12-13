@@ -837,6 +837,51 @@ int sliver_upload_encode(sliver_buf_t *out, const char *path, int written, int f
 
 /* --- Execute ------------------------------------------------------------ */
 
+
+
+
+/* SocksData: bytes Data=1, bool CloseConn=2, uint64 Sequence=5, uint64 Ack=6,
+ * uint64 Capabilities=7, uint64 TunnelID=8. */
+int sliver_socks_data_decode(const void *data, size_t len, sliver_socks_data_t *out) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  int rc;
+
+  if (out == NULL) {
+    return -1;
+  }
+  memset(out, 0, sizeof(*out));
+  sliver_reader_init(&r, data, len);
+  while ((rc = sliver_reader_next(&r, &field, &wire)) == 0) {
+    if (field == 1 && wire == 2) {
+      const uint8_t *bytes = NULL;
+      if (sliver_reader_bytes(&r, &bytes, &out->data_len) != 0) {
+        return -1;
+      }
+      out->data = bytes;
+    } else if (wire == 0 && (field == 2 || field == 5 || field == 6 || field == 7 || field == 8)) {
+      uint64_t v = 0;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      if (field == 2) {
+        out->close_conn = v != 0;
+      } else if (field == 5) {
+        out->sequence = v;
+      } else if (field == 6) {
+        out->ack = v;
+      } else if (field == 7) {
+        out->capabilities = v;
+      } else {
+        out->tunnel_id = v;
+      }
+    } else if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return rc == 1 ? 0 : -1;
+}
+
 int sliver_execute_req_decode(const void *data, size_t len, sliver_execute_req_t *out) {
   sliver_reader_t r;
   uint32_t field, wire;
