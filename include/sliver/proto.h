@@ -209,7 +209,10 @@ int sliver_chtimes_req_decode(const void *data, size_t len, char *path, size_t p
 /* Upper bound for a decoded Upload payload. The request envelope itself is capped, so a gzip
  * body can only expand so far; the limit exists to stop a crafted stream (a few KiB of
  * deflate) from turning into an unbounded allocation inside the implant. */
-#define SLIVER_UPLOAD_MAX_BYTES (64 * 1024 * 1024)
+/* Ceiling for one decompressed upload slice. The console sends 190 MiB slices by default, so a
+ * 64 MiB cap made every chunked upload fail with "truncated or not gzip" - the decompressor reports
+ * the cap as a decode error. Keep it in step with SLIVER_FRAME_MAX_ENVELOPE. */
+#define SLIVER_UPLOAD_MAX_BYTES (256 * 1024 * 1024)
 
 typedef struct {
   char path[1024];
