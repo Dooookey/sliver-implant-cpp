@@ -325,8 +325,11 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
            reg.pid);
 
   heartbeat = sliver_thread_create(heartbeat_thread, &tx);
+  int consecutive_errors = 0;
+
 
   /* Serve server initiated streams until the connection dies. */
+  consecutive_errors = 0;
   for (;;) {
     sliver_envelope_t envelope;
     int r;
@@ -339,8 +342,17 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
       break;
     }
     if (r < 0) {
+      /* A single timeout is survivable; a transport that keeps failing to produce a frame is wedged
+       * (an oversized http response used to do exactly that). Reconnect instead of spinning on the
+       * same dead connection: the operator otherwise only sees repeated deadline errors. */
+      consecutive_errors++;
       sliver_buf_free(&env_buf);
       sliver_buf_init(&env_buf);
+      if (consecutive_errors >= 3) {
+        LOG_WARN("session: %d consecutive read errors, reconnecting", consecutive_errors);
+        rc = -1;
+        break;
+      }
       continue;
     }
     if (sliver_envelope_decode(env_buf.data, env_buf.len, &envelope) != 0) {
