@@ -489,13 +489,37 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
       sliver_envelope_t env_resp;
       int got_tasks = 0;
       sliver_buf_init(&reply);
-      if (ch->recv(ch, &reply) == 0 && reply.len != 0 &&
+      {
+        int recv_rc = ch->recv(ch, &reply);
+        LOG_INFO("beacon-diag: recv rc=%d len=%u", recv_rc, (unsigned)reply.len);
+        if (recv_rc != 0 || reply.len == 0) {
+          sliver_buf_free(&reply);
+          continue;
+        }
+        {
+          sliver_envelope_t probe;
+          if (sliver_envelope_decode(reply.data, reply.len, &probe) == 0) {
+            LOG_INFO("beacon-diag: envelope type=%u data_len=%u", (unsigned)probe.type,
+                     (unsigned)probe.data_len);
+          } else {
+            LOG_INFO("beacon-diag: envelope decode failed");
+          }
+        }
+      }
+      if (reply.len != 0 &&
           sliver_envelope_decode(reply.data, reply.len, &env_resp) == 0 &&
           env_resp.type == SLIVER_MSG_BEACON_TASKS) {
         char bid[64];
         int64_t next = 0;
         sliver_envelope_t tasks[SLIVER_BEACON_MAX_PENDING];
         size_t task_count = 0;
+        {
+          int drc = sliver_beacon_tasks_decode(env_resp.data, env_resp.data_len, bid, sizeof(bid),
+                                               &next, tasks, sizeof(tasks) / sizeof(tasks[0]),
+                                               &task_count);
+          LOG_INFO("beacon-diag: beacon_tasks_decode rc=%d count=%u next=%lld", drc,
+                   (unsigned)task_count, (long long)next);
+        }
         if (sliver_beacon_tasks_decode(env_resp.data, env_resp.data_len, bid, sizeof(bid), &next,
                                        tasks, sizeof(tasks) / sizeof(tasks[0]),
                                        &task_count) == 0) {

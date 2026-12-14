@@ -337,6 +337,9 @@ func handleBeacon(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519
 			// Reply on the SAME stream as the check-in: that is the one the implant reads. Opening a
 			// new stream left the reply unread, so every check-in kept reporting tasks=0.
 			_ = writeFrame(stream, rawSignature(serverPriv, serverPub, reply), reply)
+			// The implant reads the reply after sending its check-in; closing at once turned that read
+			// into EOF (observed as 'recv rc=1 len=0').
+			time.Sleep(500 * time.Millisecond)
 			fmt.Printf("BEACON TASKS sent: ls(type=5,id=7) portfwd(type=80,id=8)\n")
 		}
 	default:
