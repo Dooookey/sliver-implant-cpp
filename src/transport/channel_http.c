@@ -32,7 +32,9 @@
 #define SLIVER_HTTP_MAX_REPLY 4
 #define SLIVER_HTTP_CONNECT_TIMEOUT_MS 10000
 #define SLIVER_HTTP_RECV_TIMEOUT_MS 15000
-#define SLIVER_HTTP_MAX_RESPONSE (4u * 1024u * 1024u)
+/* A single http response body. This is a transport ceiling, not a download chunk size: the console
+ * caps its chunk per transport (32 MiB for http, 32 KiB for dns), so raising this only gives slack. */
+#define SLIVER_HTTP_MAX_RESPONSE (64u * 1024u * 1024u)
 
 typedef struct {
   char host[256];
@@ -457,7 +459,12 @@ static int http_roundtrip(http_channel_t *h, const void *body, size_t body_len,
       size_t want = cap == 0 ? 8192 : cap * 2;
       unsigned char *grown;
       if (want > SLIVER_HTTP_MAX_RESPONSE) {
-        break;
+        /* Say it out loud: silently breaking here made a >cap response look like a timeout. */
+        LOG_WARN("http: response exceeds %u bytes, dropping the connection",
+                 (unsigned)SLIVER_HTTP_MAX_RESPONSE);
+        free(buf);
+        conn_close(&cn);
+        return -1;
       }
       grown = (unsigned char *)realloc(buf, want);
       if (grown == NULL) {
