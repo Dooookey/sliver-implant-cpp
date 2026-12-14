@@ -334,13 +334,10 @@ func handleBeacon(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519
 			bt = append(bt, appendUvarint(nil, 3<<3)...)
 			bt = appendUvarint(bt, 1)
 			reply := makeEnvelope(0, 94, bt)
-			if rs, rerr := sess.OpenStream(); rerr == nil {
-				_ = writeFrame(rs, rawSignature(serverPriv, serverPub, reply), reply)
-				_ = rs.Close()
-				fmt.Printf("BEACON TASKS sent: ls(type=5,id=7) portfwd(type=80,id=8)\n")
-			} else {
-				log.Printf("beacon reply stream: %v", rerr)
-			}
+			// Reply on the SAME stream as the check-in: that is the one the implant reads. Opening a
+			// new stream left the reply unread, so every check-in kept reporting tasks=0.
+			_ = writeFrame(stream, rawSignature(serverPriv, serverPub, reply), reply)
+			fmt.Printf("BEACON TASKS sent: ls(type=5,id=7) portfwd(type=80,id=8)\n")
 		}
 	default:
 		fmt.Printf("BEACON unexpected type=%d\n", ev[2])
