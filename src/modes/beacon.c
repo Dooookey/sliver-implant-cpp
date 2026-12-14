@@ -419,6 +419,14 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
   }
   /* Same per-transport budget the session path sets: a DNS reply cannot exceed
    * ~48 KiB, and an oversized one should fail fast instead of timing out. */
+  /* P0: a poll transport with no declared ceiling (http) could not carry a multi-MiB result, and the
+   * failed send was retried until the result was dropped - leaving the task 'sent' forever and blocking
+   * the results queued behind it. Declaring a ceiling lets the existing shrink path turn such a result
+   * into an explicit error, which the console answers by halving the slice. dns already declares 48 KiB;
+   * STREAM transports (mtls/wg) carry 190 MiB results and must stay unlimited. */
+  if (ch->max_envelope == 0 && ch->kind == SLIVER_CHANNEL_POLL) {
+    ch->max_envelope = 1024u * 1024u;
+  }
   sliver_rpc_set_reply_limit(ch->max_envelope);
 
   /* Snapshot the queue: producers may append while the encoder runs. */
