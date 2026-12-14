@@ -15,6 +15,11 @@
 #endif
 #include <windows.h>
 
+/* Older SDK headers omit this; the value is stable. */
+#ifndef CREATE_NO_WINDOW
+#define CREATE_NO_WINDOW 0x08000000u
+#endif
+
 #include "sliver/proto.h"
 
 /* Launches a child while inheriting ONLY the three std handles: with
@@ -34,7 +39,9 @@ static BOOL spawn_with_std_handles(const char *exe, char *cmdline, HANDLE in, HA
 
   memset(&siex, 0, sizeof(siex));
   siex.StartupInfo.cb = sizeof(siex);
-  siex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  siex.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  /* A release (GUI-subsystem) implant has no console of its own: never let the child pop one. */
+  siex.StartupInfo.wShowWindow = SW_HIDE;
   siex.StartupInfo.hStdInput = in;
   siex.StartupInfo.hStdOutput = out;
   siex.StartupInfo.hStdError = err;
@@ -51,11 +58,13 @@ static BOOL spawn_with_std_handles(const char *exe, char *cmdline, HANDLE in, HA
                                 sizeof(inherit), NULL, NULL)) {
     siex.lpAttributeList = attrs;
     ok = CreateProcessA(exe, cmdline, NULL, NULL, TRUE,
-                        flags | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &siex.StartupInfo, pi);
+                        flags | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
+                        &siex.StartupInfo, pi);
   } else {
     /* Fall back to plain inheritance rather than failing the request. */
     siex.StartupInfo.cb = sizeof(STARTUPINFOA);
-    ok = CreateProcessA(exe, cmdline, NULL, NULL, TRUE, flags, NULL, NULL, &siex.StartupInfo, pi);
+    ok = CreateProcessA(exe, cmdline, NULL, NULL, TRUE, flags | CREATE_NO_WINDOW, NULL, NULL,
+                        &siex.StartupInfo, pi);
   }
   if (attrs != NULL) {
     DeleteProcThreadAttributeList(attrs);
@@ -545,8 +554,11 @@ int sliver_child_spawn(const char *path, const char *const *args, size_t argc,
   {
     char resolved[MAX_PATH * 2];
     sliver_resolve_exe(path, resolved, sizeof(resolved));
-    if (!CreateProcessA(resolved, cmdline, NULL, NULL, TRUE, CREATE_NEW_PROCESS_GROUP, NULL, NULL,
-                        &si, &pi)) {
+    /* The shell path: without this, cmd.exe/powershell.exe flashes a window on the desktop. */
+    si.dwFlags |= STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    if (!CreateProcessA(resolved, cmdline, NULL, NULL, TRUE,
+                        CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
     g_last_error = GetLastError();
       (void)CloseHandle(in_r);
       (void)CloseHandle(in_w);
