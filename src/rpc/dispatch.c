@@ -584,6 +584,18 @@ int sliver_rpc_handle_download(const sliver_envelope_t *req, sliver_buf_t *out) 
       limit = dl.stop - dl.start;
     }
     if (dl.max_bytes > 0 && dl.max_bytes < limit) {
+      int64_t file_size_mb = sliver_fs_size(path);
+      int64_t want_mb = dl.stop > dl.start ? dl.stop - dl.start : file_size_mb - dl.start;
+      if (file_size_mb > 0 && want_mb > dl.max_bytes) {
+        /* A caller-supplied cap used to become a silent truncation: the file looked complete but was
+         * cut at the cap (beacon downloads hit this at 190 MiB). Say so instead. */
+        char too_big[320];
+        (void)snprintf(too_big, sizeof(too_big),
+                       "download %.190s: %lld bytes exceeds the %lld byte limit of one response "
+                       "(request Start/Stop ranges instead)",
+                       path, (long long)want_mb, (long long)dl.max_bytes);
+        return sliver_download_encode(out, path, 0, dl.start, 0, NULL, 0, 0, 0, NULL, 0, too_big);
+      }
       limit = dl.max_bytes;
     } else if (dl.max_bytes == 0) {
       /* Default request: no explicit byte range, so the whole file (or the requested Start/Stop
