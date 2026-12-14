@@ -424,6 +424,7 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
   /* Snapshot the queue: producers may append while the encoder runs. */
   memset(batch, 0, sizeof(batch));
   to_send = pending_take(batch, SLIVER_BEACON_MAX_PENDING);
+  LOG_INFO("beacon-diag: checkin enter to_send=%u kind=%d", (unsigned)to_send, (int)ch->kind);
   {
     sliver_buf_t tasks_env;
     sliver_buf_t env;
@@ -477,6 +478,7 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
    * channel before giving up - closing the channel drops that session's queue. */
   if (to_send == 0) {
     int attempt;
+    LOG_INFO("beacon-diag: waiting for tasks (to_send == 0)");
     /* A STREAM channel (mtls/wg) blocks in recv with no timeout, and the server
      * sends exactly one reply per task-less check-in. Looping there hung the beacon
      * forever after the first check-in: it never reached the next sleep, so tasks
