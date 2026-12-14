@@ -325,16 +325,16 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
            reg.pid);
 
   heartbeat = sliver_thread_create(heartbeat_thread, &tx);
-  int consecutive_errors = 0;
+  uint64_t last_envelope_ms = sliver_now_ms();
 
 
   /* Serve server initiated streams until the connection dies. */
-  consecutive_errors = 0;
   for (;;) {
     sliver_envelope_t envelope;
     int r;
 
     r = ch->recv(ch, &env_buf);
+    last_envelope_ms = sliver_now_ms();
     if (r == 1) {
       /* Not a clean end: the caller must reconnect (the Go implant retries). */
       LOG_INFO("session: connection closed");
@@ -342,14 +342,13 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
       break;
     }
     if (r < 0) {
-      /* A single timeout is survivable; a transport that keeps failing to produce a frame is wedged
-       * (an oversized http response used to do exactly that). Reconnect instead of spinning on the
-       * same dead connection: the operator otherwise only sees repeated deadline errors. */
-      consecutive_errors++;
+      /* http(s) long-polls legitimately return "nothing yet", so a bare error count reconnects far too
+       * often. Only a transport that has produced no envelope for a whole minute is treated as wedged
+       * (an oversized http response used to do exactly that). */
       sliver_buf_free(&env_buf);
       sliver_buf_init(&env_buf);
-      if (consecutive_errors >= 3) {
-        LOG_WARN("session: %d consecutive read errors, reconnecting", consecutive_errors);
+      if (sliver_now_ms() - last_envelope_ms > 60000u) {
+        LOG_WARN("session: no envelope for 60s, reconnecting");
         rc = -1;
         break;
       }
