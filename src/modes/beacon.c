@@ -362,7 +362,126 @@ static void uuid4_generate(char *out, size_t cap) {
   (void)snprintf(out, cap, "%s", buf);
 }
 
-static void beacon_dispatch_task(const sliver_envelope_t *task) {
+/* --- task worker ---------------------------------------------------------
+ * The dispatch loop must never run a handler inline: a result the current check-in cannot deliver used to
+ * block the loop, and every task queued behind it stopped executing. Handlers now run on one worker
+ * thread (serial, like before) while the loop keeps polling. */
+#define SLIVER_BEACON_TASKQ 8
+
+typedef struct {
+  int64_t id;
+  uint32_t type;
+  unsigned char *data;
+  size_t data_len;
+} beacon_task_t;
+
+static beacon_task_t g_taskq[SLIVER_BEACON_TASKQ];
+static int g_taskq_head = 0;
+static int g_taskq_count = 0;
+static sliver_mutex_t *g_taskq_lock = NULL;
+static sliver_cond_t *g_taskq_cond = NULL;
+static int g_taskq_started = 0;
+
+static void beacon_run_task(const sliver_envelope_t *task);
+
+static void beacon_worker(void *arg) {
+  (void)arg;
+  for (;;) {
+    beacon_task_t job;
+    sliver_envelope_t env;
+    memset(&job, 0, sizeof(job));
+    int have = 0;
+
+    if (g_taskq_lock != NULL) {
+      sliver_mutex_lock(g_taskq_lock);
+    }
+    while (!have) {
+      if (g_pending_stop) {
+        if (g_taskq_lock != NULL) {
+          sliver_mutex_unlock(g_taskq_lock);
+        }
+        return;
+      }
+      if (g_taskq_count > 0) {
+        job = g_taskq[g_taskq_head];
+        g_taskq_head = (g_taskq_head + 1) % SLIVER_BEACON_TASKQ;
+        g_taskq_count--;
+        have = 1;
+      } else {
+        /* No task yet: release the lock and sleep briefly rather than waiting on the condition, so this
+         * worker cannot miss a wake-up that arrives between the check and the wait. */
+        if (g_taskq_lock != NULL) {
+          sliver_mutex_unlock(g_taskq_lock);
+        }
+        sliver_sleep_ms(10);
+        if (g_taskq_lock != NULL) {
+          sliver_mutex_lock(g_taskq_lock);
+        }
+      }
+    }
+    if (g_taskq_lock != NULL) {
+      sliver_mutex_unlock(g_taskq_lock);
+    }
+
+    memset(&env, 0, sizeof(env));
+    env.id = job.id;
+    env.type = job.type;
+    env.data = job.data;
+    env.data_len = job.data_len;
+    beacon_run_task(&env);
+    free(job.data);
+  }
+}
+
+static void beacon_enqueue_task(const sliver_envelope_t *task) {
+  unsigned char *copy = NULL;
+
+  if (task->data_len != 0) {
+    copy = (unsigned char *)malloc(task->data_len);
+    if (copy == NULL) {
+      LOG_WARN("beacon: out of memory copying a %u byte task, dropping it", (unsigned)task->data_len);
+      return;
+    }
+    memcpy(copy, task->data, task->data_len);
+  }
+  if (g_taskq_lock == NULL) {
+    g_taskq_lock = sliver_mutex_create();
+  }
+  if (g_taskq_cond == NULL) {
+    g_taskq_cond = sliver_cond_create();
+  }
+  if (!g_taskq_started) {
+    sliver_thread_t *th = sliver_thread_create(beacon_worker, NULL);
+    if (th != NULL) {
+      sliver_thread_detach(th);
+      g_taskq_started = 1;
+    }
+  }
+  if (g_taskq_lock != NULL) {
+    sliver_mutex_lock(g_taskq_lock);
+  }
+  if (g_taskq_count >= SLIVER_BEACON_TASKQ) {
+    if (g_taskq_lock != NULL) {
+      sliver_mutex_unlock(g_taskq_lock);
+    }
+    LOG_WARN("beacon: task queue full, dropping a %u byte task", (unsigned)task->data_len);
+    free(copy);
+    return;
+  }
+  {
+    int slot = (g_taskq_head + g_taskq_count) % SLIVER_BEACON_TASKQ;
+    g_taskq[slot].id = task->id;
+    g_taskq[slot].type = task->type;
+    g_taskq[slot].data = copy;
+    g_taskq[slot].data_len = task->data_len;
+    g_taskq_count++;
+  }
+  if (g_taskq_lock != NULL) {
+    sliver_mutex_unlock(g_taskq_lock);
+  }
+}
+
+static void beacon_run_task(const sliver_envelope_t *task) {
   sliver_rpc_result_t result;
   memset(&result, 0, sizeof(result));
   sliver_rpc_dispatch(task, &result);
@@ -383,6 +502,9 @@ static void beacon_dispatch_task(const sliver_envelope_t *task) {
   }
   sliver_rpc_result_free(&result);
 }
+
+/* Entry point used by the check-in loop: never runs a handler inline. */
+static void beacon_dispatch_task(const sliver_envelope_t *task) { beacon_enqueue_task(task); }
 
 /* One check-in round trip. Returns 0 on success. */
 static int64_t beacon_next_checkin_now(void) {
