@@ -40,8 +40,11 @@ void sliver_log_write(sliver_log_level_t level, const char *fmt, ...);
 #define LOG_ERROR(...) sliver_log_write(SLIVER_LOG_ERROR, __VA_ARGS__)
 
 /* Debug/release policy: --debug builds log to the console (and a file),
- * --release builds are silent (no console, no log output). */
-#if defined(SLIVER_DEBUG_LOG) && SLIVER_DEBUG_LOG
+ * --release builds are silent (no console, no log output) - except that an explicit --debug-file is a
+ * request for a log, so SLIVER_LOG_FILE_PRESENT compiles the logging calls in (the file is the only
+ * visible sink in that case; the INFO level filters debug lines out). */
+#if (defined(SLIVER_DEBUG_LOG) && SLIVER_DEBUG_LOG) || \
+    (defined(SLIVER_LOG_FILE_PRESENT) && SLIVER_LOG_FILE_PRESENT)
 #define LOG_DEBUG(...) sliver_log_write(SLIVER_LOG_DEBUG, __VA_ARGS__)
 #else
 #define LOG_DEBUG(...) ((void)0)

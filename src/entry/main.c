@@ -830,6 +830,10 @@ int sliver_cli_main(int argc, char **argv) {
    * SLIVER_LOG_LEVEL / SLIVER_LOG_FILE (also for injected payloads). */
   sliver_log_set_level(SLIVER_LOG_DEBUG);
   sliver_log_init_from_env();
+#elif defined(SLIVER_LOG_FILE_PRESENT) && SLIVER_LOG_FILE_PRESENT
+  /* --debug-file in a Release build: write that file at INFO level; the console stays silent. */
+  sliver_log_set_level(SLIVER_LOG_INFO);
+  sliver_log_init_from_env();
 #endif
 
 #if defined(SLIVER_DEBUG_LOG) && SLIVER_DEBUG_LOG && defined(_WIN32)

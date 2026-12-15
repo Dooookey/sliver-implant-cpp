@@ -164,6 +164,10 @@ endif()
 # absent or empty value leaves SLIVER_LOG_FILE_DEFAULT empty (no file, same as before).
 _cfg_get(_debug_file debug_file "")
 string(REPLACE "\\" "\\\\" _debug_file_c "${_debug_file}")
+set(_debug_file_present 0)
+if(NOT "${_debug_file}" STREQUAL "")
+  set(_debug_file_present 1)
+endif()
 
 # Encoder ids: assigned per server database (server/encoders EncoderMap), so an
 # HTTP(S) build embeds them to reproduce encoders.EncoderFromNonce.
@@ -324,6 +328,7 @@ file(WRITE "${OUT_DIR}/implant_build_config.h"
 
 #define SLIVER_DEBUG_LOG ${_debug}
 #define SLIVER_LOG_FILE_DEFAULT      \"${_debug_file_c}\"
+#define SLIVER_LOG_FILE_PRESENT      ${_debug_file_present}
 
 /* Encoder ids for the HTTP C2 nonce -> encoder mapping (0 = not embedded). */
 #define SLIVER_ENCODER_ID_BASE64   ${SLIVER_ENCODER_ID_BASE64}
