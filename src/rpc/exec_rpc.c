@@ -12,6 +12,8 @@
 #include "sliver/log.h"
 #include "sliver/platform.h"
 #include "sliver/proc.h"
+#include "sliver/memfiles.h"
+#include "sliver/proto.h"
 #include "sliver/runtime.h"
 
 #include <stdio.h>
@@ -182,6 +184,86 @@ int handle_memfiles_unsupported(const sliver_envelope_t *req, sliver_buf_t *out)
   return sliver_empty_response_encode(out,
                                       "memfiles are not supported on this build "
                                       "(the reference implements them with memfd on Linux)");
+}
+
+int handle_memfiles_list(const sliver_envelope_t *req, sliver_buf_t *out) {
+  sliver_memfile_t entries[64];
+  sliver_file_info_t files[64];
+  int n;
+  int i;
+
+  (void)req;
+  n = sliver_memfiles_list(entries, (int)(sizeof(entries) / sizeof(entries[0])));
+  if (n == SLIVER_MEMFILES_UNSUPPORTED) {
+    return handle_memfiles_unsupported(req, out);
+  }
+  if (n < 0) {
+    return sliver_ls_encode(out, "/proc/self/fd/", 0, "", 0, NULL, 0,
+                            "memfiles: cannot enumerate /proc/self/fd");
+  }
+  memset(files, 0, sizeof(files));
+  for (i = 0; i < n && i < (int)(sizeof(files) / sizeof(files[0])); ++i) {
+    (void)snprintf(files[i].name, sizeof(files[i].name), "%d", entries[i].fd);
+    (void)snprintf(files[i].link, sizeof(files[i].link), "%s", entries[i].link);
+    (void)snprintf(files[i].mode, sizeof(files[i].mode), "%s", entries[i].mode);
+    files[i].size = entries[i].size;
+    files[i].mtime = entries[i].mtime;
+    files[i].is_dir = 0;
+  }
+  return sliver_ls_encode(out, "/proc/self/fd/", 1, "", 0, files, (size_t)n, NULL);
+}
+
+int handle_memfiles_add(const sliver_envelope_t *req, sliver_buf_t *out) {
+  int64_t fd = -1;
+  char err[256];
+  int rc;
+
+  (void)req;
+  err[0] = '\0';
+  rc = sliver_memfiles_add(&fd, err, sizeof(err));
+  if (rc == SLIVER_MEMFILES_UNSUPPORTED) {
+    return handle_memfiles_unsupported(req, out);
+  }
+  if (rc != 0) {
+    return sliver_empty_response_encode(out, err[0] != '\0' ? err : "memfiles: add failed");
+  }
+  if (sliver_buf_put_int64(out, 1, fd) != 0) {
+    return -1;
+  }
+  return sliver_empty_response_encode(out, NULL);
+}
+
+int handle_memfiles_rm(const sliver_envelope_t *req, sliver_buf_t *out) {
+  sliver_reader_t r;
+  uint32_t field = 0;
+  uint32_t wire = 0;
+  int64_t fd = -1;
+  char err[256];
+  int rc;
+
+  sliver_reader_init(&r, req->data, req->data_len);
+  while (sliver_reader_next(&r, &field, &wire) == 0) {
+    if (field == 1 && wire == 0) {
+      uint64_t v = 0;
+      if (sliver_reader_varint(&r, &v) == 0) {
+        fd = (int64_t)v;
+      }
+    } else if (sliver_reader_skip(&r, wire) != 0) {
+      break;
+    }
+  }
+  err[0] = '\0';
+  rc = sliver_memfiles_rm(fd, err, sizeof(err));
+  if (rc == SLIVER_MEMFILES_UNSUPPORTED) {
+    return handle_memfiles_unsupported(req, out);
+  }
+  if (rc != 0) {
+    return sliver_empty_response_encode(out, err[0] != '\0' ? err : "memfiles: rm failed");
+  }
+  if (sliver_buf_put_int64(out, 1, fd) != 0) {
+    return -1;
+  }
+  return sliver_empty_response_encode(out, NULL);
 }
 
 static void kill_exit_thread(void *arg) {

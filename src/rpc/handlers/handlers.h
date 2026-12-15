@@ -45,6 +45,9 @@ int handle_start_service(const sliver_envelope_t *req, sliver_buf_t *out);
 int handle_execute_windows_async_entry(const sliver_envelope_t *req, sliver_buf_t *out);
 int handle_chown(const sliver_envelope_t *req, sliver_buf_t *out);
 int handle_memfiles_unsupported(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_memfiles_list(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_memfiles_add(const sliver_envelope_t *req, sliver_buf_t *out);
+int handle_memfiles_rm(const sliver_envelope_t *req, sliver_buf_t *out);
 int handle_kill_session(const sliver_envelope_t *req, sliver_buf_t *out);
 
 /* Async replies (worker threads) go through this instead of reaching for dispatch.c's static
