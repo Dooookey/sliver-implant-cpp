@@ -834,7 +834,7 @@ int sliver_cli_main(int argc, char **argv) {
 
 #if defined(SLIVER_DEBUG_LOG) && SLIVER_DEBUG_LOG && defined(_WIN32)
   /* Debug builds always leave a log file, even when started from Explorer. */
-  {
+  if (!sliver_log_file_open()) {
     char temp[MAX_PATH];
     char log_path[MAX_PATH];
     DWORD n = GetTempPathA(MAX_PATH, temp);

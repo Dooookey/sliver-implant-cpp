@@ -23,6 +23,8 @@ sliver_log_level_t sliver_log_get_level(void);
 /* Mirrors log output into a file (append). Returns 0 on success.
  * Needed for GUI-subsystem builds where stderr goes nowhere. */
 int sliver_log_set_file(const char *path);
+/* Non-zero when a log file is already open (env or baked-in default). */
+int sliver_log_file_open(void);
 /* Applies SLIVER_LOG_LEVEL / SLIVER_LOG_FILE (used by debug builds and by
  * injected payloads that have no console of their own). */
 void sliver_log_init_from_env(void);

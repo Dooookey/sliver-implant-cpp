@@ -84,6 +84,8 @@ int sliver_log_set_file(const char *path) {
   return 0;
 }
 
+int sliver_log_file_open(void) { return g_file != NULL; }
+
 void sliver_log_close_file(void) {
   if (g_file != NULL) {
     (void)fclose(g_file);
