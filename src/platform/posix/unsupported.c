@@ -34,7 +34,6 @@ static const struct {
     {SLIVER_MSG_SCREENSHOT_REQ, "screenshot"},
     {SLIVER_MSG_SPAWN_DLL_REQ, "spawn-dll"},
     {SLIVER_MSG_GETPRIVS_REQ, "getprivs"},
-    {SLIVER_MSG_MOUNT_REQ, "mount"},
 };
 
 const char *sliver_platform_unsupported_name(uint32_t type) {
