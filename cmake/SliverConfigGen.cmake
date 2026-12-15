@@ -160,6 +160,11 @@ if(DEBUG_LOG)
   set(_debug 1)
 endif()
 
+# --debug-file: a default log path baked into the build. Backslashes are escaped for the C string; an
+# absent or empty value leaves SLIVER_LOG_FILE_DEFAULT empty (no file, same as before).
+_cfg_get(_debug_file debug_file "")
+string(REPLACE "\\" "\\\\" _debug_file_c "${_debug_file}")
+
 # Encoder ids: assigned per server database (server/encoders EncoderMap), so an
 # HTTP(S) build embeds them to reproduce encoders.EncoderFromNonce.
 set(SLIVER_ENCODER_ID_BASE64   0)
@@ -318,6 +323,7 @@ file(WRITE "${OUT_DIR}/implant_build_config.h"
 #define SLIVER_LIMIT_LOCALE      \"${_lim_loc}\"
 
 #define SLIVER_DEBUG_LOG ${_debug}
+#define SLIVER_LOG_FILE_DEFAULT      \"${_debug_file_c}\"
 
 /* Encoder ids for the HTTP C2 nonce -> encoder mapping (0 = not embedded). */
 #define SLIVER_ENCODER_ID_BASE64   ${SLIVER_ENCODER_ID_BASE64}

@@ -2,6 +2,7 @@
 #include "sliver/log.h"
 
 #include "sliver/platform.h"
+#include "implant_build_config.h" /* SLIVER_LOG_FILE_DEFAULT */
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -51,6 +52,13 @@ void sliver_log_init_from_env(void) {
   if (path != NULL && path[0] != '\0') {
     (void)sliver_log_set_file(path);
   }
+#if defined(SLIVER_LOG_FILE_DEFAULT)
+  else if (SLIVER_LOG_FILE_DEFAULT[0] != '\0') {
+    /* --debug-file: the operator asked for this file at generation time, so start writing without any
+     * environment variable. SLIVER_LOG_FILE still wins when it is set. */
+    (void)sliver_log_set_file(SLIVER_LOG_FILE_DEFAULT);
+  }
+#endif
 }
 sliver_log_level_t sliver_log_get_level(void) { return g_level; }
 
