@@ -425,7 +425,10 @@ static int beacon_checkin(const sliver_session_config_t *cfg, const char *id,
    * into an explicit error, which the console answers by halving the slice. dns already declares 48 KiB;
    * STREAM transports (mtls/wg) carry 190 MiB results and must stay unlimited. */
   if (ch->max_envelope == 0 && ch->kind == SLIVER_CHANNEL_POLL) {
-    ch->max_envelope = 1024u * 1024u;
+    /* 1 MiB was too tight: a 1 MiB download slice arrives as a ~1.048 MB response envelope and was
+     * shrunk to an error. The ceiling must sit above slice + envelope overhead; 2 MiB allows a 1 MiB
+     * slice while still shrinking anything larger (4 MiB slices remain an explicit error). */
+    ch->max_envelope = 2u * 1024u * 1024u;
   }
   sliver_rpc_set_reply_limit(ch->max_envelope);
 
