@@ -117,6 +117,7 @@ static int priv_display_name(const char *name, char *out, size_t cap) {
   /* This call faulted on a host where the same code worked under a low-integrity token; until the
    * reason is known it must not be able to take the implant down. SEH keeps the built-in table as
    * the fallback. */
+#if defined(_MSC_VER)
   __try {
     if (!LookupPrivilegeDisplayNameW(NULL, wname, wdisplay, &len, &lang)) {
       return -1;
@@ -125,6 +126,12 @@ static int priv_display_name(const char *name, char *out, size_t cap) {
     LOG_WARN("privs: LookupPrivilegeDisplayNameW faulted for %s", name);
     return -1;
   }
+#else
+  /* MinGW has no SEH __try/__except: call directly (no fault protection on this toolchain). */
+  if (!LookupPrivilegeDisplayNameW(NULL, wname, wdisplay, &len, &lang)) {
+    return -1;
+  }
+#endif
   wdisplay[len < (DWORD)(sizeof(wdisplay) / sizeof(wdisplay[0])) ? len : 0] = L'\0';
   if (WideCharToMultiByte(CP_UTF8, 0, wdisplay, -1, out, (int)cap, NULL, NULL) <= 0) {
     return -1;
