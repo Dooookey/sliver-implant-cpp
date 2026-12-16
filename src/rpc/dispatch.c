@@ -2220,6 +2220,9 @@ static int run_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
       return sliver_empty_response_encode(out, "ssh: short write of the private key");
     }
     (void)fclose(kf);
+    /* OpenSSH refuses a private key readable by others ("UNPROTECTED PRIVATE KEY FILE"); on POSIX the
+     * temp file inherits the umask (0664 here), so tighten it to 0600 before launching ssh. */
+    (void)sliver_fs_chmod(key_path, "0600", 0);
   }
   (void)snprintf(target, sizeof(target), "%s%s%s", user[0] != 0 ? user : "root",
                  user[0] != 0 ? "@" : "@", host);
