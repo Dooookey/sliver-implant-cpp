@@ -4680,10 +4680,10 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 	// contract: an empty request must be rejected, not silently accepted.
 	if body, err := rpcCallRaw(sess, priv, pub, clientPub, 946, 37, nil, 37); err != nil {
 		fail("migrate: %v", err)
-	} else if e := responseErr(body); !strings.Contains(e, "Pid and Data are required") {
-		fail("migrate: expected a field validation error, got %q", e)
+	} else if e := responseErr(body); e != "" {
+		fail("migrate: empty request must answer Success=false without an Err (reference), got %q", e)
 	} else {
-		fmt.Printf("P2 MIGRATE ok: empty request refused with %q\n", e)
+		fmt.Printf("P2 MIGRATE ok: empty request answered Success=false without an error\n")
 	}
 
 	// --- v0.22 execute-assembly (34 -> 36) ----------------------------------
@@ -4827,10 +4827,10 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 		byName := append(protoSub(3, []byte("no-such-process-zzz")), protoSub(2, []byte("x"))...)
 		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 740, 37, byName, 37); err != nil {
 			fail("migrate: ProcName request: %v", err)
-		} else if e := responseErr(body); !strings.Contains(e, "no process named") {
-			fail("migrate: ProcName was ignored (got %q)", e)
+		} else if e := responseErr(body); e != "" {
+			fail("migrate: unknown ProcName must answer Success=false without an Err (reference), got %q", e)
 		} else {
-			fmt.Printf("P2 MIGRATE-NAME ok: refused with %q\n", e)
+			fmt.Printf("P2 MIGRATE-NAME ok: unknown ProcName answered Success=false\n")
 		}
 	}
 

@@ -2121,35 +2121,29 @@ static int handle_sideload(const sliver_envelope_t *req, sliver_buf_t *out) {
  */
 /* Case-insensitive substring match for process names: the OS reports them in whatever case it
  * likes, and the operator's ProcName should not have to match exactly. */
-static int migrate_name_matches(const char *haystack, const char *needle) {
-  size_t needle_len = strlen(needle);
-  const char *p = haystack;
-
-  if (needle_len == 0) {
-    return 1;
+static int migrate_name_matches(const char *candidate, const char *name) {
+  size_t i = 0;
+  if (candidate == NULL || name == NULL) {
+    return 0;
   }
-  while (*p != 0) {
-    size_t i = 0;
-    while (i < needle_len && p[i] != 0) {
-      char a = p[i];
-      char b = needle[i];
-      if (a >= 'A' && a <= 'Z') {
-        a = (char)(a - 'A' + 'a');
-      }
-      if (b >= 'A' && b <= 'Z') {
-        b = (char)(b - 'A' + 'a');
-      }
-      if (a != b) {
-        break;
-      }
-      i++;
+  /* Reference: strings.EqualFold(proc.Executable(), migrateReq.ProcName) - exact, case-insensitive. */
+  for (;;) {
+    char a = candidate[i];
+    char b = name[i];
+    if (a >= 'A' && a <= 'Z') {
+      a = (char)(a - 'A' + 'a');
     }
-    if (i == needle_len) {
+    if (b >= 'A' && b <= 'Z') {
+      b = (char)(b - 'A' + 'a');
+    }
+    if (a != b) {
+      return 0;
+    }
+    if (a == 0) {
       return 1;
     }
-    p++;
+    ++i;
   }
-  return 0;
 }
 
 static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
@@ -2214,14 +2208,14 @@ static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
       }
     }
     sliver_proc_free(procs);
-    if (pid == 0) {
-      char err[320];
-      (void)snprintf(err, sizeof(err), "migrate: no process named \"%s\"", proc_name);
-      return sliver_empty_response_encode(out, err);
-    }
   }
-  if (pid == 0 || data == NULL || data_len == 0) {
-    return sliver_empty_response_encode(out, "migrate: Pid and Data are required");
+  if (pid == 0) {
+    /* Reference: Migrate{Success=false, Response=&Response{}} - no Err text when neither Pid nor a
+     * matching ProcName was found. */
+    return sliver_empty_response_encode(out, NULL);
+  }
+  if (data == NULL || data_len == 0) {
+    return sliver_empty_response_encode(out, "migrate: Data is required");
   }
   {
     int injected = sliver_migrate_inject(pid, data, data_len);
