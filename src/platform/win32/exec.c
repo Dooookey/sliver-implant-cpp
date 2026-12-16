@@ -295,7 +295,7 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
     /* The child must never read the implant's stdin: `execute -o cmd.exe` (no arguments) waited
      * for console input and the RPC hit its deadline. Go leaves cmd.Stdin nil, so the child sees
      * the null device - do the same, whatever the inherited handle looks like. */
-    HANDLE nul = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+    HANDLE nul = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                              OPEN_EXISTING, 0, NULL);
     if (nul != INVALID_HANDLE_VALUE) {
       if (nul_in != NULL && nul_in != INVALID_HANDLE_VALUE) {
@@ -393,6 +393,8 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
     char resolved[MAX_PATH * 2];
     sliver_resolve_exe(path, resolved, sizeof(resolved));
     env_block = sliver_build_env_block(env, env_count, env_inherit);
+    /* Console children (ssh.exe, ...) must not pop a window when the implant is GUI-subsystem. */
+    create_flags |= CREATE_NO_WINDOW;
     BOOL created = CreateProcessA(resolved, cmdline, NULL, NULL, TRUE, create_flags, env_block,
                                   NULL, &si.StartupInfo, &pi);
     if (!created && (create_flags & EXTENDED_STARTUPINFO_PRESENT) != 0) {
