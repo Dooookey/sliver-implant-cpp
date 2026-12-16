@@ -78,6 +78,9 @@ int sliver_utf8_from_acp(const char *in, char *out, size_t out_cap);
 char *sliver_build_env_block(const sliver_exec_env_t *env, size_t env_count, int env_inherit);
 #endif
 
+/* Windows: give the next sliver_proc_exec call on this thread a pipe stdin (EOF) instead of NUL. */
+void sliver_proc_stdin_pipe(int on);
+
 int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int capture,
                      sliver_buf_t *out, sliver_buf_t *err, uint32_t *pid_out,
                      uint32_t *status_out, uint32_t ppid,

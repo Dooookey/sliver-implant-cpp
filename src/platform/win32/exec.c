@@ -255,6 +255,9 @@ char *sliver_build_env_block(const sliver_exec_env_t *env, size_t env_count, int
   return block;
 }
 
+static __declspec(thread) int g_stdin_pipe = 0;
+void sliver_proc_stdin_pipe(int on) { g_stdin_pipe = on; }
+
 int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int capture,
                      sliver_buf_t *out, sliver_buf_t *err, uint32_t *pid_out,
                      uint32_t *status_out, uint32_t ppid,
@@ -267,6 +270,7 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
   HANDLE nul_in = NULL; /* spoofed children get NUL std handles (see below) */
   HANDLE nul_out = NULL;
   HANDLE out_r = NULL, out_w = NULL, err_r = NULL, err_w = NULL;
+  HANDLE in_r = NULL, in_w = NULL;
   char cmdline[8192];
   char *env_block = NULL;
   size_t offset = 0;
@@ -295,7 +299,13 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
   si.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
   si.StartupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
   si.StartupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-  {
+  if (g_stdin_pipe && CreatePipe(&in_r, &in_w, &sa, 0)) {
+    /* Win32-OpenSSH fails its console probe on a NUL stdin ('GetConsoleMode on STD_INPUT_HANDLE
+     * failed with 6': PowerShell/Win32-OpenSSH #856, #1470, OpenSSH bug 2965). A pipe whose write
+     * end we close right after CreateProcess gives the child an immediate EOF, like '< empty-file'. */
+    (void)SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+    si.StartupInfo.hStdInput = in_r;
+  } else {
     /* The child must never read the implant's stdin: `execute -o cmd.exe` (no arguments) waited
      * for console input and the RPC hit its deadline. Go leaves cmd.Stdin nil, so the child sees
      * the null device - do the same, whatever the inherited handle looks like. */
@@ -409,6 +419,14 @@ int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int
       if (created) {
         LOG_DEBUG("exec: spawned with CREATE_BREAKAWAY_FROM_JOB");
       }
+    }
+    if (in_w != NULL) {
+      (void)CloseHandle(in_w); /* EOF for the child's stdin */
+      in_w = NULL;
+    }
+    if (in_r != NULL) {
+      (void)CloseHandle(in_r); /* the child owns its inherited copy */
+      in_r = NULL;
     }
     if (!created) {
       g_last_error = GetLastError();
