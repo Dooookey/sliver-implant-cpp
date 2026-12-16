@@ -344,6 +344,25 @@ int sliver_inproc_assembly_run(const unsigned char *data, size_t len, const char
   LOG_DEBUG("execasm: GetDefaultDomain fn=%p", (void *)VTBL(g_corhost)[13]);
   hr = ((corhost_get_domain_fn)VTBL(g_corhost)[13])(g_corhost, &domain);
   LOG_DEBUG("execasm: GetDefaultDomain hr=0x%08lx domain=%p", (unsigned long)hr, domain);
+  if (SUCCEEDED(hr) && domain != NULL) {
+    /* go-clr: iu.QueryInterface(IID_AppDomain) - the default domain comes back as an IUnknown CCW
+     * whose vtable is not the _AppDomain interface layout. */
+    static const IID iid_appdomain = {0x05f696dc, 0x2b29, 0x3663,
+                                      {0xad, 0x8b, 0xc4, 0x38, 0x9c, 0xf2, 0xa7, 0x13}};
+    void *domain_if = NULL;
+    HRESULT (STDMETHODCALLTYPE *qi)(void *, REFIID, void **) =
+        (HRESULT (STDMETHODCALLTYPE *)(void *, REFIID, void **))VTBL(domain)[0];
+    hr = qi(domain, &iid_appdomain, &domain_if);
+    LOG_DEBUG("execasm: QI(IID_AppDomain) hr=0x%08lx iface=%p", (unsigned long)hr, domain_if);
+    if (SUCCEEDED(hr) && domain_if != NULL) {
+      com_release(domain);
+      domain = domain_if;
+    } else {
+      set_err(err, "execute-assembly: QueryInterface(IID_AppDomain) failed");
+      result = -1;
+      goto done;
+    }
+  }
   if (FAILED(hr) || domain == NULL) {
     set_err(err, "execute-assembly: GetDefaultDomain failed");
     result = -1;
