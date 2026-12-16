@@ -1464,11 +1464,46 @@ int sliver_grep_encode(sliver_buf_t *out, const char *abs_path, const char *file
     sliver_buf_t msg;
 
     sliver_buf_init(&msg);
-    if (sliver_buf_put_int64(&msg, 1, hits[i].line_number) != 0 ||
-        sliver_buf_put_string(&msg, 3, hits[i].line) != 0) {
+    if (sliver_buf_put_int64(&msg, 1, hits[i].line_number) != 0) {
       sliver_buf_free(&msg);
       sliver_buf_free(&per_file);
       return -1;
+    }
+    {
+      int j;
+      if (hits[i].match_start >= 0 && hits[i].match_end > hits[i].match_start) {
+        sliver_buf_t pos;
+        int ok;
+        sliver_buf_init(&pos);
+        ok = sliver_buf_put_int64(&pos, 1, (int64_t)hits[i].match_start) == 0 &&
+             sliver_buf_put_int64(&pos, 2, (int64_t)hits[i].match_end) == 0 &&
+             sliver_buf_put_bytes(&msg, 2, pos.data, pos.len) == 0;
+        sliver_buf_free(&pos);
+        if (!ok) {
+          sliver_buf_free(&msg);
+          sliver_buf_free(&per_file);
+          return -1;
+        }
+      }
+      if (sliver_buf_put_string(&msg, 3, hits[i].line) != 0) {
+        sliver_buf_free(&msg);
+        sliver_buf_free(&per_file);
+        return -1;
+      }
+      for (j = 0; j < hits[i].before_count && j < 3; ++j) {
+        if (hits[i].before[j] != NULL && sliver_buf_put_string(&msg, 4, hits[i].before[j]) != 0) {
+          sliver_buf_free(&msg);
+          sliver_buf_free(&per_file);
+          return -1;
+        }
+      }
+      for (j = 0; j < hits[i].after_count && j < 3; ++j) {
+        if (hits[i].after[j] != NULL && sliver_buf_put_string(&msg, 5, hits[i].after[j]) != 0) {
+          sliver_buf_free(&msg);
+          sliver_buf_free(&per_file);
+          return -1;
+        }
+      }
     }
     if (sliver_buf_put_tag(&per_file, 1, 2) != 0 || sliver_buf_put_varint(&per_file, msg.len) != 0 ||
         sliver_buf_append(&per_file, msg.data, msg.len) != 0) {

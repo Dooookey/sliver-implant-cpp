@@ -1452,6 +1452,13 @@ static int handle_grep_v2(const sliver_envelope_t *req, sliver_buf_t *out) {
   if (pattern[0] == 0 || path[0] == 0) {
     return sliver_grep_encode(out, path, path, NULL, 0, "grep: missing pattern or path");
   }
+  if (sliver_fs_is_dir(path) == 1) {
+    /* Recursive search is not implemented: answer explicitly on every platform. Before this guard
+     * Windows failed with 'cannot read path' while Linux opened the directory, read nothing and
+     * reported zero matches - a silent success. */
+    return sliver_grep_encode(out, path, path, NULL, 0,
+                              "grep: path is a directory (recursive search is not supported)");
+  }
   n = grep_file_ctx(path, pattern, before, after, hits, 64);
   LOG_DEBUG("rpc: grep %s for %s -> %d hit(s) (recursive=%d)", path, pattern, n, recursive);
   if (n < 0) {
@@ -1461,8 +1468,27 @@ static int handle_grep_v2(const sliver_envelope_t *req, sliver_buf_t *out) {
     sliver_grep_hit_t flat[64];
     int i;
     for (i = 0; i < n; ++i) {
+      int j;
+      const char *at;
+      memset(&flat[i], 0, sizeof(flat[i]));
       flat[i].line_number = hits[i].line_number;
       flat[i].line = hits[i].line;
+      at = strstr(hits[i].line, pattern);
+      if (at != NULL) {
+        flat[i].match_start = (int32_t)(at - hits[i].line);
+        flat[i].match_end = flat[i].match_start + (int32_t)strlen(pattern);
+      } else {
+        flat[i].match_start = -1;
+        flat[i].match_end = -1;
+      }
+      flat[i].before_count = hits[i].before_count;
+      for (j = 0; j < hits[i].before_count && j < 3; ++j) {
+        flat[i].before[j] = hits[i].before[j];
+      }
+      flat[i].after_count = hits[i].after_count;
+      for (j = 0; j < hits[i].after_count && j < 3; ++j) {
+        flat[i].after[j] = hits[i].after[j];
+      }
     }
     return sliver_grep_encode(out, path, path, flat, n, NULL);
   }

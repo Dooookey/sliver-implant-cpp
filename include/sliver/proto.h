@@ -174,6 +174,14 @@ int sliver_screenshot_encode(sliver_buf_t *out, const uint8_t *data, size_t len,
 typedef struct {
   int64_t line_number;
   const char *line;
+  /* Match offsets inside `line` for GrepLinePosition{Start=1,End=2}; the console renders the row text
+   * from Positions, so an empty Positions list shows the line number with no text at all. -1 = none. */
+  int32_t match_start;
+  int32_t match_end;
+  const char *before[3];
+  int before_count;
+  const char *after[3];
+  int after_count;
 } sliver_grep_hit_t;
 
 int sliver_grep_req_decode(const void *data, size_t len, char *pattern, size_t pattern_cap,
