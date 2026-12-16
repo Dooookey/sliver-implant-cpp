@@ -458,6 +458,7 @@ int sliver_inproc_assembly_run(const unsigned char *data, size_t len, const char
     }
   }
 
+  LOG_DEBUG("execasm: drain done out=%u err=%u", (unsigned)outb.len, (unsigned)errb.len);
   if (outb.len > 0) {
     (void)sliver_buf_append(captured, outb.data, outb.len);
   }
@@ -471,17 +472,15 @@ done:
     SysFreeString(sig);
   }
   if (params != NULL) {
-    SAFEARRAY *strs = NULL;
+    /* params is a SAFEARRAY<VARIANT>(1) holding one VARIANT(VT_ARRAY|VT_BSTR). VariantClear on that
+     * variant frees the inner SAFEARRAY together with its BSTRs; destroying it a second time is a
+     * double free (the implant died right after Invoke_3 because of this). */
     VARIANT v;
     VariantInit(&v);
     if (SafeArrayGetElement(params, &(LONG){0}, &v) == S_OK) {
-      strs = v.parray;
       VariantClear(&v);
     }
     SafeArrayDestroy(params);
-    if (strs != NULL) {
-      SafeArrayDestroy(strs);
-    }
   }
   if (raw != NULL) {
     SafeArrayDestroy(raw);
