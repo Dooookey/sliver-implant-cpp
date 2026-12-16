@@ -37,7 +37,8 @@ typedef struct {
   const char *entry;           /* consumed server-side; kept for the spawndll handler */
   uint32_t ppid;               /* Windows: spoof this parent pid (0 = none) */
   int kill;                    /* Windows: wait for the thread + terminate the host */
-  const unsigned char *data;   /* Windows: shellcode; POSIX: shared object */
+  size_t offset;               /* Windows spawndll: export offset inside Data (sideload keeps 0) */
+  const unsigned char *data;   /* Windows: shellcode / reflective DLL; POSIX: shared object */
   size_t data_len;
 } sliver_sideload_req_t;
 
@@ -47,6 +48,12 @@ typedef struct {
  * On failure returns SLIVER_SIDELOAD_FAILED with a NUL-terminated message in `err`
  * when it has one. */
 int sliver_sideload_run(const sliver_sideload_req_t *req, sliver_buf_t *captured, sliver_buf_t *err,
+                        uint32_t *pid, uint32_t *status);
+
+/* spawndll (Windows only): like sliver_sideload_run, but the remote thread starts at
+ * Data + req->offset (the export resolved by the server) and Args is passed as the thread argument.
+ * POSIX returns SLIVER_SIDELOAD_UNSUPPORTED. */
+int sliver_spawndll_run(const sliver_sideload_req_t *req, sliver_buf_t *captured, sliver_buf_t *err,
                         uint32_t *pid, uint32_t *status);
 
 #ifdef __cplusplus

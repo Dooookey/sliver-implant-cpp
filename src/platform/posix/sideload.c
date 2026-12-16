@@ -170,3 +170,13 @@ int sliver_sideload_run(const sliver_sideload_req_t *req, sliver_buf_t *captured
   }
   return SLIVER_SIDELOAD_OK;
 }
+
+int sliver_spawndll_run(const sliver_sideload_req_t *req, sliver_buf_t *captured, sliver_buf_t *err,
+                        uint32_t *pid, uint32_t *status) {
+  (void)req;
+  (void)captured;
+  (void)pid;
+  (void)status;
+  set_err(err, "spawndll: not implemented on this platform");
+  return SLIVER_SIDELOAD_UNSUPPORTED;
+}

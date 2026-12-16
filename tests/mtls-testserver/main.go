@@ -4903,22 +4903,25 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 			fmt.Printf("P2 SPAWN-DLL ok: empty request refused with %q\n", e)
 		}
 
-		remote := append(protoSub(2, []byte("explorer.exe")), protoSub(1, []byte("MZfake"))...)
+		// SpawnDll now injects the reflective DLL into a spawned host process. A host path that
+		// cannot be started must be reported explicitly.
+		remote := append(protoSub(2, []byte("Z:\\no-such-dir\\no-such-host.exe")), protoSub(1, []byte("MZfake"))...)
 		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 701, 40, remote, 41); err != nil {
-			fail("spawn-dll: remote request: %v", err)
-		} else if e := responseErr(body); !strings.Contains(e, "not implemented") {
-			fail("spawn-dll: ProcessName was not refused explicitly (got %q)", e)
+			fail("spawn-dll: host start request: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "cannot start the host process") {
+			fail("spawn-dll: host start failure not reported (got %q)", e)
 		} else {
-			fmt.Printf("P2 SPAWN-DLL ok: remote injection refused with %q\n", e)
+			fmt.Printf("P2 SPAWN-DLL ok: host start failure reported with %q\n", e)
 		}
 
+		// Data without ProcessName is refused: the reference always spawns a host process.
 		local := protoSub(1, []byte("MZnot-a-real-dll"))
 		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 702, 40, local, 41); err != nil {
-			fail("spawn-dll: local load: %v", err)
-		} else if e := responseErr(body); !strings.Contains(e, "cannot load the payload") {
-			fail("spawn-dll: the payload was not used (got %q)", e)
+			fail("spawn-dll: missing ProcessName: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "ProcessName is required") {
+			fail("spawn-dll: expected a ProcessName-required error (got %q)", e)
 		} else {
-			fmt.Printf("P2 SPAWN-DLL ok: Data is handed to the loader (%q)\n", e)
+			fmt.Printf("P2 SPAWN-DLL ok: missing ProcessName refused with %q\n", e)
 		}
 	}
 }
