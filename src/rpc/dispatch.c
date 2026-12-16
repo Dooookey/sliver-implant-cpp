@@ -2110,7 +2110,7 @@ static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
  * `sshpass`, so that combination is refused with an explanation instead of hanging on a
  * prompt; key material is written to a temp file and passed with -i.
  */
-static int handle_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
+static int run_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_reader_t r;
   uint32_t field, wire;
   char user[128];
@@ -2263,6 +2263,65 @@ static int handle_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_buf_free(&captured);
   sliver_buf_free(&stderr_buf);
   return 0;
+}
+
+/* ssh runs sliver_proc_exec synchronously for up to 60 s (win32/exec.c). Doing that on the session read
+ * loop stalled the heartbeat and the server dropped the session (#79, same class as runas #77). Hand the
+ * work to a worker thread, like execute does: handle_ssh_command returns -2 (no immediate reply) and the
+ * worker answers with the request envelope id through sliver_rpc_send_async. */
+typedef struct {
+  uint8_t *data;
+  size_t len;
+  int64_t envelope_id;
+} ssh_job_t;
+
+static void ssh_worker(void *arg) {
+  ssh_job_t *job = (ssh_job_t *)arg;
+  sliver_envelope_t req;
+  sliver_buf_t out;
+
+  memset(&req, 0, sizeof(req));
+  req.id = job->envelope_id;
+  req.data = job->data;
+  req.data_len = job->len;
+  sliver_buf_init(&out);
+  if (run_ssh_command(&req, &out) != 0) {
+    sliver_buf_free(&out);
+    sliver_buf_init(&out);
+    (void)sliver_empty_response_encode(&out, "ssh: failed to encode the response");
+  }
+  (void)sliver_rpc_send_async((uint64_t)job->envelope_id, SLIVER_MSG_SSH_COMMAND_REQ, out.data, out.len);
+  sliver_buf_free(&out);
+  free(job->data);
+  free(job);
+}
+
+static int handle_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
+  ssh_job_t *job = (ssh_job_t *)calloc(1, sizeof(*job));
+  sliver_thread_t *thread;
+
+  (void)out;
+  if (job == NULL) {
+    return -1;
+  }
+  if (req->data_len > 0) {
+    job->data = (uint8_t *)malloc(req->data_len);
+    if (job->data == NULL) {
+      free(job);
+      return -1;
+    }
+    memcpy(job->data, req->data, req->data_len);
+  }
+  job->len = req->data_len;
+  job->envelope_id = req->id;
+  thread = sliver_thread_create(ssh_worker, job);
+  if (thread == NULL) {
+    free(job->data);
+    free(job);
+    return -1;
+  }
+  sliver_thread_detach(thread);
+  return -2; /* the worker answers with the request envelope id */
 }
 
 int handle_spawn_dll(const sliver_envelope_t *req, sliver_buf_t *out) {
