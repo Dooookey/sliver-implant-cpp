@@ -134,7 +134,9 @@ static int ensure_clr(const char *runtime, sliver_buf_t *err) {
     set_err(err, "execute-assembly: CLRCreateInstance is not exported");
     return -1;
   }
+  LOG_DEBUG("execasm: CLRCreateInstance at %p", (void *)create);
   hr = create(&g_clsid_clr_metahost, &g_iid_iclr_metahost, &meta);
+  LOG_DEBUG("execasm: CLRCreateInstance hr=0x%08lx meta=%p", (unsigned long)hr, meta);
   if (FAILED(hr) || meta == NULL) {
     set_err(err, "execute-assembly: CLRCreateInstance failed");
     return -1;
@@ -146,7 +148,9 @@ static int ensure_clr(const char *runtime, sliver_buf_t *err) {
   }
   {
     meta_get_runtime_fn get_runtime = (meta_get_runtime_fn)VTBL(meta)[3];
+    LOG_DEBUG("execasm: GetRuntime(%ls) fn=%p", ver, (void *)get_runtime);
     hr = get_runtime(meta, ver, &g_iid_iclr_runtimeinfo, &info);
+    LOG_DEBUG("execasm: GetRuntime hr=0x%08lx info=%p", (unsigned long)hr, info);
   }
   if (FAILED(hr) || info == NULL) {
     set_err(err, "execute-assembly: the requested CLR runtime is not installed");
@@ -155,7 +159,9 @@ static int ensure_clr(const char *runtime, sliver_buf_t *err) {
   }
   {
     rtinfo_get_interface_fn get_iface = (rtinfo_get_interface_fn)VTBL(info)[9];
+    LOG_DEBUG("execasm: GetInterface fn=%p", (void *)get_iface);
     hr = get_iface(info, &g_clsid_cor_runtime_host, &g_iid_icor_runtime_host, &g_corhost);
+    LOG_DEBUG("execasm: GetInterface hr=0x%08lx host=%p", (unsigned long)hr, g_corhost);
   }
   com_release(info);
   com_release(meta);
@@ -166,7 +172,9 @@ static int ensure_clr(const char *runtime, sliver_buf_t *err) {
   }
   {
     corhost_noarg_fn start = (corhost_noarg_fn)VTBL(g_corhost)[10];
+    LOG_DEBUG("execasm: ICorRuntimeHost::Start fn=%p", (void *)start);
     hr = start(g_corhost);
+    LOG_DEBUG("execasm: Start hr=0x%08lx", (unsigned long)hr);
     if (FAILED(hr)) {
       set_err(err, "execute-assembly: ICorRuntimeHost::Start failed");
       com_release(g_corhost);
@@ -333,7 +341,9 @@ int sliver_inproc_assembly_run(const unsigned char *data, size_t len, const char
     return -1;
   }
 
+  LOG_DEBUG("execasm: GetDefaultDomain fn=%p", (void *)VTBL(g_corhost)[13]);
   hr = ((corhost_get_domain_fn)VTBL(g_corhost)[13])(g_corhost, &domain);
+  LOG_DEBUG("execasm: GetDefaultDomain hr=0x%08lx domain=%p", (unsigned long)hr, domain);
   if (FAILED(hr) || domain == NULL) {
     set_err(err, "execute-assembly: GetDefaultDomain failed");
     result = -1;
@@ -345,19 +355,25 @@ int sliver_inproc_assembly_run(const unsigned char *data, size_t len, const char
     result = -1;
     goto done;
   }
+  LOG_DEBUG("execasm: Load_3 fn=%p raw=%p", (void *)VTBL(domain)[45], (void *)raw);
   hr = ((appdomain_load3_fn)VTBL(domain)[45])(domain, raw, &assembly);
+  LOG_DEBUG("execasm: Load_3 hr=0x%08lx assembly=%p", (unsigned long)hr, assembly);
   if (FAILED(hr) || assembly == NULL) {
     set_err(err, "execute-assembly: AppDomain.Load(byte[]) failed (not a managed assembly?)");
     result = -1;
     goto done;
   }
+  LOG_DEBUG("execasm: get_EntryPoint fn=%p", (void *)VTBL(assembly)[16]);
   hr = ((assembly_entrypoint_fn)VTBL(assembly)[16])(assembly, &mi);
+  LOG_DEBUG("execasm: get_EntryPoint hr=0x%08lx mi=%p", (unsigned long)hr, mi);
   if (FAILED(hr) || mi == NULL) {
     set_err(err, "execute-assembly: the assembly has no entry point (Main)");
     result = -1;
     goto done;
   }
+  LOG_DEBUG("execasm: MethodInfo.ToString fn=%p", (void *)VTBL(mi)[7]);
   hr = ((method_tostring_fn)VTBL(mi)[7])(mi, &sig);
+  LOG_DEBUG("execasm: ToString hr=0x%08lx sig=%ls", (unsigned long)hr, sig != NULL ? sig : L"(null)");
   if (SUCCEEDED(hr) && sig != NULL && wcsstr(sig, L"System.String[]") != NULL) {
     need_params = 1;
   }
@@ -371,12 +387,15 @@ int sliver_inproc_assembly_run(const unsigned char *data, size_t len, const char
   }
   VariantInit(&target);
   target.vt = VT_NULL;
+  LOG_DEBUG("execasm: Invoke_3 fn=%p params=%p", (void *)VTBL(mi)[37], (void *)params);
   hr = ((method_invoke3_fn)VTBL(mi)[37])(mi, &target, params, NULL);
+  LOG_DEBUG("execasm: Invoke_3 hr=0x%08lx", (unsigned long)hr);
   if (FAILED(hr)) {
     LOG_WARN("execute-assembly: MethodInfo.Invoke failed hr=0x%08lx", (unsigned long)hr);
   }
 
   /* Wait for the .NET console writers to flush, then collect the pipes. */
+  LOG_DEBUG("execasm: drain start");
   {
     int quiet = 0;
     int i;
