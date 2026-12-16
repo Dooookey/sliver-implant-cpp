@@ -2255,10 +2255,11 @@ static int run_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
   LOG_DEBUG("rpc: ssh %s exit %u (%u/%u bytes)", target, (unsigned)status,
             (unsigned)captured.len, (unsigned)stderr_buf.len);
   if (captured.len > 0) {
-    (void)sliver_buf_put_string(out, 1, (const char *)captured.data);
+    /* proc_exec's capture buffer is not NUL-terminated; put_string would call strlen on it. */
+    (void)sliver_buf_put_bytes(out, 1, captured.data, captured.len);
   }
   if (stderr_buf.len > 0) {
-    (void)sliver_buf_put_string(out, 2, (const char *)stderr_buf.data);
+    (void)sliver_buf_put_bytes(out, 2, stderr_buf.data, stderr_buf.len);
   }
   sliver_buf_free(&captured);
   sliver_buf_free(&stderr_buf);
