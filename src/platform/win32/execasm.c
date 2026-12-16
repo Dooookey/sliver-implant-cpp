@@ -355,7 +355,34 @@ int sliver_inproc_assembly_run(const unsigned char *data, size_t len, const char
     result = -1;
     goto done;
   }
-  LOG_DEBUG("execasm: Load_3 fn=%p raw=%p", (void *)VTBL(domain)[45], (void *)raw);
+  {
+    void *fn = VTBL(domain)[45];
+    MEMORY_BASIC_INFORMATION mbi;
+    HMODULE mod = NULL;
+    char modname[MAX_PATH];
+    memset(&mbi, 0, sizeof(mbi));
+    if (VirtualQuery(fn, &mbi, sizeof(mbi)) != 0) {
+      if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             (LPCSTR)fn, &mod) != 0 && mod != NULL) {
+        GetModuleFileNameA(mod, modname, sizeof(modname));
+        LOG_DEBUG("execasm: Load_3 fn=%p protect=0x%lx module=%s raw=%p", fn,
+                  (unsigned long)mbi.Protect, modname, (void *)raw);
+      } else {
+        LOG_DEBUG("execasm: Load_3 fn=%p protect=0x%lx module=(none) type=0x%lx raw=%p", fn,
+                  (unsigned long)mbi.Protect, (unsigned long)mbi.Type, (void *)raw);
+      }
+    } else {
+      LOG_DEBUG("execasm: Load_3 fn=%p (VirtualQuery failed) raw=%p", fn, (void *)raw);
+    }
+    if ((mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                        PAGE_EXECUTE_WRITECOPY)) == 0) {
+      set_err(err, "execute-assembly: the AppDomain vtable entry is not executable (wrong CLR CCW "
+                   "layout?)");
+      result = -1;
+      goto done;
+    }
+  }
   hr = ((appdomain_load3_fn)VTBL(domain)[45])(domain, raw, &assembly);
   LOG_DEBUG("execasm: Load_3 hr=0x%08lx assembly=%p", (unsigned long)hr, assembly);
   if (FAILED(hr) || assembly == NULL) {
