@@ -2,7 +2,7 @@
 
 function(sliver_apply_warnings target)
   if(MSVC)
-    target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
+    target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /guard:cf-)
     # noise that adds no value for portable C
     target_compile_options(${target} PRIVATE /wd4100 /wd4189 /wd4204 /wd4221 /wd4200)
     # C4013 (undefined function; assuming extern returning int) is the MSVC spelling of an implicit declaration.

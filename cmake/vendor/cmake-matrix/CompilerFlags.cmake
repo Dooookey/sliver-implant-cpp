@@ -89,11 +89,16 @@ function(cm_apply_hardening tgt)
     if(TGT_ABI STREQUAL "msvc")
       # /GS 始终保留（mini 模式由 minicrt 提供 __security_*）
       target_compile_options(${tgt} ${_cscope} /GS)
+      # MSVC 17.10+ (VS 2022) enables Control Flow Guard by default. A CFG-instrumented image
+      # cannot run when mapped manually (Donut -> migrate, reflective loaders) because its pages
+      # are not in the process CFG bitmap -> fast-fail. Turn it off explicitly.
+      target_compile_options(${tgt} ${_cscope} /guard:cf-)
       if(CM_CRT_MODE STREQUAL "off")
-        # CFG 需要 CRT 初始化 load config，无 CRT 时只保留 ASLR/DEP
-        target_compile_options(${tgt} ${_cscope} /guard:cf)
+        # No /guard:cf: a CFG-instrumented image mapped manually (Donut -> migrate, reflective
+        # loaders) fast-fails on the first guarded indirect call because its pages are missing
+        # from the process CFG bitmap (migrate killed notepad). Keep ASLR/DEP.
         target_link_options(${tgt} ${_lscope}
-          /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /guard:cf)
+          /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA)
       else()
         target_link_options(${tgt} ${_lscope}
           /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA)

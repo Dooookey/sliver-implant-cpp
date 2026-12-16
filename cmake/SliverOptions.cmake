@@ -76,6 +76,8 @@ if(MSVC)
   endif()
 
   add_compile_options("/Gy" "/Gw")
+  # MSVC 17.10+ enables CFG by default; Donut-mapped images (migrate) must not be CFG-instrumented.
+  add_compile_options("/guard:cf-")
   add_link_options("/OPT:REF" "/OPT:ICF")
 
   # Reproducibility: /Brepro replaces the PE header timestamp with a hash of the inputs, which is the
