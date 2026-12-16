@@ -244,6 +244,7 @@ set(SLIVER_CORE_SOURCES
   src/platform/${SLIVER_PLATFORM_DIR}/ssh.c
   src/platform/${SLIVER_PLATFORM_DIR}/unsupported.c
   src/platform/${SLIVER_PLATFORM_DIR}/sideload.c
+  src/platform/${SLIVER_PLATFORM_DIR}/execasm.c
   src/platform/${SLIVER_PLATFORM_DIR}/migrate.c
   src/platform/${SLIVER_PLATFORM_DIR}/shellhost.c
   src/platform/${SLIVER_PLATFORM_DIR}/pty.c
@@ -316,7 +317,7 @@ endif()
 # PIC is required when the SHARED artifact links this static library.
 set_target_properties(sliver_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(WIN32)
-  target_link_libraries(sliver_core PUBLIC ws2_32 iphlpapi windowscodecs ole32 advapi32 dbghelp)
+  target_link_libraries(sliver_core PUBLIC ws2_32 iphlpapi windowscodecs ole32 oleaut32 advapi32 dbghelp)
 endif()
 sliver_apply_warnings(sliver_core)
 sliver_apply_werror(sliver_core)
