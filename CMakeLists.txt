@@ -355,6 +355,11 @@ if(IMPLANT_FORMAT STREQUAL "exe")
       "session/beacon sources are gated on it). Use -DIMPLANT_CRYPTO=ON (default).")
   endif()
   add_executable(implant src/entry/main.c)
+if(MSVC)
+  # MSVC 17.10+ may also add CFG at link time; a Donut-mapped image (migrate) must be CFG-free
+  # (its pages are not in the process CFG bitmap -> __guard_dispatch_icall fast-fails).
+  target_link_options(implant PRIVATE /GUARD:NO)
+endif()
   # main.c needs the generated build config (SLIVER_IS_BEACON) to compile the
   # session-only development entry points out of beacon artifacts.
   target_include_directories(implant PRIVATE "${SLIVER_GEN_DIR}")
