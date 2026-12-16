@@ -2667,6 +2667,16 @@ int handle_spawn_dll(const sliver_envelope_t *req, sliver_buf_t *out) {
 }
 
 
+
+/* InvokeInProcExecuteAssemblyReq { Data(1), Arguments(2), Runtime(3), AmsiBypass(4), EtwBypass(5) }.
+ * In-process CLR hosting in the C implant is not implemented yet: answer explicitly instead of
+ * leaving the operator on a timeout. */
+static int handle_inproc_execute_assembly(const sliver_envelope_t *req, sliver_buf_t *out) {
+  (void)req;
+  return sliver_empty_response_encode(
+      out, "execute-assembly: in-process CLR hosting is not implemented in this implant yet");
+}
+
 static const rpc_entry_t g_handlers[] = {
   {SLIVER_MSG_EXECUTE_WINDOWS_REQ, SLIVER_MSG_EXECUTE_WINDOWS, handle_execute_windows_async_entry},
   {SLIVER_MSG_CHOWN_REQ, SLIVER_MSG_CHOWN, handle_chown},
@@ -2706,6 +2716,7 @@ static const rpc_entry_t g_handlers[] = {
   {SLIVER_MSG_RUNAS_REQ, SLIVER_MSG_RUNAS, handle_runas},
   {SLIVER_MSG_TASK_REQ, SLIVER_MSG_TASK_REQ, handle_task},
   {SLIVER_MSG_INVOKE_EXECUTE_ASSEMBLY_REQ, SLIVER_MSG_EXECUTE_ASSEMBLY, handle_execute_assembly},
+  {SLIVER_MSG_INVOKE_IN_PROC_EXECUTE_ASSEMBLY_REQ, SLIVER_MSG_EXECUTE_ASSEMBLY, handle_inproc_execute_assembly},
   {SLIVER_MSG_SIDELOAD_REQ, SLIVER_MSG_SIDELOAD, handle_sideload},
   {SLIVER_MSG_INVOKE_MIGRATE_REQ, SLIVER_MSG_INVOKE_MIGRATE_REQ, handle_migrate},
   {SLIVER_MSG_REGISTER_EXTENSION_REQ, SLIVER_MSG_REGISTER_EXTENSION_REQ, handle_register_extension},

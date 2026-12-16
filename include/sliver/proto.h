@@ -449,6 +449,8 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 /* v0.22 W3: out-of-process execute-assembly (34 -> 36) and sideload (38 -> 39). */
 #define SLIVER_MSG_INVOKE_EXECUTE_ASSEMBLY_REQ 34u
 #define SLIVER_MSG_EXECUTE_ASSEMBLY 36u
+/* Request to load and execute a .NET assembly in-process (Go constants.go: 102). */
+#define SLIVER_MSG_INVOKE_IN_PROC_EXECUTE_ASSEMBLY_REQ 102u
 #define SLIVER_MSG_SIDELOAD_REQ 38u
 #define SLIVER_MSG_SIDELOAD 39u
 
