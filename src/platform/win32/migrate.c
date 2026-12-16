@@ -8,7 +8,7 @@
 #include "sliver/inject.h"
 
 int sliver_migrate_inject(uint32_t pid, const unsigned char *data, size_t len) {
-  if (sliver_inject_shellcode(pid, data, len, 1) != 0) {
+  if (sliver_inject_shellcode(pid, data, len, 0) != 0) {
     return -1;
   }
   return 1;
