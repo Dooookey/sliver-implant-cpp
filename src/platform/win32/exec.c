@@ -255,7 +255,10 @@ char *sliver_build_env_block(const sliver_exec_env_t *env, size_t env_count, int
   return block;
 }
 
-static __declspec(thread) int g_stdin_pipe = 0;
+/* Plain global: __declspec(thread) put a TLS directory into the PE, which a Donut/manually mapped
+ * image cannot initialise (migrate = Donut(C implant exe); notepad died). ssh is rare and serialised
+ * by its own flow, so a process-wide flag is enough. */
+static int g_stdin_pipe = 0;
 void sliver_proc_stdin_pipe(int on) { g_stdin_pipe = on; }
 
 int sliver_proc_exec(const char *path, const char *const *args, size_t argc, int capture,
