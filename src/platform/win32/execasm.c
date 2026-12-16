@@ -183,16 +183,9 @@ static int ensure_clr(const char *runtime, sliver_buf_t *err) {
     }
   }
 
-  /* go-clr: make sure the process has a console, then redirect STDOUT/STDERR to pipes. */
-  if (GetConsoleWindow() == 0) {
-    (void)AllocConsole();
-    {
-      HWND w = GetConsoleWindow();
-      if (w != NULL) {
-        (void)ShowWindow(w, SW_HIDE);
-      }
-    }
-  }
+  /* Redirect STDOUT/STDERR to pipes. No AllocConsole: in a GUI-subsystem Release implant that pops a
+   * console window on the first call (go-clr allocates one). .NET Console.Out treats a non-console
+   * handle as redirected and writes to STD_OUTPUT_HANDLE, so the pipes alone are enough. */
   {
     SECURITY_ATTRIBUTES sa;
     memset(&sa, 0, sizeof(sa));
