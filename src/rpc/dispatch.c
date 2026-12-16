@@ -2258,6 +2258,21 @@ static int run_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
             (unsigned)captured.len, (unsigned)stderr_buf.len);
   ssh_diag("exec rc=%d status=%u cap=%u err=%u", rc, (unsigned)status, (unsigned)captured.len,
            (unsigned)stderr_buf.len);
+  {
+    char snippet[200];
+    size_t sn = stderr_buf.len < sizeof(snippet) - 1 ? stderr_buf.len : sizeof(snippet) - 1;
+    size_t k;
+    if (sn > 0) {
+      memcpy(snippet, stderr_buf.data, sn);
+    }
+    snippet[sn] = 0;
+    for (k = 0; k < sn; ++k) {
+      if (snippet[k] == 10 || snippet[k] == 13) {
+        snippet[k] = 32;
+      }
+    }
+    ssh_diag("errtext: %s", snippet);
+  }
   if (captured.len > 0) {
     /* proc_exec's capture buffer is not NUL-terminated; put_string would call strlen on it. */
     (void)sliver_buf_put_bytes(out, 1, captured.data, captured.len);
