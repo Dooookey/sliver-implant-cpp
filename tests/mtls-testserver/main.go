@@ -4859,13 +4859,15 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 
 	// v0.28 W2 item 3: InvokeExecuteAssemblyReq's Process/ProcessArgs.
 	{
-		remote := append(protoSub(2, []byte("explorer.exe")), protoSub(1, []byte("MZfake"))...)
+		// ExecuteAssembly now injects the Donut shellcode into the host process. A host path that
+		// cannot be started must be reported explicitly.
+		remote := append(protoSub(2, []byte("Z:\\no-such-dir\\no-such-host.exe")), protoSub(1, []byte("MZfake"))...)
 		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 720, 34, remote, 36); err != nil {
-			fail("execute-assembly: Process request: %v", err)
-		} else if e := responseErr(body); !strings.Contains(e, "not implemented") {
-			fail("execute-assembly: Process was not refused explicitly (got %q)", e)
+			fail("execute-assembly: host start request: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "cannot start the host process") {
+			fail("execute-assembly: host start failure not reported (got %q)", e)
 		} else {
-			fmt.Printf("P2 EXECASSEMBLY-PROC ok: refused with %q\n", e)
+			fmt.Printf("P2 EXECASSEMBLY-PROC ok: host start failure reported with %q\n", e)
 		}
 
 		withArgs := append(protoSub(11, []byte("hello")), protoSub(1, []byte("MZfake"))...)
