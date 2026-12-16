@@ -2254,6 +2254,8 @@ static int run_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   LOG_DEBUG("rpc: ssh %s exit %u (%u/%u bytes)", target, (unsigned)status,
             (unsigned)captured.len, (unsigned)stderr_buf.len);
+  LOG_INFO("ssh-diag: exec rc=%d status=%u cap=%u err=%u", rc, (unsigned)status,
+           (unsigned)captured.len, (unsigned)stderr_buf.len);
   if (captured.len > 0) {
     /* proc_exec's capture buffer is not NUL-terminated; put_string would call strlen on it. */
     (void)sliver_buf_put_bytes(out, 1, captured.data, captured.len);
@@ -2286,12 +2288,18 @@ static void ssh_worker(void *arg) {
   req.data = job->data;
   req.data_len = job->len;
   sliver_buf_init(&out);
+  LOG_INFO("ssh-diag: worker start id=%lld len=%u", (long long)job->envelope_id, (unsigned)job->len);
   if (run_ssh_command(&req, &out) != 0) {
     sliver_buf_free(&out);
     sliver_buf_init(&out);
     (void)sliver_empty_response_encode(&out, "ssh: failed to encode the response");
   }
-  (void)sliver_rpc_send_async((uint64_t)job->envelope_id, SLIVER_MSG_SSH_COMMAND_REQ, out.data, out.len);
+  {
+    int src = sliver_rpc_send_async((uint64_t)job->envelope_id, SLIVER_MSG_SSH_COMMAND_REQ, out.data,
+                                    out.len);
+    LOG_INFO("ssh-diag: worker send id=%lld out_len=%u src=%d", (long long)job->envelope_id,
+             (unsigned)out.len, src);
+  }
   sliver_buf_free(&out);
   free(job->data);
   free(job);
