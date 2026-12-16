@@ -2280,6 +2280,15 @@ static int run_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
   if (stderr_buf.len > 0) {
     (void)sliver_buf_put_bytes(out, 2, stderr_buf.data, stderr_buf.len);
   }
+  if (rc == 0 && captured.len == 0 && status != 0 && stderr_buf.len > 0) {
+    /* The console's PrintSSHCmd only prints StdErr when StdOut is non-empty, so a failed ssh looked like
+     * an empty reply. Surface the stderr text as Response.Err too. */
+    char errmsg[240];
+    size_t n = stderr_buf.len < sizeof(errmsg) - 1 ? stderr_buf.len : sizeof(errmsg) - 1;
+    memcpy(errmsg, stderr_buf.data, n);
+    errmsg[n] = 0;
+    (void)sliver_empty_response_encode(out, errmsg);
+  }
   sliver_buf_free(&captured);
   sliver_buf_free(&stderr_buf);
   return 0;
