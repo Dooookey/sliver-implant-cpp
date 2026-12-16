@@ -4879,14 +4879,16 @@ func p2Checks(sess *yamux.Session, priv ed25519.PrivateKey, pub, clientPub ed255
 	}
 
 	// v0.28 W2 item 2: SideloadReq's ProcessName/Args/ProcessArgs.
+	// Sideload is implemented now (spawn host -> write payload -> remote thread), so a host
+	// path that cannot be started must be reported explicitly instead of a false ok.
 	{
-		remote := append(protoSub(2, []byte("explorer.exe")), protoSub(1, []byte("MZfake"))...)
+		remote := append(protoSub(2, []byte("Z:\\no-such-dir\\no-such-host.exe")), protoSub(1, []byte("MZfake"))...)
 		if body, err := rpcCallRaw(sess, priv, pub, clientPub, 710, 38, remote, 39); err != nil {
-			fail("sideload: remote request: %v", err)
-		} else if e := responseErr(body); !strings.Contains(e, "not implemented") {
-			fail("sideload: ProcessName was not refused explicitly (got %q)", e)
+			fail("sideload: host start request: %v", err)
+		} else if e := responseErr(body); !strings.Contains(e, "cannot start the host process") {
+			fail("sideload: host start failure not reported (got %q)", e)
 		} else {
-			fmt.Printf("P2 SIDELOAD-REMOTE ok: refused with %q\n", e)
+			fmt.Printf("P2 SIDELOAD-REMOTE ok: host start failure reported with %q\n", e)
 		}
 	}
 

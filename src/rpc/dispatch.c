@@ -1852,21 +1852,25 @@ static int handle_execute_assembly(const sliver_envelope_t *req, sliver_buf_t *o
 }
 
 /* SideloadReq { Data=1, ProcessName=2, Args=3, EntryPoint=4, Kill=5, isDLL=6 } */
-static int handle_sideload(const sliver_envelope_t *req, sliver_buf_t *out) {
+static int run_sideload_command(const sliver_envelope_t *req, sliver_buf_t *out) {
   const unsigned char *data = NULL;
   size_t data_len = 0;
   char entry[128];
   char process_name[256];
   char args[512];
   char process_args[512];
-  char path[512];
-  sliver_buf_t captured;
-  sliver_buf_t stderr_buf;
-  uint32_t pid = 0;
-  uint32_t status = 0;
-  int loader_rc;
+  size_t args_len = 0;
+  size_t pargs_len = 0;
+  uint32_t ppid = 0;
+  int kill = 0;
   sliver_reader_t r;
   uint32_t field, wire;
+  sliver_buf_t captured;
+  sliver_buf_t errbuf;
+  sliver_sideload_req_t sreq;
+  uint32_t pid = 0;
+  uint32_t status = 0;
+  int rc;
 
   entry[0] = 0;
   process_name[0] = 0;
@@ -1880,88 +1884,164 @@ static int handle_sideload(const sliver_envelope_t *req, sliver_buf_t *out) {
       }
       continue;
     }
-    if (field == 4 && wire == 2) {
-      size_t n = 0;
+    if (wire == 2) {
       const uint8_t *bytes = NULL;
-      if (sliver_reader_bytes(&r, &bytes, &n) != 0) {
-        return sliver_empty_response_encode(out, "sideload: malformed EntryPoint");
+      size_t n = 0;
+      if ((field == 2 || field == 3 || field == 4 || field == 11) &&
+          sliver_reader_bytes(&r, &bytes, &n) != 0) {
+        return sliver_empty_response_encode(out, "sideload: malformed request");
       }
-      if (n >= sizeof(entry)) {
-        n = sizeof(entry) - 1;
-      }
-      memcpy(entry, bytes, n);
-      entry[n] = 0;
-      continue;
-    }
-    {
-      /* ProcessName(2), Args(3) and ProcessArgs(11) are strings like EntryPoint. */
-      char *dst = NULL;
-      size_t cap = 0;
-      switch (field) {
-        case 2: dst = process_name; cap = sizeof(process_name); break;
-        case 3: dst = args; cap = sizeof(args); break;
-        case 11: dst = process_args; cap = sizeof(process_args); break;
-        default: break;
-      }
-      if (dst != NULL && wire == 2) {
-        size_t n = 0;
-        const uint8_t *bytes = NULL;
-        if (sliver_reader_bytes(&r, &bytes, &n) != 0) {
-          return sliver_empty_response_encode(out, "sideload: malformed request");
-        }
-        if (n >= cap) {
-          n = cap - 1;
-        }
-        memcpy(dst, bytes, n);
-        dst[n] = 0;
+      if (field == 2) {
+        if (n >= sizeof(process_name)) n = sizeof(process_name) - 1;
+        memcpy(process_name, bytes, n);
+        process_name[n] = 0;
         continue;
       }
+      if (field == 4) {
+        if (n >= sizeof(entry)) n = sizeof(entry) - 1;
+        memcpy(entry, bytes, n);
+        entry[n] = 0;
+        continue;
+      }
+      if (field == 3 || field == 11) {
+        /* Repeated strings: join with a single space, like strings.Join(args, " "). */
+        char *dst = field == 3 ? args : process_args;
+        size_t cap = field == 3 ? sizeof(args) : sizeof(process_args);
+        size_t *used = field == 3 ? &args_len : &pargs_len;
+        if (*used > 0 && *used + 1 < cap) {
+          dst[(*used)++] = ' ';
+        }
+        if (n >= cap - *used) n = cap > *used + 1 ? cap - *used - 1 : 0;
+        if (n > 0) {
+          memcpy(dst + *used, bytes, n);
+          *used += n;
+        }
+        dst[*used] = 0;
+        continue;
+      }
+      if (sliver_reader_skip(&r, wire) != 0) {
+        return sliver_empty_response_encode(out, "sideload: malformed request");
+      }
+      continue;
+    }
+    if (wire == 0) {
+      uint64_t v = 0;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return sliver_empty_response_encode(out, "sideload: malformed request");
+      }
+      if (field == 5) {
+        kill = v != 0;
+      } else if (field == 10) {
+        ppid = (uint32_t)v;
+      }
+      continue;
     }
     if (sliver_reader_skip(&r, wire) != 0) {
       return sliver_empty_response_encode(out, "sideload: malformed request");
     }
   }
-  if (process_name[0] != 0) {
-    /* The DLL would have to be injected into that process; this implant cannot do it, and launching
-     * rundll32 anyway would report success for work that never reached the target. */
-    LOG_WARN("sideload: remote injection into '%s' is not supported", process_name);
-    return sliver_empty_response_encode(
-        out, "sideload: injecting into another process is not implemented "
-             "(ProcessName must be empty)");
-  }
   if (data == NULL || data_len == 0) {
     return sliver_empty_response_encode(out, "sideload: Data is required");
   }
-  if (sliver_temp_write(".dll", data, data_len, path, sizeof(path)) != 0) {
-    return sliver_empty_response_encode(out, "sideload: cannot write the library");
+  if (process_name[0] == 0) {
+    return sliver_empty_response_encode(out, "sideload: ProcessName is required");
   }
+  memset(&sreq, 0, sizeof(sreq));
+  sreq.process_name = process_name;
+  sreq.process_args = process_args;
+  sreq.args = args;
+  sreq.entry = entry;
+  sreq.ppid = ppid;
+  sreq.kill = kill;
+  sreq.data = data;
+  sreq.data_len = data_len;
   sliver_buf_init(&captured);
-  sliver_buf_init(&stderr_buf);
-  /* Which loader exists is a platform fact; src/platform/<os>/sideload.c decides. */
-  loader_rc = sliver_sideload_run(path, entry, args, &captured, &stderr_buf, &pid, &status);
-  (void)remove(path);
-  if (loader_rc == SLIVER_SIDELOAD_UNSUPPORTED) {
+  sliver_buf_init(&errbuf);
+  rc = sliver_sideload_run(&sreq, &captured, &errbuf, &pid, &status);
+  if (rc == SLIVER_SIDELOAD_UNSUPPORTED) {
     sliver_buf_free(&captured);
-    sliver_buf_free(&stderr_buf);
+    sliver_buf_free(&errbuf);
     return sliver_empty_response_encode(out, "sideload: not implemented on this platform");
   }
-  if (loader_rc != SLIVER_SIDELOAD_OK) {
+  if (rc != SLIVER_SIDELOAD_OK || errbuf.len > 0) {
+    /* POSIX reference: a non-empty stderr is the error (stdout is dropped). */
+    char msg[512];
+    size_t n = errbuf.len < sizeof(msg) - 1 ? errbuf.len : sizeof(msg) - 1;
+    if (n > 0) {
+      memcpy(msg, errbuf.data, n);
+    }
+    msg[n] = 0;
     sliver_buf_free(&captured);
-    sliver_buf_free(&stderr_buf);
-    return sliver_empty_response_encode(out, "sideload: could not start the loader");
+    sliver_buf_free(&errbuf);
+    return sliver_empty_response_encode(
+        out, n > 0 ? msg : "sideload: failed to start the host process");
   }
-  LOG_DEBUG("rpc: sideload ran in pid %u (status %u, %u bytes)", (unsigned)pid,
-            (unsigned)status, (unsigned)captured.len);
-  if (sliver_buf_put_string(out, 1, (const char *)captured.data) != 0) {
-    sliver_buf_free(&captured);
-    sliver_buf_free(&stderr_buf);
-    return -1;
+  LOG_DEBUG("rpc: sideload ran in pid %u (status %u, %u bytes)", (unsigned)pid, (unsigned)status,
+            (unsigned)captured.len);
+  if (captured.len > 0) {
+    (void)sliver_buf_put_bytes(out, 1, captured.data, captured.len);
   }
   sliver_buf_free(&captured);
-  sliver_buf_free(&stderr_buf);
+  sliver_buf_free(&errbuf);
   return 0;
 }
 
+/* Sideload waits for the host process (Linux) or the payload thread (Windows); running that on the
+ * session read loop would stall the heartbeat, so it goes on a worker thread like ssh/execute. */
+typedef struct {
+  uint8_t *data;
+  size_t len;
+  int64_t envelope_id;
+} sideload_job_t;
+
+static void sideload_worker(void *arg) {
+  sideload_job_t *job = (sideload_job_t *)arg;
+  sliver_envelope_t req;
+  sliver_buf_t out;
+
+  memset(&req, 0, sizeof(req));
+  req.id = job->envelope_id;
+  req.data = job->data;
+  req.data_len = job->len;
+  sliver_buf_init(&out);
+  if (run_sideload_command(&req, &out) != 0) {
+    sliver_buf_free(&out);
+    sliver_buf_init(&out);
+    (void)sliver_empty_response_encode(&out, "sideload: failed to encode the response");
+  }
+  (void)sliver_rpc_send_async((uint64_t)job->envelope_id, SLIVER_MSG_SIDELOAD, out.data, out.len);
+  sliver_buf_free(&out);
+  free(job->data);
+  free(job);
+}
+
+static int handle_sideload(const sliver_envelope_t *req, sliver_buf_t *out) {
+  sideload_job_t *job = (sideload_job_t *)calloc(1, sizeof(*job));
+  sliver_thread_t *thread;
+
+  (void)out;
+  if (job == NULL) {
+    return -1;
+  }
+  if (req->data_len > 0) {
+    job->data = (uint8_t *)malloc(req->data_len);
+    if (job->data == NULL) {
+      free(job);
+      return -1;
+    }
+    memcpy(job->data, req->data, req->data_len);
+  }
+  job->len = req->data_len;
+  job->envelope_id = req->id;
+  thread = sliver_thread_create(sideload_worker, job);
+  if (thread == NULL) {
+    free(job->data);
+    free(job);
+    return -1;
+  }
+  sliver_thread_detach(thread);
+  return -2; /* the worker answers with the request envelope id */
+}
 
 /* --- v0.22 W4: migrate (InvokeMigrateReq 37 -> Migrate 37) --------------
  *
