@@ -2110,8 +2110,6 @@ static int handle_migrate(const sliver_envelope_t *req, sliver_buf_t *out) {
  * `sshpass`, so that combination is refused with an explanation instead of hanging on a
  * prompt; key material is written to a temp file and passed with -i.
  */
-static void ssh_diag(const char *fmt, ...);
-
 static int run_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
   sliver_reader_t r;
   uint32_t field, wire;
@@ -2256,23 +2254,6 @@ static int run_ssh_command(const sliver_envelope_t *req, sliver_buf_t *out) {
   }
   LOG_DEBUG("rpc: ssh %s exit %u (%u/%u bytes)", target, (unsigned)status,
             (unsigned)captured.len, (unsigned)stderr_buf.len);
-  ssh_diag("exec rc=%d status=%u cap=%u err=%u", rc, (unsigned)status, (unsigned)captured.len,
-           (unsigned)stderr_buf.len);
-  {
-    char snippet[200];
-    size_t sn = stderr_buf.len < sizeof(snippet) - 1 ? stderr_buf.len : sizeof(snippet) - 1;
-    size_t k;
-    if (sn > 0) {
-      memcpy(snippet, stderr_buf.data, sn);
-    }
-    snippet[sn] = 0;
-    for (k = 0; k < sn; ++k) {
-      if (snippet[k] == 10 || snippet[k] == 13) {
-        snippet[k] = 32;
-      }
-    }
-    ssh_diag("errtext: %s", snippet);
-  }
   if (captured.len > 0) {
     /* proc_exec's capture buffer is not NUL-terminated; put_string would call strlen on it. */
     (void)sliver_buf_put_bytes(out, 1, captured.data, captured.len);
@@ -2304,27 +2285,6 @@ typedef struct {
   int64_t envelope_id;
 } ssh_job_t;
 
-static void ssh_diag(const char *fmt, ...) {
-  char dir[512];
-  char path[640];
-  FILE *f;
-  va_list ap;
-
-  if (!sliver_temp_dir(dir, sizeof(dir))) {
-    return;
-  }
-  (void)snprintf(path, sizeof(path), "%s/ssh-diag.log", dir);
-  f = fopen(path, "a");
-  if (f == NULL) {
-    return;
-  }
-  va_start(ap, fmt);
-  (void)vfprintf(f, fmt, ap);
-  va_end(ap);
-  (void)fputc('\n', f);
-  (void)fclose(f);
-}
-
 static void ssh_worker(void *arg) {
   ssh_job_t *job = (ssh_job_t *)arg;
   sliver_envelope_t req;
@@ -2335,18 +2295,13 @@ static void ssh_worker(void *arg) {
   req.data = job->data;
   req.data_len = job->len;
   sliver_buf_init(&out);
-  ssh_diag("worker start id=%lld len=%u", (long long)job->envelope_id, (unsigned)job->len);
   if (run_ssh_command(&req, &out) != 0) {
     sliver_buf_free(&out);
     sliver_buf_init(&out);
     (void)sliver_empty_response_encode(&out, "ssh: failed to encode the response");
   }
-  {
-    int src = sliver_rpc_send_async((uint64_t)job->envelope_id, SLIVER_MSG_SSH_COMMAND_REQ, out.data,
-                                    out.len);
-    ssh_diag("worker send id=%lld out_len=%u src=%d", (long long)job->envelope_id, (unsigned)out.len,
-             src);
-  }
+  (void)sliver_rpc_send_async((uint64_t)job->envelope_id, SLIVER_MSG_SSH_COMMAND_REQ, out.data,
+                              out.len);
   sliver_buf_free(&out);
   free(job->data);
   free(job);
