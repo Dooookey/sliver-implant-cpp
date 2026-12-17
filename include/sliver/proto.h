@@ -475,10 +475,19 @@ typedef struct {
   char password[32];
 } sliver_socks_data_t;
 
+/* SOCKS flow control V1 (sliverpb/capabilities.go): Register.Capabilities advertises
+ * CapabilitySocksFlowControlV1 to the server, which intersects it with the client's request. */
+#define SLIVER_REG_CAP_SOCKS_FLOW_CONTROL_V1 4ull
+/* SocksFlowControlWindowV1 / SocksFlowControlAckBatchV1 (frames). */
+#define SLIVER_SOCKS_FLOW_WINDOW_V1 64u
+#define SLIVER_SOCKS_FLOW_ACK_BATCH_V1 16u
+
 int sliver_socks_data_decode(const void *data, size_t len, sliver_socks_data_t *out);
 /* Outbound frame: Data=1, CloseConn=2, Sequence=5, TunnelID=8. */
 int sliver_socks_data_encode(sliver_buf_t *out, const void *data, size_t len, int close_conn,
                              uint64_t sequence, uint64_t tunnel_id);
+/* Pure cumulative ACK control frame: SocksData{TunnelID=8, Ack=6} (V1 flow control). */
+int sliver_socks_data_encode_ack(sliver_buf_t *out, uint64_t tunnel_id, uint64_t ack);
 
 #define SLIVER_MSG_PORTFWD_REQ 80u
 #define SLIVER_MSG_PORTFWD 81u

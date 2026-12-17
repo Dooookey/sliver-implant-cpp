@@ -39,6 +39,12 @@ typedef struct {
   char want_pass[256];
   unsigned char hs[SLIVER_SOCKS_HANDSHAKE_MAX];
   size_t hs_len;
+  /* SOCKS flow control V1: enabled when the peer's first data frame carries
+   * CapabilitySocksFlowControlV1 (the server sends the negotiated bit on Sequence 0). */
+  int flow_enabled;
+  uint64_t outbound_ack;     /* cumulative ack from the console (frames it consumed) */
+  uint64_t inbound_consumed; /* next inbound data sequence (frames we consumed) */
+  uint64_t inbound_ack_sent;
 } socks_tunnel_t;
 
 typedef struct {
@@ -93,6 +99,10 @@ static void socks_release(socks_tunnel_t *t) {
   t->state = SOCKS_STATE_GREETING;
   t->hs_len = 0;
   t->sequence = 0;
+  t->flow_enabled = 0;
+  t->outbound_ack = 0;
+  t->inbound_consumed = 0;
+  t->inbound_ack_sent = 0;
   t->want_user[0] = '\0';
   t->want_pass[0] = '\0';
   t->used = 0;
@@ -100,19 +110,41 @@ static void socks_release(socks_tunnel_t *t) {
 
 static int socks_send_frame(socks_tunnel_t *t, const void *data, size_t len, int close_conn) {
   sliver_buf_t msg;
-  uint64_t seq;
+  uint64_t seq = 0;
   int rc;
 
   if (g_socks_send == NULL || t == NULL) {
     return -1;
   }
-  if (t->lock != NULL) {
-    sliver_mutex_lock(t->lock);
-  }
-  seq = t->sequence;
-  t->sequence++;
-  if (t->lock != NULL) {
-    sliver_mutex_unlock(t->lock);
+  /* V1 flow control: at most SocksFlowControlWindowV1 (64) unacknowledged data frames in
+   * flight. The terminal CloseConn frame is not windowed (mirrors the Go implant). */
+  for (;;) {
+    int wait = 0;
+
+    if (t->lock != NULL) {
+      sliver_mutex_lock(t->lock);
+    }
+    if (t->stop) {
+      if (t->lock != NULL) {
+        sliver_mutex_unlock(t->lock);
+      }
+      return -1;
+    }
+    if (!close_conn && t->flow_enabled &&
+        (t->sequence - t->outbound_ack) >= SLIVER_SOCKS_FLOW_WINDOW_V1) {
+      wait = 1;
+    }
+    if (!wait) {
+      seq = t->sequence;
+      t->sequence++;
+    }
+    if (t->lock != NULL) {
+      sliver_mutex_unlock(t->lock);
+    }
+    if (!wait) {
+      break;
+    }
+    sliver_sleep_ms(5);
   }
   sliver_buf_init(&msg);
   if (sliver_socks_data_encode(&msg, data, len, close_conn, seq, t->id) != 0) {
@@ -123,6 +155,26 @@ static int socks_send_frame(socks_tunnel_t *t, const void *data, size_t len, int
   sliver_buf_free(&msg);
   LOG_DEBUG("socks: tunnel %llu send seq=%llu len=%u close=%d rc=%d", (unsigned long long)t->id,
             (unsigned long long)seq, (unsigned)len, close_conn, rc);
+  return rc == 0 ? 0 : -1;
+}
+
+/* V1 pure cumulative ACK: SocksData{TunnelID, Ack}. No data, no sequence, never a new tunnel. */
+static int socks_send_ack(socks_tunnel_t *t, uint64_t ack) {
+  sliver_buf_t msg;
+  int rc;
+
+  if (g_socks_send == NULL || t == NULL || ack == 0) {
+    return -1;
+  }
+  sliver_buf_init(&msg);
+  if (sliver_socks_data_encode_ack(&msg, t->id, ack) != 0) {
+    sliver_buf_free(&msg);
+    return -1;
+  }
+  rc = g_socks_send(SLIVER_MSG_SOCKS_DATA, msg.data, msg.len);
+  sliver_buf_free(&msg);
+  LOG_DEBUG("socks: tunnel %llu ack=%llu rc=%d", (unsigned long long)t->id,
+            (unsigned long long)ack, rc);
   return rc == 0 ? 0 : -1;
 }
 
@@ -148,6 +200,11 @@ static void socks_reader(void *arg) {
     }
   }
   if (!t->stop) {
+    if (t->flow_enabled && t->inbound_consumed > t->inbound_ack_sent) {
+      if (socks_send_ack(t, t->inbound_consumed) == 0) {
+        t->inbound_ack_sent = t->inbound_consumed;
+      }
+    }
     (void)socks_send_frame(t, NULL, 0, 1);
     LOG_INFO("socks: tunnel %llu relay finished", (unsigned long long)tunnel_id);
     socks_release(t);
@@ -367,9 +424,54 @@ int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out
             (unsigned long long)sd.ack, (unsigned)sd.data_len, sd.close_conn,
             (unsigned long long)sd.capabilities);
 
+  /* V1 ACK control frames are out-of-band: they must never allocate or resurrect a tunnel. */
+  if (sd.ack != 0) {
+    int canonical = (sd.data_len == 0 && !sd.close_conn && sd.sequence == 0 &&
+                     sd.username[0] == '\0' && sd.password[0] == '\0' &&
+                     sd.capabilities == 0);
+    t = socks_find(sd.tunnel_id);
+    if (!canonical) {
+      LOG_WARN("socks: tunnel %llu malformed ack frame", (unsigned long long)sd.tunnel_id);
+      if (t != NULL) {
+        socks_release(t);
+      }
+      return -2;
+    }
+    if (t == NULL || t->stop) {
+      return -2;
+    }
+    if (t->flow_enabled) {
+      int violation = 0;
+      if (t->lock != NULL) {
+        sliver_mutex_lock(t->lock);
+      }
+      if (sd.ack > t->sequence) {
+        violation = 1;
+      } else if (sd.ack > t->outbound_ack) {
+        t->outbound_ack = sd.ack;
+      }
+      if (t->lock != NULL) {
+        sliver_mutex_unlock(t->lock);
+      }
+      if (violation) {
+        LOG_WARN("socks: tunnel %llu ack %llu ahead of sent %llu",
+                 (unsigned long long)sd.tunnel_id, (unsigned long long)sd.ack,
+                 (unsigned long long)t->sequence);
+        socks_release(t);
+      }
+    }
+    return -2;
+  }
+
   t = socks_find(sd.tunnel_id);
   if (sd.close_conn) {
     if (t != NULL) {
+      /* V1: flush the cumulative ack for everything consumed before the terminal. */
+      if (t->flow_enabled && t->inbound_consumed > t->inbound_ack_sent) {
+        if (socks_send_ack(t, t->inbound_consumed) == 0) {
+          t->inbound_ack_sent = t->inbound_consumed;
+        }
+      }
       LOG_INFO("socks: tunnel %llu closed by the peer", (unsigned long long)sd.tunnel_id);
       socks_release(t);
     }
@@ -384,8 +486,21 @@ int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out
     }
     (void)snprintf(t->want_user, sizeof(t->want_user), "%s", sd.username);
     (void)snprintf(t->want_pass, sizeof(t->want_pass), "%s", sd.password);
-    LOG_INFO("socks: tunnel %llu opened (auth=%s)", (unsigned long long)sd.tunnel_id,
-             t->want_user[0] != '\0' ? "user/pass" : "none");
+    /* Only the first ordered frame (Sequence 0) can activate the extension. */
+    t->flow_enabled = (sd.sequence == 0 &&
+                       (sd.capabilities & SLIVER_REG_CAP_SOCKS_FLOW_CONTROL_V1) != 0);
+    LOG_INFO("socks: tunnel %llu opened (auth=%s, flow=%s)", (unsigned long long)sd.tunnel_id,
+             t->want_user[0] != '\0' ? "user/pass" : "none",
+             t->flow_enabled ? "V1" : "V0");
+  }
+
+  /* V1 receive side: data frames must arrive as 0,1,2,... (the transport is ordered). */
+  if (t->flow_enabled && sd.data_len != 0 && sd.sequence != t->inbound_consumed) {
+    LOG_WARN("socks: tunnel %llu sequence %llu != expected %llu, closing",
+             (unsigned long long)t->id, (unsigned long long)sd.sequence,
+             (unsigned long long)t->inbound_consumed);
+    socks_release(t);
+    return -2;
   }
 
   if (sd.data_len != 0) {
@@ -410,6 +525,15 @@ int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out
       LOG_DEBUG("socks: tunnel %llu forwarded %u byte(s) -> %ld", (unsigned long long)t->id,
                 (unsigned)t->hs_len, sent);
       t->hs_len = 0;
+    }
+  }
+  /* V1: count the consumed inbound frame and emit a cumulative ACK every AckBatchV1 frames. */
+  if (t->flow_enabled && sd.data_len != 0 && t->used) {
+    t->inbound_consumed = sd.sequence + 1;
+    if (t->inbound_consumed - t->inbound_ack_sent >= SLIVER_SOCKS_FLOW_ACK_BATCH_V1) {
+      if (socks_send_ack(t, t->inbound_consumed) == 0) {
+        t->inbound_ack_sent = t->inbound_consumed;
+      }
     }
   }
   /* -2: this handler answers through its own frames (handshake replies and the reader thread), so the

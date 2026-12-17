@@ -433,6 +433,7 @@ static int run_mtls_session(int argc, char **argv) {
                  sliver_config_build_id()[0] != '\0' ? sliver_config_build_id()
                                                      : sliver_config_name());
   (void)snprintf(reg.locale, sizeof(reg.locale), "%s", "en-US");
+  reg.capabilities = SLIVER_REG_CAP_SOCKS_FLOW_CONTROL_V1;
   cfg.reg = reg;
 
   LOG_INFO("connecting to %s:%u", cfg.host, (unsigned)cfg.port);

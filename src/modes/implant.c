@@ -8,6 +8,7 @@
 #include "sliver/platform.h"
 #include "sliver/runtime.h"
 #include "sliver/session.h"
+#include "sliver/proto.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -118,6 +119,10 @@ int sliver_session_config_build(sliver_session_config_t *cfg, char *host_buf,
                  sliver_config_build_id()[0] != '\0' ? sliver_config_build_id()
                                                      : sliver_config_name());
   (void)snprintf(reg.locale, sizeof(reg.locale), "%s", "en-US");
+#if !SLIVER_IS_BEACON
+  /* Advertise SOCKS flow control V1 (server: CreateSocks intersects req & session & 4). */
+  reg.capabilities = SLIVER_REG_CAP_SOCKS_FLOW_CONTROL_V1;
+#endif
   cfg->reg = reg;
 
   LOG_INFO("starting from injected config: %s:%u (%s)", host_buf, (unsigned)cfg->port, c2);
