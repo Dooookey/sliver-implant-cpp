@@ -16,7 +16,7 @@
 #include <string.h>
 
 #define SLIVER_SOCKS_MAX_TUNNELS 8
-#define SLIVER_SOCKS_READ_CHUNK 16384
+#define SLIVER_SOCKS_READ_CHUNK 32768
 #define SLIVER_SOCKS_RECV_TIMEOUT_MS 1000
 #define SLIVER_SOCKS_HANDSHAKE_MAX 600
 
@@ -45,6 +45,7 @@ typedef struct {
   uint64_t outbound_ack;     /* cumulative ack from the console (frames it consumed) */
   uint64_t inbound_consumed; /* next inbound data sequence (frames we consumed) */
   uint64_t inbound_ack_sent;
+  sliver_cond_t *flow_cond;  /* wakes a sender blocked on the V1 send window */
 } socks_tunnel_t;
 
 typedef struct {
@@ -70,11 +71,16 @@ static socks_tunnel_t *socks_alloc(uint64_t id) {
   size_t i;
   for (i = 0; i < SLIVER_SOCKS_MAX_TUNNELS; ++i) {
     if (!g_socks[i].used) {
+      sliver_mutex_t *lock = g_socks[i].lock;
+      sliver_cond_t *cond = g_socks[i].flow_cond;
       memset(&g_socks[i], 0, sizeof(g_socks[i]));
       g_socks[i].used = 1;
       g_socks[i].id = id;
       g_socks[i].state = SOCKS_STATE_GREETING;
-      g_socks[i].lock = sliver_mutex_create();
+      /* The lock/cond belong to the slot, not to one tunnel generation: a sender
+       * blocked in sliver_cond_wait must never wake on a destroyed primitive. */
+      g_socks[i].lock = lock != NULL ? lock : sliver_mutex_create();
+      g_socks[i].flow_cond = cond != NULL ? cond : sliver_cond_create();
       return &g_socks[i];
     }
   }
@@ -87,15 +93,18 @@ static void socks_release(socks_tunnel_t *t) {
   }
   /* Keep `used`/`stop`/`id` meaningful: the reader thread still reads them while it unwinds, and
    * clearing them made it emit a CloseConn frame for tunnel 0. */
+  if (t->lock != NULL) {
+    sliver_mutex_lock(t->lock);
+  }
   t->stop = 1;
+  if (t->flow_cond != NULL) {
+    sliver_cond_broadcast(t->flow_cond); /* wake a sender waiting on the V1 window */
+  }
   if (t->sock != NULL) {
     sliver_socket_close(t->sock);
     t->sock = NULL;
   }
-  if (t->lock != NULL) {
-    sliver_mutex_destroy(t->lock);
-    t->lock = NULL;
-  }
+  /* t->lock and t->flow_cond stay allocated for this slot (see socks_alloc). */
   t->state = SOCKS_STATE_GREETING;
   t->hs_len = 0;
   t->sequence = 0;
@@ -106,6 +115,9 @@ static void socks_release(socks_tunnel_t *t) {
   t->want_user[0] = '\0';
   t->want_pass[0] = '\0';
   t->used = 0;
+  if (t->lock != NULL) {
+    sliver_mutex_unlock(t->lock);
+  }
 }
 
 static int socks_send_frame(socks_tunnel_t *t, const void *data, size_t len, int close_conn) {
@@ -119,7 +131,7 @@ static int socks_send_frame(socks_tunnel_t *t, const void *data, size_t len, int
   /* V1 flow control: at most SocksFlowControlWindowV1 (64) unacknowledged data frames in
    * flight. The terminal CloseConn frame is not windowed (mirrors the Go implant). */
   for (;;) {
-    int wait = 0;
+    int blocked = 0;
 
     if (t->lock != NULL) {
       sliver_mutex_lock(t->lock);
@@ -132,19 +144,28 @@ static int socks_send_frame(socks_tunnel_t *t, const void *data, size_t len, int
     }
     if (!close_conn && t->flow_enabled &&
         (t->sequence - t->outbound_ack) >= SLIVER_SOCKS_FLOW_WINDOW_V1) {
-      wait = 1;
-    }
-    if (!wait) {
+      blocked = 1;
+    } else {
       seq = t->sequence;
       t->sequence++;
     }
-    if (t->lock != NULL) {
-      sliver_mutex_unlock(t->lock);
-    }
-    if (!wait) {
+    if (!blocked) {
+      if (t->lock != NULL) {
+        sliver_mutex_unlock(t->lock);
+      }
       break;
     }
-    sliver_sleep_ms(5);
+    if (t->flow_cond != NULL && t->lock != NULL) {
+      /* ACK frames and socks_release broadcast; the lock is released while waiting
+       * and re-acquired before return, so the next loop re-checks the window. */
+      (void)sliver_cond_wait(t->flow_cond, t->lock);
+      sliver_mutex_unlock(t->lock);
+    } else {
+      if (t->lock != NULL) {
+        sliver_mutex_unlock(t->lock);
+      }
+      sliver_sleep_ms(5);
+    }
   }
   sliver_buf_init(&msg);
   if (sliver_socks_data_encode(&msg, data, len, close_conn, seq, t->id) != 0) {
@@ -449,6 +470,9 @@ int sliver_rpc_handle_socks_data(const sliver_envelope_t *req, sliver_buf_t *out
         violation = 1;
       } else if (sd.ack > t->outbound_ack) {
         t->outbound_ack = sd.ack;
+        if (t->flow_cond != NULL) {
+          sliver_cond_broadcast(t->flow_cond); /* wake a sender waiting on the window */
+        }
       }
       if (t->lock != NULL) {
         sliver_mutex_unlock(t->lock);
