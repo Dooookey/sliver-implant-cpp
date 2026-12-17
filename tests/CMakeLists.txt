@@ -134,4 +134,11 @@ if(SLIVER_ENABLE_WASM_EXT)
     "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-write.wasm"
     "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-spin.wasm"
     "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-ls.wasm")
+
+  # The `wasm` RPC family (register/list/exec/deregister) driven through the real handlers.
+  add_executable(test_wasm_rpc unit/test_wasm_rpc.c)
+  target_link_libraries(test_wasm_rpc PRIVATE sliver_core wasm3_vendor)
+  sliver_apply_warnings(test_wasm_rpc)
+  add_test(NAME wasm_rpc COMMAND test_wasm_rpc
+    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-hello.wasm")
 endif()

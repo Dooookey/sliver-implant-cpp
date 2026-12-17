@@ -116,6 +116,11 @@ if(SLIVER_ENABLE_WASM_EXT)
   else()
     target_compile_options(wasm3_vendor PRIVATE -w)
   endif()
+  # m3_compile / m3_exec call libm (sqrt/trunc/floor/ceil and the f32 variants). Windows resolves
+  # them from the CRT, Unix needs -lm explicitly.
+  if(NOT WIN32)
+    target_link_libraries(wasm3_vendor PUBLIC m)
+  endif()
   message(STATUS "wasm3 vendored from ${WASM3_DIR}/source (${WASM3_SOURCES})")
 endif()
 

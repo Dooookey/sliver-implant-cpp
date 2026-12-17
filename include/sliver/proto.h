@@ -168,6 +168,16 @@ int sliver_env_encode(sliver_buf_t *out, const sliver_env_pair_t *vars, size_t c
 /* CurrentTokenOwner{Output=1, Response=9}. */
  /* Response{Err=9} only: used by handlers whose reply has no payload. */
 int sliver_empty_response_encode(sliver_buf_t *out, const char *err);
+/* WASM extension RPC family (wasm command). RegisterWasmExtension/DeregisterWasmExtension share
+ * the response message {Response=9}. */
+int sliver_wasm_extension_response_encode(sliver_buf_t *out, const char *err);
+/* ListWasmExtensions{Names=1 repeated string, Response=9}. */
+int sliver_list_wasm_extensions_encode(sliver_buf_t *out, const char *const *names,
+                                       size_t count, const char *err);
+/* ExecWasmExtension{Stdout=1, Stderr=2, ExitCode=3, Response=9}. */
+int sliver_exec_wasm_extension_encode(sliver_buf_t *out, const uint8_t *out_data, size_t out_len,
+                                      const uint8_t *err_data, size_t err_len,
+                                      uint32_t exit_code, const char *err);
 /* Screenshot{Data=1, Response=9}. */
 int sliver_screenshot_encode(sliver_buf_t *out, const uint8_t *data, size_t len, const char *err);
 /* --- grep --------------------------------------------------------------- */
@@ -540,6 +550,15 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 #define SLIVER_MSG_REGISTER_EXTENSION_REQ 90u
 #define SLIVER_MSG_CALL_EXTENSION_REQ 91u
 #define SLIVER_MSG_LIST_EXTENSIONS_REQ 92u
+
+/* v0.29: `wasm` console command RPC family (120..126). */
+#define SLIVER_MSG_REGISTER_WASM_EXTENSION_REQ 120u
+#define SLIVER_MSG_DEREGISTER_WASM_EXTENSION_REQ 121u
+#define SLIVER_MSG_REGISTER_WASM_EXTENSION 122u
+#define SLIVER_MSG_LIST_WASM_EXTENSIONS_REQ 123u
+#define SLIVER_MSG_LIST_WASM_EXTENSIONS 124u
+#define SLIVER_MSG_EXEC_WASM_EXTENSION_REQ 125u
+#define SLIVER_MSG_EXEC_WASM_EXTENSION 126u
 
 /* v0.22 W6: SSH command (86, answer reuses the request number). */
 #define SLIVER_MSG_SSH_COMMAND_REQ 86u

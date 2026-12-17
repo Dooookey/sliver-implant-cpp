@@ -52,6 +52,16 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
                    sliver_ext_file_t *files, size_t *file_count, unsigned char **out,
                    size_t *out_len, int *exit_code, char *err, size_t err_cap);
 
+/* Same runner for a module already in memory (the `wasm` RPC family caches the gzip'ed module).
+ * stdout/stderr are captured separately (fd 1 -> *out_stdout, fd 2 -> *out_stderr); both buffers
+ * are malloc'ed and owned by the caller. CallExtension keeps using sliver_ext_run (merged output).
+ * Only built when SLIVER_ENABLE_WASM_EXT=ON. */
+int sliver_ext_run_mem(const unsigned char *wasm, size_t wasm_len, const char *const *argv,
+                       size_t argc, sliver_ext_file_t *files, size_t *file_count,
+                       unsigned char **out_stdout, size_t *stdout_len,
+                       unsigned char **out_stderr, size_t *stderr_len, int *exit_code,
+                       char *err, size_t err_cap);
+
 #ifdef __cplusplus
 }
 #endif

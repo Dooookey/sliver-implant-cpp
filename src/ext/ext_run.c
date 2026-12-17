@@ -81,6 +81,12 @@ typedef struct {
   unsigned char *out;
   size_t out_len;
   size_t out_cap;
+  /* Separate stderr capture (fd 2) for the `wasm` RPC family. When split_err is 0 the legacy
+   * merged stdout+stderr stream is kept (CallExtension / test_ext). */
+  unsigned char *err_out;
+  size_t err_len;
+  size_t err_cap;
+  int split_err;
   int exit_code;
   unsigned long long budget;       /* ops left; see sliver_ext_budget_tick */
   unsigned long long budget_start; /* for the error message */
@@ -251,16 +257,28 @@ m3ApiRawFunction(ext_fd_write) {
     if (mem == NULL) {
       break;
     }
-    if (ctx->out_len + len > ctx->out_cap) {
-      len = (uint32_t)(ctx->out_cap - ctx->out_len);
+    {
+      unsigned char **dst = &ctx->out;
+      size_t *dst_len = &ctx->out_len;
+      size_t cap = ctx->out_cap;
+      if (ctx->split_err && fd == 2) {
+        dst = &ctx->err_out;
+        dst_len = &ctx->err_len;
+        cap = ctx->err_cap;
+      }
+      if (cap <= *dst_len) {
+        len = 0;
+      } else if (*dst_len + len > cap) {
+        len = (uint32_t)(cap - *dst_len);
+      }
+      if (len == 0 || *dst == NULL) {
+        break;
+      }
+      m3ApiCheckMem(mem + base, len)
+      memcpy(*dst + *dst_len, mem + base, len);
+      *dst_len += len;
+      total += len;
     }
-    if (len == 0) {
-      break;
-    }
-    m3ApiCheckMem(mem + base, len)
-    memcpy(ctx->out + ctx->out_len, mem + base, len);
-    ctx->out_len += len;
-    total += len;
   }
   m3ApiWriteMem32(nwritten, total)
   m3ApiReturn(WASI_ESUCCESS)
@@ -684,12 +702,15 @@ int sliver_ext_budget_tick(void *i_runtime) {
   return 1;
 }
 
-int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
-                   sliver_ext_file_t *files, size_t *file_count, unsigned char **out,
-                   size_t *out_len, int *exit_code, char *err, size_t err_cap) {
+/* Runs a module already in memory. split_err=1 sends fd 2 to its own buffer (the `wasm` RPC
+ * family: stdout and stderr are separate fields); split_err=0 keeps the legacy merged stream.
+ * On success the output buffers are malloc'ed and owned by the caller. */
+static int ext_run_blob(const unsigned char *blob, size_t blob_len, const char *const *argv,
+                        size_t argc, sliver_ext_file_t *files, size_t *file_count,
+                        int split_err, unsigned char **out, size_t *out_len,
+                        unsigned char **err_out, size_t *err_out_len, int *exit_code,
+                        char *err, size_t err_cap) {
   size_t wanted = (file_count != NULL) ? *file_count : 0;
-  unsigned char *blob = NULL;
-  size_t blob_len = 0;
   IM3Environment env = NULL;
   IM3Runtime runtime = NULL;
   IM3Module module = NULL;
@@ -698,11 +719,17 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   M3Result result = m3Err_none;
   int rc = -1;
 
-  if (out == NULL || out_len == NULL || exit_code == NULL || wasm_path == NULL) {
+  if (out == NULL || out_len == NULL || exit_code == NULL || blob == NULL) {
     return -1;
   }
   *out = NULL;
   *out_len = 0;
+  if (err_out != NULL) {
+    *err_out = NULL;
+  }
+  if (err_out_len != NULL) {
+    *err_out_len = 0;
+  }
   *exit_code = 0;
   if (err != NULL && err_cap > 0) {
     err[0] = 0;
@@ -713,30 +740,33 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   if (wanted > EXT_FILE_MAX) {
     wanted = EXT_FILE_MAX;
   }
-  /* The caller's array is mutated in place (fd_write grows entries, CREAT adds them), which is
-   * how the produced files get back to the RPC layer for persistence. */
-  if (read_file(wasm_path, &blob, &blob_len) != 0) {
-    if (err != NULL) {
-      (void)snprintf(err, err_cap, "cannot read the module");
-    }
-    return -1;
-  }
   memset(&ctx, 0, sizeof(ctx));
   ctx.argv = argv;
   ctx.argc = (uint32_t)argc;
   ctx.files = files;
   ctx.file_count = (uint32_t)wanted;
   ctx.out_cap = EXT_OUT_MAX;
+  ctx.split_err = split_err;
   ctx.budget = ext_budget_from_env();
   ctx.budget_start = ctx.budget;
   ctx.time_budget_ms = ext_time_budget_from_env();
   ctx.out = (unsigned char *)malloc(ctx.out_cap);
   if (ctx.out == NULL) {
-    free(blob);
     if (err != NULL) {
       (void)snprintf(err, err_cap, "out of memory");
     }
     return -1;
+  }
+  if (split_err) {
+    ctx.err_cap = EXT_OUT_MAX;
+    ctx.err_out = (unsigned char *)malloc(ctx.err_cap);
+    if (ctx.err_out == NULL) {
+      free(ctx.out);
+      if (err != NULL) {
+        (void)snprintf(err, err_cap, "out of memory");
+      }
+      return -1;
+    }
   }
   ctx.fds[0].kind = EXT_FD_STDIO;
   ctx.fds[1].kind = EXT_FD_STDIO;
@@ -793,8 +823,17 @@ int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
   }
   *out = ctx.out;
   *out_len = ctx.out_len;
-  *exit_code = ctx.exit_code;
   ctx.out = NULL; /* ownership moves to the caller */
+  if (split_err) {
+    if (err_out != NULL) {
+      *err_out = ctx.err_out;
+      ctx.err_out = NULL;
+    }
+    if (err_out_len != NULL) {
+      *err_out_len = ctx.err_len;
+    }
+  }
+  *exit_code = ctx.exit_code;
   rc = 0;
 
 cleanup:
@@ -813,7 +852,7 @@ cleanup:
                        (result != m3Err_none) ? result : "unknown");
       }
     }
-    LOG_DEBUG("ext: run %s failed (%s)", wasm_path, (result != m3Err_none) ? result : "unknown");
+    LOG_DEBUG("ext: run failed (%s)", (result != m3Err_none) ? result : "unknown");
   }
   {
     uint32_t d;
@@ -823,12 +862,50 @@ cleanup:
     }
   }
   free(ctx.out);
+  free(ctx.err_out);
   if (runtime != NULL) {
     m3_FreeRuntime(runtime);
   }
   if (env != NULL) {
     m3_FreeEnvironment(env);
   }
+  return rc;
+}
+
+int sliver_ext_run(const char *wasm_path, const char *const *argv, size_t argc,
+                   sliver_ext_file_t *files, size_t *file_count, unsigned char **out,
+                   size_t *out_len, int *exit_code, char *err, size_t err_cap) {
+  unsigned char *blob = NULL;
+  size_t blob_len = 0;
+  int rc;
+
+  if (out == NULL || out_len == NULL || exit_code == NULL || wasm_path == NULL) {
+    return -1;
+  }
+  *out = NULL;
+  *out_len = 0;
+  *exit_code = 0;
+  if (read_file(wasm_path, &blob, &blob_len) != 0) {
+    if (err != NULL) {
+      (void)snprintf(err, err_cap, "cannot read the module");
+    }
+    return -1;
+  }
+  rc = ext_run_blob(blob, blob_len, argv, argc, files, file_count, 0, out, out_len, NULL, NULL,
+                    exit_code, err, err_cap);
   free(blob);
   return rc;
+}
+
+int sliver_ext_run_mem(const unsigned char *wasm, size_t wasm_len, const char *const *argv,
+                       size_t argc, sliver_ext_file_t *files, size_t *file_count,
+                       unsigned char **out_stdout, size_t *stdout_len,
+                       unsigned char **out_stderr, size_t *stderr_len, int *exit_code,
+                       char *err, size_t err_cap) {
+  if (wasm == NULL || out_stdout == NULL || stdout_len == NULL || out_stderr == NULL ||
+      stderr_len == NULL || exit_code == NULL) {
+    return -1;
+  }
+  return ext_run_blob(wasm, wasm_len, argv, argc, files, file_count, 1, out_stdout, stdout_len,
+                      out_stderr, stderr_len, exit_code, err, err_cap);
 }

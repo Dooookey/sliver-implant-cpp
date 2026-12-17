@@ -1447,6 +1447,46 @@ int sliver_empty_response_encode(sliver_buf_t *out, const char *err) {
   return encode_response(out, err);
 }
 
+/* --- WASM extension RPC family (wasm command) -------------------------- */
+int sliver_wasm_extension_response_encode(sliver_buf_t *out, const char *err) {
+  if (out == NULL) {
+    return -1;
+  }
+  return encode_response(out, err);
+}
+
+int sliver_list_wasm_extensions_encode(sliver_buf_t *out, const char *const *names,
+                                       size_t count, const char *err) {
+  size_t i;
+  if (out == NULL) {
+    return -1;
+  }
+  for (i = 0; i < count; ++i) {
+    if (sliver_buf_put_string(out, 1, names[i] != NULL ? names[i] : "") != 0) {
+      return -1;
+    }
+  }
+  return encode_response(out, err);
+}
+
+int sliver_exec_wasm_extension_encode(sliver_buf_t *out, const uint8_t *out_data, size_t out_len,
+                                      const uint8_t *err_data, size_t err_len,
+                                      uint32_t exit_code, const char *err) {
+  if (out == NULL) {
+    return -1;
+  }
+  if (out_len != 0 && sliver_buf_put_bytes(out, 1, out_data, out_len) != 0) {
+    return -1;
+  }
+  if (err_len != 0 && sliver_buf_put_bytes(out, 2, err_data, err_len) != 0) {
+    return -1;
+  }
+  if (sliver_buf_put_tag(out, 3, 0) != 0 || sliver_buf_put_varint(out, exit_code) != 0) {
+    return -1;
+  }
+  return encode_response(out, err);
+}
+
 /* --- Screenshot --------------------------------------------------------- */
 int sliver_screenshot_encode(sliver_buf_t *out, const uint8_t *data, size_t len, const char *err) {
   if (out == NULL) {

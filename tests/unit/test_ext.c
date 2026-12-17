@@ -6,12 +6,23 @@
  *   cat    - fd_prestat_get/fd_prestat_dir_name/path_open/fd_read/fd_close: proves the
  *            read-only memory filesystem that Sliver extensions get as a WASI preopen
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L /* setenv() under -std=c11 */
+#endif
+
 #include "sliver/ext.h"
 #include "sliver/extfiles.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The gate-ON test only ran on MSVC before: _putenv_s is MSVC-only, POSIX has setenv. */
+#ifdef _WIN32
+#define TEST_SETENV(name, value) _putenv_s(name, value)
+#else
+#define TEST_SETENV(name, value) setenv(name, value, 1)
+#endif
 
 static int failures = 0;
 
@@ -265,7 +276,7 @@ int main(int argc, char **argv) {
     int rc;
 
     args[0] = "spin";
-    _putenv_s("SLIVER_EXT_OP_BUDGET", "1000");
+    TEST_SETENV("SLIVER_EXT_OP_BUDGET", "1000");
     memset(err, 0, sizeof(err));
     rc = sliver_ext_run(spin_path, args, 1, NULL, NULL, &out, &out_len, &exit_code, err,
                         sizeof(err));
@@ -274,7 +285,7 @@ int main(int argc, char **argv) {
     check(strstr(err, "(1000 ops)") != NULL, "budget override: the message reports 1000 ops");
     free(out);
 
-    _putenv_s("SLIVER_EXT_OP_BUDGET", ""); /* back to the default for anything that follows */
+    TEST_SETENV("SLIVER_EXT_OP_BUDGET", ""); /* back to the default for anything that follows */
   }
 
   /* v0.26 W2: the directory listing. The fixture creates "sub", lists the preopen and prints the
@@ -367,8 +378,8 @@ int main(int argc, char **argv) {
     int rc;
 
     args[0] = "spin";
-    _putenv_s("SLIVER_EXT_OP_BUDGET", "4000000000"); /* keep the op budget out of the way */
-    _putenv_s("SLIVER_EXT_TIME_BUDGET_MS", "50");
+    TEST_SETENV("SLIVER_EXT_OP_BUDGET", "4000000000"); /* keep the op budget out of the way */
+    TEST_SETENV("SLIVER_EXT_TIME_BUDGET_MS", "50");
     memset(err, 0, sizeof(err));
     rc = sliver_ext_run(spin_path, args, 1, NULL, NULL, &out, &out_len, &exit_code, err,
                         sizeof(err));
@@ -395,8 +406,8 @@ int main(int argc, char **argv) {
       }
     }
 
-    _putenv_s("SLIVER_EXT_OP_BUDGET", "");
-    _putenv_s("SLIVER_EXT_TIME_BUDGET_MS", "");
+    TEST_SETENV("SLIVER_EXT_OP_BUDGET", "");
+    TEST_SETENV("SLIVER_EXT_TIME_BUDGET_MS", "");
   }
 
   printf(failures == 0 ? "ext_runner: all checks passed\n" : "ext_runner: %d failure(s)\n",
