@@ -301,6 +301,7 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
   sliver_shell_set_sender(shell_send_adapter);
   sliver_socks_set_sender(shell_send_adapter);
   sliver_portfwd_set_sender(shell_send_adapter);
+  sliver_rportfwd_set_sender(shell_send_adapter);
   sliver_rpc_set_sender(rpc_send_adapter);
   /* A session has a live duplex link, so shell/tunnels/port forwarding work. */
   sliver_rpc_set_capabilities(SLIVER_CAP_TUNNEL);
@@ -372,6 +373,7 @@ out:
   tx.stop = 1;
   sliver_shell_shutdown();
   sliver_portfwd_shutdown();
+  sliver_rportfwd_shutdown();
   /* Mark the sender closed under the lock so any in-flight send_envelope
    * finishes first, then drop the channel reference it would otherwise touch
    * after the channel is freed below. */

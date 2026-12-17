@@ -67,6 +67,13 @@ void sliver_thread_detach(sliver_thread_t *t);
 /* --- TCP sockets (blocking) -------------------------------------------- */
 /* Returns NULL on failure. host may be a name or a literal address. */
 sliver_socket_t *sliver_tcp_connect(const char *host, uint16_t port);
+/* Listening socket (reverse port forwarding listener): host may be "" / NULL for any interface.
+ * Returns NULL when bind/listen fails (port in use, permission, ...). */
+sliver_socket_t *sliver_tcp_listen(const char *host, uint16_t port);
+/* Waits up to timeout_ms for an inbound connection; NULL on timeout/error. */
+sliver_socket_t *sliver_tcp_accept(sliver_socket_t *listener, int timeout_ms);
+/* TCP keepalive (rportfwd -k): enable=0 turns it off; period_seconds<=0 uses 30s. */
+void sliver_socket_set_keepalive(sliver_socket_t *s, int enable, int period_seconds);
 /* Connected UDP socket to host:port (the DNS C2 transport needs datagrams). A
  * connected UDP socket still uses sliver_socket_send/recv and honours
  * sliver_socket_set_recv_timeout(). */

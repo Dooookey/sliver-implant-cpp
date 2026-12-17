@@ -280,6 +280,16 @@ typedef struct {
   uint64_t tunnel_id;
 } sliver_shell_resize_req_t;
 
+/* RPortfwd{Port=1, Protocol=2, Host=3, AuthorizationID=4, TunnelID=8}: carried in the
+ * Rportfwd (7) field of the first TunnelData frame of a reverse port forward tunnel. */
+typedef struct {
+  uint32_t port;
+  int32_t protocol;
+  char host[256];
+  char authorization_id[128];
+  uint64_t tunnel_id;
+} sliver_rportfwd_info_t;
+
 typedef struct {
   const void *data;
   size_t data_len;
@@ -287,6 +297,11 @@ typedef struct {
   uint64_t sequence;
   uint64_t ack;
   uint64_t tunnel_id;
+  /* TunnelData{Resend=5, CreateReverse=6, Rportfwd=7}. */
+  int resend;
+  int create_reverse;
+  int has_rportfwd;
+  sliver_rportfwd_info_t rportfwd;
 } sliver_tunnel_data_t;
 
 /* ShellReq{Path=1,EnablePTY=2,Pid=3,Rows=4,Cols=5,TunnelID=8}. */
@@ -296,6 +311,61 @@ int sliver_shell_resize_req_decode(const void *data, size_t len, sliver_shell_re
 /* Shell{Path=1,EnablePTY=2,Pid=3,TunnelID=8,Response=9}. */
 int sliver_shell_encode(sliver_buf_t *out, const char *path, int pty, uint32_t pid,
                         uint64_t tunnel_id, const char *err);
+
+/* --- Reverse port forwarding (rportfwd, messages 103-107) --------------- */
+#define SLIVER_MSG_RPORTFWD_STOP_LISTENER_REQ 103u
+#define SLIVER_MSG_RPORTFWD_START_LISTENER_REQ 104u
+#define SLIVER_MSG_RPORTFWD_LISTENER 105u
+#define SLIVER_MSG_RPORTFWD_LISTENERS 106u
+#define SLIVER_MSG_RPORTFWD_LISTENERS_REQ 107u
+
+/* RportFwdStartListenerReq{BindAddress=1, BindPort=2, ForwardPort=3, ForwardAddress=4,
+ * KeepAlive=5, AuthorizationID=6, Request=9}. */
+typedef struct {
+  char bind_address[256];
+  uint32_t bind_port;
+  uint32_t forward_port;
+  char forward_address[256];
+  int32_t keep_alive;
+  char authorization_id[128];
+} sliver_rportfwd_start_req_t;
+
+/* RportFwdStopListenerReq{ID=1, Request=9}. */
+typedef struct {
+  uint32_t id;
+} sliver_rportfwd_stop_req_t;
+
+/* RportFwdListener{ID=1, BindAddress=2, BindPort=3, ForwardAddress=4, ForwardPort=5,
+ * AuthorizationID=6, Response=9}. */
+typedef struct {
+  uint32_t id;
+  char bind_address[256];
+  uint32_t bind_port;
+  char forward_address[256];
+  uint32_t forward_port;
+  char authorization_id[128];
+} sliver_rportfwd_listener_t;
+
+int sliver_rportfwd_start_req_decode(const void *data, size_t len,
+                                     sliver_rportfwd_start_req_t *out);
+int sliver_rportfwd_stop_req_decode(const void *data, size_t len,
+                                    sliver_rportfwd_stop_req_t *out);
+int sliver_rportfwd_listener_encode(sliver_buf_t *out, uint32_t id, const char *bind_address,
+                                    uint32_t bind_port, const char *forward_address,
+                                    uint32_t forward_port, const char *authorization_id,
+                                    const char *err);
+int sliver_rportfwd_listeners_encode(sliver_buf_t *out,
+                                     const sliver_rportfwd_listener_t *listeners, size_t count,
+                                     const char *err);
+/* First frame of a reverse tunnel: Data + Sequence + CreateReverse(6)=true + Rportfwd(7) +
+ * TunnelID(8). */
+int sliver_tunnel_data_encode_reverse(sliver_buf_t *out, const void *payload,
+                                      size_t payload_len, uint64_t sequence, uint64_t tunnel_id,
+                                      const sliver_rportfwd_info_t *rportfwd);
+/* Terminal close for a reverse tunnel: Closed=true, Sequence, TunnelID, Rportfwd={} (marker). */
+int sliver_tunnel_close_encode_reverse(sliver_buf_t *out, uint64_t terminal_sequence,
+                                       uint64_t tunnel_id);
+
 /* TunnelData{Data=1,Closed=2,Sequence=3,Ack=4,TunnelID=8}. */
 int sliver_tunnel_data_decode(const void *data, size_t len, sliver_tunnel_data_t *out);
 int sliver_tunnel_data_encode(sliver_buf_t *out, const void *payload, size_t payload_len,

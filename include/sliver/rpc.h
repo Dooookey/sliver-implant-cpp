@@ -70,6 +70,14 @@ int sliver_portfwd_tunnel_close(uint64_t tunnel_id);
 void sliver_portfwd_set_sender(sliver_shell_send_fn fn);
 void sliver_socks_set_sender(sliver_shell_send_fn fn);
 void sliver_portfwd_shutdown(void);
+/* Reverse port forwarding (rportfwd): 104 start / 103 stop / 107 list -> 105 / 105 / 106. */
+int sliver_rpc_handle_rportfwd_start(const sliver_envelope_t *req, sliver_buf_t *out);
+int sliver_rpc_handle_rportfwd_stop(const sliver_envelope_t *req, sliver_buf_t *out);
+int sliver_rpc_handle_rportfwd_list(const sliver_envelope_t *req, sliver_buf_t *out);
+int sliver_rportfwd_tunnel_data(const sliver_tunnel_data_t *td);
+int sliver_rportfwd_tunnel_close(uint64_t tunnel_id);
+void sliver_rportfwd_set_sender(sliver_shell_send_fn fn);
+void sliver_rportfwd_shutdown(void);
 
 /* Long running handlers (execute) answer out-of-band so the read loop keeps
  * servicing yamux keepalives; the response reuses the request envelope id. */

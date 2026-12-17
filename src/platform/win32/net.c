@@ -19,6 +19,7 @@
 #include <iphlpapi.h>
 #include <tlhelp32.h>
 #include <tcpmib.h>
+#include <mstcpip.h>
 
 struct sliver_socket {
   SOCKET fd;
@@ -67,6 +68,105 @@ sliver_socket_t *sliver_tcp_connect(const char *host, uint16_t port) {
     closesocket(fd);
   }
   return sock;
+}
+
+sliver_socket_t *sliver_tcp_listen(const char *host, uint16_t port) {
+  struct addrinfo hints;
+  struct addrinfo *res = NULL;
+  struct addrinfo *it;
+  char service[8];
+  sliver_socket_t *sock = NULL;
+  SOCKET fd = INVALID_SOCKET;
+  const char *node = (host != NULL && host[0] != '\0') ? host : NULL;
+
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+  hints.ai_flags = AI_PASSIVE;
+  (void)snprintf(service, sizeof(service), "%u", (unsigned)port);
+  if (getaddrinfo(node, service, &hints, &res) != 0) {
+    return NULL;
+  }
+  for (it = res; it != NULL; it = it->ai_next) {
+    fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+    if (fd == INVALID_SOCKET) {
+      continue;
+    }
+    (void)SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, 0);
+    if (bind(fd, it->ai_addr, (int)it->ai_addrlen) == 0 && listen(fd, SOMAXCONN) == 0) {
+      sock = (sliver_socket_t *)calloc(1, sizeof(*sock));
+      if (sock != NULL) {
+        sock->fd = fd;
+        fd = INVALID_SOCKET;
+      }
+      break;
+    }
+    closesocket(fd);
+    fd = INVALID_SOCKET;
+  }
+  freeaddrinfo(res);
+  if (fd != INVALID_SOCKET) {
+    closesocket(fd);
+  }
+  return sock;
+}
+
+sliver_socket_t *sliver_tcp_accept(sliver_socket_t *listener, int timeout_ms) {
+  fd_set rfds;
+  struct timeval tv;
+  SOCKET fd;
+  sliver_socket_t *sock;
+  int rc;
+
+  if (listener == NULL) {
+    return NULL;
+  }
+  if (timeout_ms < 0) {
+    timeout_ms = 0;
+  }
+  FD_ZERO(&rfds);
+  FD_SET(listener->fd, &rfds);
+  tv.tv_sec = timeout_ms / 1000;
+  tv.tv_usec = (timeout_ms % 1000) * 1000;
+  rc = select(0, &rfds, NULL, NULL, &tv);
+  if (rc <= 0) {
+    return NULL;
+  }
+  fd = accept(listener->fd, NULL, NULL);
+  if (fd == INVALID_SOCKET) {
+    return NULL;
+  }
+  (void)SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, 0);
+  sock = (sliver_socket_t *)calloc(1, sizeof(*sock));
+  if (sock == NULL) {
+    closesocket(fd);
+    return NULL;
+  }
+  sock->fd = fd;
+  return sock;
+}
+
+void sliver_socket_set_keepalive(sliver_socket_t *s, int enable, int period_seconds) {
+  BOOL on = enable ? 1 : 0;
+  struct tcp_keepalive ka;
+  DWORD bytes = 0;
+
+  if (s == NULL) {
+    return;
+  }
+  (void)setsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, (const char *)&on, (int)sizeof(on));
+  if (!enable) {
+    return;
+  }
+  if (period_seconds <= 0) {
+    period_seconds = 30;
+  }
+  memset(&ka, 0, sizeof(ka));
+  ka.onoff = 1;
+  ka.keepalivetime = (ULONG)period_seconds * 1000u;
+  ka.keepaliveinterval = 1000u;
+  (void)WSAIoctl(s->fd, SIO_KEEPALIVE_VALS, &ka, sizeof(ka), NULL, 0, &bytes, NULL, NULL);
 }
 
 sliver_socket_t *sliver_udp_open(const char *host, uint16_t port) {

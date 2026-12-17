@@ -1127,7 +1127,8 @@ int sliver_tunnel_data_decode(const void *data, size_t len, sliver_tunnel_data_t
       }
       out->data = p;
       out->data_len = n;
-    } else if (wire == 0 && (field == 2 || field == 3 || field == 4 || field == 8)) {
+    } else if (wire == 0 &&
+               (field == 2 || field == 3 || field == 4 || field == 5 || field == 6 || field == 8)) {
       uint64_t v;
       if (sliver_reader_varint(&r, &v) != 0) {
         return -1;
@@ -1138,8 +1139,52 @@ int sliver_tunnel_data_decode(const void *data, size_t len, sliver_tunnel_data_t
         out->sequence = v;
       } else if (field == 4) {
         out->ack = v;
+      } else if (field == 5) {
+        out->resend = v != 0;
+      } else if (field == 6) {
+        out->create_reverse = v != 0;
       } else {
         out->tunnel_id = v;
+      }
+    } else if (field == 7 && wire == 2) {
+      const uint8_t *p;
+      size_t n;
+      sliver_reader_t nr;
+      uint32_t nf, nw;
+      int nrc;
+      if (sliver_reader_bytes(&r, &p, &n) != 0) {
+        return -1;
+      }
+      out->has_rportfwd = 1;
+      sliver_reader_init(&nr, p, n);
+      while ((nrc = sliver_reader_next(&nr, &nf, &nw)) == 0) {
+        if (nw == 0 && (nf == 1 || nf == 2 || nf == 8)) {
+          uint64_t v;
+          if (sliver_reader_varint(&nr, &v) != 0) {
+            return -1;
+          }
+          if (nf == 1) {
+            out->rportfwd.port = (uint32_t)v;
+          } else if (nf == 2) {
+            out->rportfwd.protocol = (int32_t)(uint32_t)v;
+          } else {
+            out->rportfwd.tunnel_id = v;
+          }
+        } else if (nf == 3 && nw == 2) {
+          if (sliver_reader_string(&nr, out->rportfwd.host, sizeof(out->rportfwd.host)) != 0) {
+            return -1;
+          }
+        } else if (nf == 4 && nw == 2) {
+          if (sliver_reader_string(&nr, out->rportfwd.authorization_id,
+                                   sizeof(out->rportfwd.authorization_id)) != 0) {
+            return -1;
+          }
+        } else if (sliver_reader_skip(&nr, nw) != 0) {
+          return -1;
+        }
+      }
+      if (nrc != 1) {
+        return -1;
       }
     } else if (sliver_reader_skip(&r, wire) != 0) {
       return -1;
@@ -2020,3 +2065,209 @@ int sliver_chown_encode(sliver_buf_t *out, const char *path, const char *err) {
   return encode_response(out, err);
 }
 
+
+
+/* --- Reverse port forwarding (rportfwd) --------------------------------- */
+
+int sliver_rportfwd_start_req_decode(const void *data, size_t len,
+                                     sliver_rportfwd_start_req_t *out) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  int rc;
+
+  if (out == NULL) {
+    return -1;
+  }
+  memset(out, 0, sizeof(*out));
+  sliver_reader_init(&r, data, len);
+  while ((rc = sliver_reader_next(&r, &field, &wire)) == 0) {
+    if (field == 1 && wire == 2) {
+      if (sliver_reader_string(&r, out->bind_address, sizeof(out->bind_address)) != 0) {
+        return -1;
+      }
+    } else if (field == 4 && wire == 2) {
+      if (sliver_reader_string(&r, out->forward_address, sizeof(out->forward_address)) != 0) {
+        return -1;
+      }
+    } else if (field == 6 && wire == 2) {
+      if (sliver_reader_string(&r, out->authorization_id, sizeof(out->authorization_id)) != 0) {
+        return -1;
+      }
+    } else if (wire == 0 && (field == 2 || field == 3 || field == 5)) {
+      uint64_t v;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      if (field == 2) {
+        out->bind_port = (uint32_t)v;
+      } else if (field == 3) {
+        out->forward_port = (uint32_t)v;
+      } else {
+        out->keep_alive = (int32_t)(uint32_t)v;
+      }
+    } else if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return rc == 1 ? 0 : -1;
+}
+
+int sliver_rportfwd_stop_req_decode(const void *data, size_t len,
+                                    sliver_rportfwd_stop_req_t *out) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  int rc;
+
+  if (out == NULL) {
+    return -1;
+  }
+  memset(out, 0, sizeof(*out));
+  sliver_reader_init(&r, data, len);
+  while ((rc = sliver_reader_next(&r, &field, &wire)) == 0) {
+    if (field == 1 && wire == 0) {
+      uint64_t v;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      out->id = (uint32_t)v;
+    } else if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return rc == 1 ? 0 : -1;
+}
+
+/* Appends one RportFwdListener message body (no outer envelope). */
+static int rportfwd_listener_body(sliver_buf_t *out, uint32_t id, const char *bind_address,
+                                  uint32_t bind_port, const char *forward_address,
+                                  uint32_t forward_port, const char *authorization_id) {
+  if (id != 0 && sliver_buf_put_uint32(out, 1, id) != 0) {
+    return -1;
+  }
+  if (bind_address != NULL && bind_address[0] != '\0' &&
+      sliver_buf_put_string(out, 2, bind_address) != 0) {
+    return -1;
+  }
+  if (bind_port != 0 && sliver_buf_put_uint32(out, 3, bind_port) != 0) {
+    return -1;
+  }
+  if (forward_address != NULL && forward_address[0] != '\0' &&
+      sliver_buf_put_string(out, 4, forward_address) != 0) {
+    return -1;
+  }
+  if (forward_port != 0 && sliver_buf_put_uint32(out, 5, forward_port) != 0) {
+    return -1;
+  }
+  if (authorization_id != NULL && authorization_id[0] != '\0' &&
+      sliver_buf_put_string(out, 6, authorization_id) != 0) {
+    return -1;
+  }
+  return 0;
+}
+
+int sliver_rportfwd_listener_encode(sliver_buf_t *out, uint32_t id, const char *bind_address,
+                                    uint32_t bind_port, const char *forward_address,
+                                    uint32_t forward_port, const char *authorization_id,
+                                    const char *err) {
+  if (out == NULL) {
+    return -1;
+  }
+  if (rportfwd_listener_body(out, id, bind_address, bind_port, forward_address, forward_port,
+                             authorization_id) != 0) {
+    return -1;
+  }
+  return encode_response(out, err);
+}
+
+int sliver_rportfwd_listeners_encode(sliver_buf_t *out,
+                                     const sliver_rportfwd_listener_t *listeners, size_t count,
+                                     const char *err) {
+  size_t i;
+
+  if (out == NULL) {
+    return -1;
+  }
+  for (i = 0; i < count; ++i) {
+    sliver_buf_t one;
+    int rc;
+    sliver_buf_init(&one);
+    if (rportfwd_listener_body(&one, listeners[i].id, listeners[i].bind_address,
+                               listeners[i].bind_port, listeners[i].forward_address,
+                               listeners[i].forward_port, listeners[i].authorization_id) != 0) {
+      sliver_buf_free(&one);
+      return -1;
+    }
+    rc = sliver_buf_put_bytes(out, 1, one.data, one.len);
+    sliver_buf_free(&one);
+    if (rc != 0) {
+      return -1;
+    }
+  }
+  return encode_response(out, err);
+}
+
+int sliver_tunnel_data_encode_reverse(sliver_buf_t *out, const void *payload,
+                                      size_t payload_len, uint64_t sequence, uint64_t tunnel_id,
+                                      const sliver_rportfwd_info_t *rportfwd) {
+  sliver_buf_t rp;
+
+  if (out == NULL || rportfwd == NULL) {
+    return -1;
+  }
+  if (payload != NULL && payload_len != 0 &&
+      sliver_buf_put_bytes(out, 1, payload, payload_len) != 0) {
+    return -1;
+  }
+  if (sequence != 0 && sliver_buf_put_uint64(out, 3, sequence) != 0) {
+    return -1;
+  }
+  if (sliver_buf_put_bool(out, 6, 1) != 0) {
+    return -1;
+  }
+  sliver_buf_init(&rp);
+  if (rportfwd->port != 0 && sliver_buf_put_uint32(&rp, 1, rportfwd->port) != 0) {
+    goto fail;
+  }
+  if (rportfwd->protocol != 0 && sliver_buf_put_int32(&rp, 2, rportfwd->protocol) != 0) {
+    goto fail;
+  }
+  if (rportfwd->host[0] != '\0' && sliver_buf_put_string(&rp, 3, rportfwd->host) != 0) {
+    goto fail;
+  }
+  if (rportfwd->authorization_id[0] != '\0' &&
+      sliver_buf_put_string(&rp, 4, rportfwd->authorization_id) != 0) {
+    goto fail;
+  }
+  if (rportfwd->tunnel_id != 0 && sliver_buf_put_uint64(&rp, 8, rportfwd->tunnel_id) != 0) {
+    goto fail;
+  }
+  if (sliver_buf_put_bytes(out, 7, rp.data, rp.len) != 0) {
+    goto fail;
+  }
+  sliver_buf_free(&rp);
+  if (sliver_buf_put_uint64(out, 8, tunnel_id) != 0) {
+    return -1;
+  }
+  return 0;
+fail:
+  sliver_buf_free(&rp);
+  return -1;
+}
+
+int sliver_tunnel_close_encode_reverse(sliver_buf_t *out, uint64_t terminal_sequence,
+                                       uint64_t tunnel_id) {
+  if (out == NULL) {
+    return -1;
+  }
+  if (sliver_buf_put_bool(out, 2, 1) != 0) {
+    return -1;
+  }
+  if (terminal_sequence != 0 && sliver_buf_put_uint64(out, 3, terminal_sequence) != 0) {
+    return -1;
+  }
+  /* Go: terminal.Rportfwd = &RPortfwd{} marks it as a reverse tunnel terminal. */
+  if (sliver_buf_put_bytes(out, 7, NULL, 0) != 0) {
+    return -1;
+  }
+  return sliver_buf_put_uint64(out, 8, tunnel_id);
+}

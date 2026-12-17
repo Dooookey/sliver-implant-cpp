@@ -271,7 +271,8 @@ if(IMPLANT_CRYPTO)
     src/rpc/dispatch.c
     src/modes/shell.c
   src/modes/socks.c
-    src/modes/portfwd.c)
+    src/modes/portfwd.c
+    src/modes/rportfwd.c)
   # A beacon artifact never runs the session scheduler, so drop it (and vice
   # versa is blocked today: the ctest beacon_queue selftest needs beacon.c in
   # every build). See docs/refactor/25-handoff.md 闂? F2.

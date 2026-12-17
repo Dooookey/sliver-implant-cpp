@@ -19,6 +19,8 @@
 #include <net/if_dl.h>
 #endif
 #include <errno.h>
+#include <poll.h>
+#include <netinet/tcp.h>
 #include <ifaddrs.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,6 +121,108 @@ sliver_socket_t *sliver_tcp_connect(const char *host, uint16_t port) {
     (void)close(fd);
   }
   return sock;
+}
+
+sliver_socket_t *sliver_tcp_listen(const char *host, uint16_t port) {
+  struct addrinfo hints;
+  struct addrinfo *res = NULL;
+  struct addrinfo *it;
+  char service[8];
+  sliver_socket_t *sock = NULL;
+  int fd = -1;
+  int yes = 1;
+  const char *node = (host != NULL && host[0] != '\0') ? host : NULL;
+
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+  hints.ai_flags = AI_PASSIVE;
+  (void)snprintf(service, sizeof(service), "%u", (unsigned)port);
+  if (getaddrinfo(node, service, &hints, &res) != 0) {
+    return NULL;
+  }
+  for (it = res; it != NULL; it = it->ai_next) {
+    fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+    if (fd < 0) {
+      continue;
+    }
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    if (bind(fd, it->ai_addr, it->ai_addrlen) == 0 && listen(fd, SOMAXCONN) == 0) {
+      sock = (sliver_socket_t *)calloc(1, sizeof(*sock));
+      if (sock != NULL) {
+        sock->fd = fd;
+        fd = -1;
+      }
+      break;
+    }
+    close(fd);
+    fd = -1;
+  }
+  freeaddrinfo(res);
+  if (fd >= 0) {
+    close(fd);
+  }
+  return sock;
+}
+
+sliver_socket_t *sliver_tcp_accept(sliver_socket_t *listener, int timeout_ms) {
+  struct pollfd pfd;
+  int rc;
+  int fd;
+  sliver_socket_t *sock;
+
+  if (listener == NULL) {
+    return NULL;
+  }
+  if (timeout_ms < 0) {
+    timeout_ms = 0;
+  }
+  pfd.fd = listener->fd;
+  pfd.events = POLLIN;
+  pfd.revents = 0;
+  do {
+    rc = poll(&pfd, 1, timeout_ms);
+  } while (rc < 0 && errno == EINTR);
+  if (rc <= 0) {
+    return NULL;
+  }
+  fd = accept(listener->fd, NULL, NULL);
+  if (fd < 0) {
+    return NULL;
+  }
+  sock = (sliver_socket_t *)calloc(1, sizeof(*sock));
+  if (sock == NULL) {
+    close(fd);
+    return NULL;
+  }
+  sock->fd = fd;
+  return sock;
+}
+
+void sliver_socket_set_keepalive(sliver_socket_t *s, int enable, int period_seconds) {
+  int on = enable ? 1 : 0;
+
+  if (s == NULL) {
+    return;
+  }
+  (void)setsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+  if (!enable) {
+    return;
+  }
+  if (period_seconds <= 0) {
+    period_seconds = 30;
+  }
+#if defined(TCP_KEEPIDLE)
+  (void)setsockopt(s->fd, IPPROTO_TCP, TCP_KEEPIDLE, &period_seconds, sizeof(period_seconds));
+  {
+    int interval = 1;
+    (void)setsockopt(s->fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
+    (void)setsockopt(s->fd, IPPROTO_TCP, TCP_KEEPCNT, &interval, sizeof(interval));
+  }
+#elif defined(TCP_KEEPALIVE)
+  (void)setsockopt(s->fd, IPPROTO_TCP, TCP_KEEPALIVE, &period_seconds, sizeof(period_seconds));
+#endif
 }
 
 long sliver_socket_send(sliver_socket_t *s, const void *buf, size_t len) {
