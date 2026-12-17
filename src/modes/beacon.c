@@ -781,8 +781,12 @@ int sliver_beacon_run(const char *argv0) {
   uuid4_generate(instance_id, sizeof(instance_id));
   id = instance_id;
   (void)snprintf(cfg.reg.uuid, sizeof(cfg.reg.uuid), "%s", instance_id);
-  (void)snprintf(cfg.reg.active_c2, sizeof(cfg.reg.active_c2), "mtls://%s:%u", cfg.host,
-                 (unsigned)cfg.port);
+  if (cfg.url != NULL && cfg.url[0] != '\0') {
+    (void)snprintf(cfg.reg.active_c2, sizeof(cfg.reg.active_c2), "%s", cfg.url);
+  } else {
+    (void)snprintf(cfg.reg.active_c2, sizeof(cfg.reg.active_c2), "mtls://%s:%u", cfg.host,
+                   (unsigned)cfg.port);
+  }
   cfg.reg.reconnect_interval = interval_ns;
   next_checkin = interval_ns / 1000000000LL;
 

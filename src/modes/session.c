@@ -308,8 +308,13 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
 
   /* Register: Envelope{Type = MsgRegister, Data = Register}. */
   reg = cfg->reg;
-  (void)snprintf(reg.active_c2, sizeof(reg.active_c2), "mtls://%s:%u", cfg->host,
-                 (unsigned)cfg->port);
+  /* Go: register.ActiveC2 = connection.URL() (the real scheme, e.g. https://h:8443). */
+  if (cfg->url != NULL && cfg->url[0] != '\0') {
+    (void)snprintf(reg.active_c2, sizeof(reg.active_c2), "%s", cfg->url);
+  } else {
+    (void)snprintf(reg.active_c2, sizeof(reg.active_c2), "mtls://%s:%u", cfg->host,
+                   (unsigned)cfg->port);
+  }
   if (sliver_register_encode(&reg_buf, &reg) != 0 ||
       sliver_envelope_encode(&env_buf, 0, SLIVER_MSG_REGISTER, reg_buf.data,
                              reg_buf.len) != 0) {
