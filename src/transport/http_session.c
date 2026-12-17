@@ -1014,6 +1014,8 @@ static int session_flush_locked(sliver_http_session_t *s) {
     rc = conn_read_response(s, (session_conn_t *)s->post_conn, &status, NULL, NULL,
                             &keep_alive);
     if (rc != 0) {
+      LOG_WARN("http-c2: post response read failed (rc=%d, %s)", rc,
+               sliver_http_session_last_error());
       bad = 1;
       break;
     }
@@ -1234,14 +1236,15 @@ int sliver_http_session_send(sliver_http_session_t *s, const void *envelope, siz
   free(request);
 
   now = sliver_now_ms();
-  if (sliver_config_is_beacon() || s->pending_count >= HTTP_SESSION_FLUSH_MAX_FRAMES ||
-      now - s->pending_since_ms >= HTTP_SESSION_FLUSH_WINDOW_MS) {
-    rc = session_flush(s);
-    if (rc > 0) {
-      /* Frames were dropped by a transient failure; the session survives. */
-      LOG_WARN("http-c2: batch dropped, session kept");
-      rc = 0;
-    }
+  (void)now;
+  /* Always flush on the sending thread: it blocks only itself while reading the POST responses,
+   * the poll loop keeps polling (deadlock fix, see the comment in sliver_http_session_recv).
+   * One envelope per POST is also what the Go implant does. */
+  rc = session_flush(s);
+  if (rc > 0) {
+    /* Frames were dropped by a transient failure; the session survives. */
+    LOG_WARN("http-c2: batch dropped, session kept");
+    rc = 0;
   }
   return rc;
 }
@@ -1261,16 +1264,12 @@ int sliver_http_session_recv(sliver_http_session_t *s, sliver_buf_t *env_out) {
     LOG_WARN("http-c2: recv on a session that is not established");
     return -1;
   }
-  /* Anything queued went out before the poll: the poll may carry the answers. */
-  {
-    /* A transient flush failure must not end the session; only a fatal one does. */
-    int frc = session_flush(s);
-    if (frc < 0) {
-      LOG_WARN("http-c2: flush before poll failed (fatal, rc=%d, %s)", frc,
-               sliver_http_session_last_error());
-      return -1; /* the POST channel is gone: the caller must rebuild the session */
-    }
-  }
+  /* Do NOT flush the POST queue here.  The sender thread flushes and reads the POST responses
+   * itself (see sliver_http_session_send).  Flushing from the poll loop made the poll thread block
+   * on a POST response, which deadlocked with the server: the ACK frame's handler takes
+   * tunnel.ToImplantMux while sendSocksDataToImplant holds it waiting for this very session to
+   * poll (server/rpc/rpc-socks.go).  The cycle only ended on timeouts (5 s close / 15 s read)
+   * -> 'implant connection closed' over http(s).  The poll thread must stay free to poll. */
   if (conn_open(s, 1, &s->poll_conn) != 0) {
     LOG_WARN("http-c2: poll connection open failed (%s)", sliver_http_session_last_error());
     return -1;
