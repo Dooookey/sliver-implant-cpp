@@ -6,6 +6,16 @@
 #ifndef SLIVER_LOG_H
 #define SLIVER_LOG_H
 
+/* Build logging switches (SLIVER_DEBUG_LOG / SLIVER_LOG_FILE_PRESENT) come from the generated
+ * config header.  Only a few core TUs included it, so in a Release --debug-file build every LOG_*
+ * in the other TUs (socks, http, session, ...) compiled to a no-op and only the startup line showed
+ * up in the log file.  Pull it in here (guarded: test builds may not have the generated header). */
+#if !defined(SLIVER_BUILD_CONFIG_H) && defined(__has_include)
+#if __has_include("implant_build_config.h")
+#include "implant_build_config.h"
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

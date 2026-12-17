@@ -1258,6 +1258,7 @@ int sliver_http_session_recv(sliver_http_session_t *s, sliver_buf_t *env_out) {
   }
   sliver_buf_init(env_out);
   if (s == NULL || !s->established) {
+    LOG_WARN("http-c2: recv on a session that is not established");
     return -1;
   }
   /* Anything queued went out before the poll: the poll may carry the answers. */
@@ -1265,21 +1266,26 @@ int sliver_http_session_recv(sliver_http_session_t *s, sliver_buf_t *env_out) {
     /* A transient flush failure must not end the session; only a fatal one does. */
     int frc = session_flush(s);
     if (frc < 0) {
+      LOG_WARN("http-c2: flush before poll failed (fatal, rc=%d, %s)", frc,
+               sliver_http_session_last_error());
       return -1; /* the POST channel is gone: the caller must rebuild the session */
     }
   }
   if (conn_open(s, 1, &s->poll_conn) != 0) {
+    LOG_WARN("http-c2: poll connection open failed (%s)", sliver_http_session_last_error());
     return -1;
   }
   {
     unsigned char *request = NULL;
     size_t request_len = 0;
     if (request_build(s, "GET", NULL, 0, 1, &request, &request_len) != 0) {
+      LOG_WARN("http-c2: poll request build failed");
       return -1;
     }
     rc = conn_write_all((session_conn_t *)s->poll_conn, request, request_len);
     free(request);
     if (rc != 0) {
+      LOG_WARN("http-c2: poll request write failed (%s)", sliver_http_session_last_error());
       conn_release(&s->poll_conn);
       return -1;
     }
@@ -1296,6 +1302,7 @@ int sliver_http_session_recv(sliver_http_session_t *s, sliver_buf_t *env_out) {
   }
   if (rc < 0) {
     /* EOF or a hard error: this connection cannot be reused. */
+    LOG_WARN("http-c2: poll response read failed (%s)", sliver_http_session_last_error());
     conn_release(&s->poll_conn);
     return -1;
   }

@@ -358,6 +358,10 @@ int sliver_session_run(const sliver_session_config_t *cfg) {
         rc = -1;
         break;
       }
+      /* A dead http session answers the poll with a non-envelope body (or nothing usable), which
+       * recv reports immediately: without a short pause that turns into a 100% CPU poll spin
+       * (observed after 'implant connection closed' until the 60s reconnect). */
+      sliver_sleep_ms(10);
       continue;
     }
     if (sliver_envelope_decode(env_buf.data, env_buf.len, &envelope) != 0) {
