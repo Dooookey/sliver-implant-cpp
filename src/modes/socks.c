@@ -46,6 +46,8 @@ typedef struct {
   uint64_t inbound_consumed; /* next inbound data sequence (frames we consumed) */
   uint64_t inbound_ack_sent;
   sliver_cond_t *flow_cond;  /* wakes a sender blocked on the V1 send window */
+  int reader_running;        /* the reader thread owns t->sock; it closes it on exit */
+  int closing;               /* release requested; slot waits for the reader to clean up */
 } socks_tunnel_t;
 
 typedef struct {
@@ -60,7 +62,7 @@ void sliver_socks_set_sender(sliver_shell_send_fn fn) { g_socks_send = fn; }
 static socks_tunnel_t *socks_find(uint64_t id) {
   size_t i;
   for (i = 0; i < SLIVER_SOCKS_MAX_TUNNELS; ++i) {
-    if (g_socks[i].used && g_socks[i].id == id) {
+    if (g_socks[i].used && !g_socks[i].closing && g_socks[i].id == id) {
       return &g_socks[i];
     }
   }
@@ -87,24 +89,43 @@ static socks_tunnel_t *socks_alloc(uint64_t id) {
   return NULL;
 }
 
+/* Requires nothing; callers may hold no lock. The reader thread owns t->sock while
+ * reader_running is set: release only marks stop/closing, wakes the window waiters and
+ * shutdown()s the socket (wakes a blocked recv). The reader closes the socket and clears the
+ * slot when it exits, so a fast close can no longer free the socket under the reader
+ * (the old code closed/freed t->sock here while socks_reader was inside recv -> crash). */
 static void socks_release(socks_tunnel_t *t) {
-  if (t == NULL || !t->used) {
+  if (t == NULL) {
     return;
   }
-  /* Keep `used`/`stop`/`id` meaningful: the reader thread still reads them while it unwinds, and
-   * clearing them made it emit a CloseConn frame for tunnel 0. */
   if (t->lock != NULL) {
     sliver_mutex_lock(t->lock);
   }
-  t->stop = 1;
-  if (t->flow_cond != NULL) {
-    sliver_cond_broadcast(t->flow_cond); /* wake a sender waiting on the V1 window */
+  if (!t->used || t->closing) {
+    if (t->lock != NULL) {
+      sliver_mutex_unlock(t->lock);
+    }
+    return;
   }
+  t->stop = 1;
+  t->closing = 1;
+  if (t->flow_cond != NULL) {
+    sliver_cond_broadcast(t->flow_cond);
+  }
+  if (t->reader_running) {
+    if (t->sock != NULL) {
+      sliver_socket_shutdown(t->sock); /* only wakes the reader; it closes the socket itself */
+    }
+    if (t->lock != NULL) {
+      sliver_mutex_unlock(t->lock);
+    }
+    return;
+  }
+  /* No reader thread (handshake stage or start failure): clean up here. */
   if (t->sock != NULL) {
     sliver_socket_close(t->sock);
     t->sock = NULL;
   }
-  /* t->lock and t->flow_cond stay allocated for this slot (see socks_alloc). */
   t->state = SOCKS_STATE_GREETING;
   t->hs_len = 0;
   t->sequence = 0;
@@ -114,6 +135,8 @@ static void socks_release(socks_tunnel_t *t) {
   t->inbound_ack_sent = 0;
   t->want_user[0] = '\0';
   t->want_pass[0] = '\0';
+  t->stop = 0;
+  t->closing = 0;
   t->used = 0;
   if (t->lock != NULL) {
     sliver_mutex_unlock(t->lock);
@@ -204,15 +227,31 @@ static void socks_reader(void *arg) {
   socks_reader_arg_t *r = (socks_reader_arg_t *)arg;
   socks_tunnel_t *t = r->tunnel;
   uint64_t tunnel_id = t->id;
+  sliver_socket_t *sock;
   char buf[SLIVER_SOCKS_READ_CHUNK];
   long n;
+  int stop;
 
   free(r);
+  if (t->lock != NULL) {
+    sliver_mutex_lock(t->lock);
+  }
+  sock = t->sock; /* this thread owns the socket while reader_running */
+  if (t->lock != NULL) {
+    sliver_mutex_unlock(t->lock);
+  }
   for (;;) {
-    if (t->stop || t->sock == NULL) {
+    if (t->lock != NULL) {
+      sliver_mutex_lock(t->lock);
+    }
+    stop = t->stop;
+    if (t->lock != NULL) {
+      sliver_mutex_unlock(t->lock);
+    }
+    if (stop || sock == NULL) {
       break;
     }
-    n = sliver_socket_recv(t->sock, buf, sizeof(buf));
+    n = sliver_socket_recv(sock, buf, sizeof(buf));
     if (n <= 0) {
       break; /* timeout, EOF or a dead socket */
     }
@@ -220,7 +259,14 @@ static void socks_reader(void *arg) {
       break;
     }
   }
-  if (!t->stop) {
+  if (t->lock != NULL) {
+    sliver_mutex_lock(t->lock);
+  }
+  stop = t->stop;
+  if (t->lock != NULL) {
+    sliver_mutex_unlock(t->lock);
+  }
+  if (!stop) {
     if (t->flow_enabled && t->inbound_consumed > t->inbound_ack_sent) {
       if (socks_send_ack(t, t->inbound_consumed) == 0) {
         t->inbound_ack_sent = t->inbound_consumed;
@@ -228,7 +274,30 @@ static void socks_reader(void *arg) {
     }
     (void)socks_send_frame(t, NULL, 0, 1);
     LOG_INFO("socks: tunnel %llu relay finished", (unsigned long long)tunnel_id);
-    socks_release(t);
+  }
+  /* The reader thread owns the socket and the slot until it exits. */
+  if (t->lock != NULL) {
+    sliver_mutex_lock(t->lock);
+  }
+  if (sock != NULL) {
+    sliver_socket_close(sock);
+  }
+  t->sock = NULL;
+  t->state = SOCKS_STATE_GREETING;
+  t->hs_len = 0;
+  t->sequence = 0;
+  t->flow_enabled = 0;
+  t->outbound_ack = 0;
+  t->inbound_consumed = 0;
+  t->inbound_ack_sent = 0;
+  t->want_user[0] = '\0';
+  t->want_pass[0] = '\0';
+  t->stop = 0;
+  t->closing = 0;
+  t->reader_running = 0;
+  t->used = 0;
+  if (t->lock != NULL) {
+    sliver_mutex_unlock(t->lock);
   }
 }
 
@@ -286,8 +355,10 @@ static int socks_start_relay(socks_tunnel_t *t, const char *host, uint16_t port)
     return -1;
   }
   arg->tunnel = t;
+  t->reader_running = 1; /* from here on the reader thread owns t->sock */
   thread = sliver_thread_create(socks_reader, arg);
   if (thread == NULL) {
+    t->reader_running = 0;
     free(arg);
     socks_release(t);
     LOG_WARN("socks: cannot start the relay thread for tunnel %llu", (unsigned long long)t->id);
