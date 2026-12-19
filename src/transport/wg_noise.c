@@ -421,10 +421,10 @@ int sliver_wg_handshake_consume_response(sliver_wg_session_t *s, const uint8_t *
     return -1;
   }
   memset(nonce, 0, sizeof(nonce));
-  if (sliver_chachapoly_open(key, nonce, hash, 32, msg + 60, 16, empty_plain) != 0) {
+  if (sliver_chachapoly_open(key, nonce, hash, 32, msg + 44, 16, empty_plain) != 0) {
     return -1;
   }
-  if (wg_mix_hash(hash, msg + 60, 16) != 0) {
+  if (wg_mix_hash(hash, msg + 44, 16) != 0) {
     return -1;
   }
 

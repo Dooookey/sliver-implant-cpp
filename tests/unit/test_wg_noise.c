@@ -64,9 +64,9 @@ static const char *INIT_MSG =
     "fdb9f4f136774cad7bf78a8957711b230f3c3a0fd708de5c1efbf526b482f35f2d6def761a92052d5ee3d31e"
     "a200000000000000000000000000000000";
 static const char *RESP_MSG =
-    "020000008877665544332211dc2cca31e8e43bbd91dff7e475cca3347eb478107d5bd765aba4ae4a30c35d44"
-    "000000000000000000000000000000003e0005517640f597be66b23107d6b6dd56c985bea6d929c2a872cda8"
-    "cf4a52b8";
+    "020000008877665544332211dc2cca31e8e43bbd91dff7e475cca3347eb478107d5bd765aba4ae4a"
+    "30c35d443e0005517640f597be66b23107d6b6dd6e86856d64a2be75d66a608fd4b73a2e00000000"
+    "000000000000000000000000";
 static const char *SEND_KEY = "0e4cbdd40f44bdf304bb28a2e562dfba1c8d74617cfd79953ca6d791dd02619b";
 static const char *RECV_KEY = "a1025fe6dc32bae133ebaae7445202fa54b7e11e499abfaf70d6a161aa7f667c";
 static const char *T_SEND_PKT =
@@ -176,7 +176,7 @@ int main(void) {
 
   /* Tampered response: reject, state stays "initiation created". */
   memcpy(tampered, resp_msg, sizeof(tampered));
-  tampered[70] ^= 0x01;
+  tampered[50] ^= 0x01; /* inside the encrypted empty field (offset 44..60) */
   if (sliver_wg_handshake_initiate_det(&s, init_eph, ts, 0x11223344u, init_msg) == 0) {
     check(sliver_wg_handshake_consume_response(&s, tampered, sizeof(tampered)) == -1,
           "tampered response is rejected");

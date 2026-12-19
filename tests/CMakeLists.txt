@@ -67,6 +67,10 @@ if(IMPLANT_CRYPTO)
   target_link_libraries(test_wg_device PRIVATE sliver_core)
   sliver_apply_warnings(test_wg_device)
   add_test(NAME wg_device COMMAND test_wg_device)
+  # Manual diagnostics harness for the wg:// bootstrap (needs a running server wg listener).
+  add_executable(test_wg_bootstrap unit/test_wg_bootstrap.c)
+  target_link_libraries(test_wg_bootstrap PRIVATE sliver_core)
+  sliver_apply_warnings(test_wg_bootstrap)
 
   add_executable(test_tar unit/test_tar.c)
 target_link_libraries(test_tar PRIVATE sliver_core)

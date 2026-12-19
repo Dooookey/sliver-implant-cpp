@@ -172,14 +172,14 @@ func createResponse(st *state, respPriv, respPub [32]byte, initEph []byte, initS
 	chain, tau, key := kdf3(chain, psk[:])
 	hash = mixHash(hash, tau[:])
 	emptyCT := seal(key, [12]byte{}, nil, hash[:])
-	copy(msg[60:76], emptyCT)
+	copy(msg[44:60], emptyCT)
 	hash = mixHash(hash, emptyCT)
 
 	// MAC1 over the first 60 bytes, keyed by the initiator's static public key.
 	k := blake2s.Sum256(append([]byte(WGLabelMAC1), initStatic...))
 	mac, _ := blake2s.New128(k[:])
 	mac.Write(msg[:60])
-	copy(msg[76:92], mac.Sum(nil))
+	copy(msg[60:76], mac.Sum(nil))
 
 	rRecv, rSend := kdf2(chain, nil) // responder: recv = t0 (initiator send), send = t1
 	st.recvKey = rRecv

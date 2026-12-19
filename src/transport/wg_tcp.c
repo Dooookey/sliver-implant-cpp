@@ -238,7 +238,7 @@ static void tcp_handle_packet(sliver_wg_tcp_t *t, const uint8_t *buf, size_t ple
   if (ihl < 20 || total < ihl + 20 || total > plen || buf[9] != 6) {
     return;
   }
-  if (get_be32(buf + 12) != t->local_ip || get_be32(buf + 16) != t->remote_ip) {
+  if (get_be32(buf + 12) != t->remote_ip || get_be32(buf + 16) != t->local_ip) {
     return;
   }
   tcp = buf + ihl;
