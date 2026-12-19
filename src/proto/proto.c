@@ -1546,88 +1546,132 @@ int sliver_grep_req_decode(const void *data, size_t len, char *pattern, size_t p
   return rc == 1 ? 0 : -1;
 }
 
-/* Grep{Results=1 map<string, GrepResultsForFile{FileResults=1, IsBinary=2}>, ...}.
- * GrepResult{LineNumber=1, Line=3, LinesBefore=4, LinesAfter=5}. */
+/* GrepResult{LineNumber=1, Positions=2 repeated GrepLinePosition{Start=1,End=2}, Line=3,
+ * LinesBefore=4 repeated string, LinesAfter=5 repeated string}; appends it to `per_file` as
+ * field 1 of GrepResultsForFile. */
+static int grep_encode_result(sliver_buf_t *per_file, const sliver_grep_hit_t *h) {
+  sliver_buf_t msg;
+  int i;
+  int npos = 0;
+
+  sliver_buf_init(&msg);
+  if (sliver_buf_put_int64(&msg, 1, h->line_number) != 0) {
+    sliver_buf_free(&msg);
+    return -1;
+  }
+  if (h->position_count > 0 && h->positions_start != NULL && h->positions_end != NULL) {
+    for (i = 0; i < h->position_count; ++i) {
+      sliver_buf_t pos;
+      int ok;
+      sliver_buf_init(&pos);
+      ok = sliver_buf_put_int64(&pos, 1, (int64_t)h->positions_start[i]) == 0 &&
+           sliver_buf_put_int64(&pos, 2, (int64_t)h->positions_end[i]) == 0 &&
+           sliver_buf_put_bytes(&msg, 2, pos.data, pos.len) == 0;
+      sliver_buf_free(&pos);
+      if (!ok) {
+        sliver_buf_free(&msg);
+        return -1;
+      }
+      npos++;
+    }
+  } else if (h->match_start >= 0 && h->match_end > h->match_start) {
+    sliver_buf_t pos;
+    int ok;
+    sliver_buf_init(&pos);
+    ok = sliver_buf_put_int64(&pos, 1, (int64_t)h->match_start) == 0 &&
+         sliver_buf_put_int64(&pos, 2, (int64_t)h->match_end) == 0 &&
+         sliver_buf_put_bytes(&msg, 2, pos.data, pos.len) == 0;
+    sliver_buf_free(&pos);
+    if (!ok) {
+      sliver_buf_free(&msg);
+      return -1;
+    }
+    npos++;
+  }
+  (void)npos;
+  if (sliver_buf_put_string(&msg, 3, h->line != NULL ? h->line : "") != 0) {
+    sliver_buf_free(&msg);
+    return -1;
+  }
+  for (i = 0; i < h->before_count && i < 3; ++i) {
+    if (h->before[i] != NULL && sliver_buf_put_string(&msg, 4, h->before[i]) != 0) {
+      sliver_buf_free(&msg);
+      return -1;
+    }
+  }
+  for (i = 0; i < h->after_count && i < 3; ++i) {
+    if (h->after[i] != NULL && sliver_buf_put_string(&msg, 5, h->after[i]) != 0) {
+      sliver_buf_free(&msg);
+      return -1;
+    }
+  }
+  if (sliver_buf_put_tag(per_file, 1, 2) != 0 || sliver_buf_put_varint(per_file, msg.len) != 0 ||
+      sliver_buf_append(per_file, msg.data, msg.len) != 0) {
+    sliver_buf_free(&msg);
+    return -1;
+  }
+  sliver_buf_free(&msg);
+  return 0;
+}
+
+/* Grep{Results=1 map<string, GrepResultsForFile{FileResults=1, IsBinary=2}>, SearchPathAbsolute=2,
+ * Response=9}. One file (kept for callers that only pass a single file path). */
 int sliver_grep_encode(sliver_buf_t *out, const char *abs_path, const char *file,
                        const sliver_grep_hit_t *hits, int count, const char *err) {
-  sliver_buf_t results;
-  sliver_buf_t per_file;
-  int i;
+  sliver_grep_file_result_t one;
+  const char *files[1];
+
+  one.hits = hits;
+  one.count = count;
+  one.is_binary = 0;
+  files[0] = file != NULL ? file : "";
+  return sliver_grep_encode_files(out, abs_path, files, &one, 1, err);
+}
+
+int sliver_grep_encode_files(sliver_buf_t *out, const char *abs_path,
+                             const char *const *files, const sliver_grep_file_result_t *results,
+                             size_t file_count, const char *err) {
+  size_t k;
 
   if (out == NULL) {
     return -1;
   }
-  sliver_buf_init(&per_file);
-  for (i = 0; i < count; ++i) {
-    sliver_buf_t msg;
+  for (k = 0; k < file_count; ++k) {
+    sliver_buf_t per_file;
+    sliver_buf_t entry;
+    const sliver_grep_hit_t *hits = results[k].hits;
+    int i;
 
-    sliver_buf_init(&msg);
-    if (sliver_buf_put_int64(&msg, 1, hits[i].line_number) != 0) {
-      sliver_buf_free(&msg);
-      sliver_buf_free(&per_file);
-      return -1;
-    }
-    {
-      int j;
-      if (hits[i].match_start >= 0 && hits[i].match_end > hits[i].match_start) {
-        sliver_buf_t pos;
-        int ok;
-        sliver_buf_init(&pos);
-        ok = sliver_buf_put_int64(&pos, 1, (int64_t)hits[i].match_start) == 0 &&
-             sliver_buf_put_int64(&pos, 2, (int64_t)hits[i].match_end) == 0 &&
-             sliver_buf_put_bytes(&msg, 2, pos.data, pos.len) == 0;
-        sliver_buf_free(&pos);
-        if (!ok) {
-          sliver_buf_free(&msg);
-          sliver_buf_free(&per_file);
-          return -1;
-        }
-      }
-      if (sliver_buf_put_string(&msg, 3, hits[i].line) != 0) {
-        sliver_buf_free(&msg);
+    sliver_buf_init(&per_file);
+    for (i = 0; i < results[k].count; ++i) {
+      if (grep_encode_result(&per_file, &hits[i]) != 0) {
         sliver_buf_free(&per_file);
         return -1;
       }
-      for (j = 0; j < hits[i].before_count && j < 3; ++j) {
-        if (hits[i].before[j] != NULL && sliver_buf_put_string(&msg, 4, hits[i].before[j]) != 0) {
-          sliver_buf_free(&msg);
-          sliver_buf_free(&per_file);
-          return -1;
-        }
-      }
-      for (j = 0; j < hits[i].after_count && j < 3; ++j) {
-        if (hits[i].after[j] != NULL && sliver_buf_put_string(&msg, 5, hits[i].after[j]) != 0) {
-          sliver_buf_free(&msg);
-          sliver_buf_free(&per_file);
-          return -1;
-        }
+    }
+    if (results[k].is_binary) {
+      /* IsBinary=2 (bool) */
+      if (sliver_buf_put_tag(&per_file, 2, 0) != 0 || sliver_buf_put_varint(&per_file, 1) != 0) {
+        sliver_buf_free(&per_file);
+        return -1;
       }
     }
-    if (sliver_buf_put_tag(&per_file, 1, 2) != 0 || sliver_buf_put_varint(&per_file, msg.len) != 0 ||
-        sliver_buf_append(&per_file, msg.data, msg.len) != 0) {
-      sliver_buf_free(&msg);
+    sliver_buf_init(&entry);
+    if (sliver_buf_put_string(&entry, 1, files[k] != NULL ? files[k] : "") != 0 ||
+        sliver_buf_put_tag(&entry, 2, 2) != 0 || sliver_buf_put_varint(&entry, per_file.len) != 0 ||
+        sliver_buf_append(&entry, per_file.data, per_file.len) != 0) {
+      sliver_buf_free(&entry);
       sliver_buf_free(&per_file);
       return -1;
     }
-    sliver_buf_free(&msg);
-  }
-  sliver_buf_init(&results);
-  if (sliver_buf_put_string(&results, 1, file != NULL ? file : "") != 0 ||
-      sliver_buf_put_tag(&results, 2, 2) != 0 ||
-      sliver_buf_put_varint(&results, per_file.len) != 0 ||
-      sliver_buf_append(&results, per_file.data, per_file.len) != 0) {
     sliver_buf_free(&per_file);
-    sliver_buf_free(&results);
-    return -1;
+    if (sliver_buf_put_tag(out, 1, 2) != 0 || sliver_buf_put_varint(out, entry.len) != 0 ||
+        sliver_buf_append(out, entry.data, entry.len) != 0) {
+      sliver_buf_free(&entry);
+      return -1;
+    }
+    sliver_buf_free(&entry);
   }
-  if (sliver_buf_put_tag(out, 1, 2) != 0 || sliver_buf_put_varint(out, results.len) != 0 ||
-      sliver_buf_append(out, results.data, results.len) != 0) {
-    sliver_buf_free(&per_file);
-    sliver_buf_free(&results);
-    return -1;
-  }
-  sliver_buf_free(&per_file);
-  sliver_buf_free(&results);
   if (abs_path != NULL && abs_path[0] != 0 && sliver_buf_put_string(out, 2, abs_path) != 0) {
     return -1;
   }

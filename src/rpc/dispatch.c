@@ -29,6 +29,7 @@
 #include "sliver/inject.h"
 #include "sliver/ext.h"
 #include "sliver/extfiles.h"
+#include "sliver/regex.h"
 
 /* Largest argument blob a caller may hand an extension. */
 #define EXT_ARGS_MAX (64u * 1024u)
@@ -1366,85 +1367,393 @@ static int handle_execute_children(const sliver_envelope_t *req, sliver_buf_t *o
 /* --- make-token / getsystem -------------------------------------------- */
 
 
-/* --- grep v2: recursive walk + context lines ---------------------------- */
+/* --- grep: Go-regexp matching, file/directory walk, context lines -------- */
+#define GREP_LINE_MAX 1024
+#define GREP_MAX_POS 16
+#define GREP_MAX_FILES 128
+#define GREP_MAX_HITS_PER_FILE 128
+#define GREP_MAX_TOTAL_HITS 1024
+#define GREP_WALK_MAX_DEPTH 16
+
 typedef struct {
   int64_t line_number;
-  char line[512];
-  char before[3][512];
+  char line[GREP_LINE_MAX];
+  char before[3][GREP_LINE_MAX];
   int before_count;
-  char after[3][512];
+  char after[3][GREP_LINE_MAX];
   int after_count;
+  int32_t pos_start[GREP_MAX_POS];
+  int32_t pos_end[GREP_MAX_POS];
+  int pos_count;
+} grep_hit_t;
+
+typedef struct {
+  char *path;
+  grep_hit_t *hits;
+  int count;
+  int cap;
+  int is_binary;
+} grep_file_t;
+
+typedef struct {
+  const sliver_regex_t *re;
+  int recursive;
+  int before;
+  int after;
+  grep_file_t *files;
+  int file_count;
+  int file_cap;
+  int total_hits;
 } grep_ctx_t;
 
-static int grep_match_line(const char *line, const char *pattern) {
-  return strstr(line, pattern) != NULL;
+static char *grep_strdup(const char *s) {
+  size_t n;
+  char *p;
+  if (s == NULL) {
+    return NULL;
+  }
+  n = strlen(s) + 1;
+  p = (char *)malloc(n);
+  if (p != NULL) {
+    memcpy(p, s, n);
+  }
+  return p;
 }
 
-/* Reads one file, collecting matches with LinesBefore/LinesAfter context. */
-static int grep_file_ctx(const char *path, const char *pattern, int before, int after,
-                         grep_ctx_t *hits, int max) {
-  FILE *f;
-  char ring[8][512];
+/* Go's bufio.Scanner marks a file binary when a line is not valid UTF-8. */
+static int grep_utf8_valid(const unsigned char *s, size_t n) {
+  size_t i = 0;
+  while (i < n) {
+    unsigned char c = s[i];
+    size_t need;
+    unsigned int cp;
+    size_t k;
+    if (c < 0x80) {
+      i++;
+      continue;
+    }
+    if ((c & 0xE0) == 0xC0) {
+      need = 1;
+      cp = c & 0x1F;
+    } else if ((c & 0xF0) == 0xE0) {
+      need = 2;
+      cp = c & 0x0F;
+    } else if ((c & 0xF8) == 0xF0) {
+      need = 3;
+      cp = c & 0x07;
+    } else {
+      return 0;
+    }
+    if (i + need >= n + 1) {
+      return 0;
+    }
+    for (k = 1; k <= need; ++k) {
+      if (i + k >= n || (s[i + k] & 0xC0) != 0x80) {
+        return 0;
+      }
+      cp = (cp << 6) | (unsigned int)(s[i + k] & 0x3F);
+    }
+    if (need == 1 && cp < 0x80) return 0;
+    if (need == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) return 0;
+    if (need == 3 && (cp < 0x10000 || cp > 0x10FFFF)) return 0;
+    i += need + 1;
+  }
+  return 1;
+}
+
+static grep_file_t *grep_add_file(grep_ctx_t *g, const char *path) {
+  grep_file_t *f;
+  if (g->file_count >= GREP_MAX_FILES) {
+    return NULL;
+  }
+  if (g->file_count == g->file_cap) {
+    int ncap = g->file_cap == 0 ? 8 : g->file_cap * 2;
+    grep_file_t *nf = (grep_file_t *)realloc(g->files, sizeof(grep_file_t) * (size_t)ncap);
+    if (nf == NULL) {
+      return NULL;
+    }
+    g->files = nf;
+    g->file_cap = ncap;
+  }
+  f = &g->files[g->file_count++];
+  memset(f, 0, sizeof(*f));
+  f->path = grep_strdup(path);
+  if (f->path == NULL) {
+    g->file_count--;
+    return NULL;
+  }
+  return f;
+}
+
+static grep_hit_t *grep_add_hit(grep_ctx_t *g, grep_file_t *f) {
+  grep_hit_t *h;
+  if (g->total_hits >= GREP_MAX_TOTAL_HITS || f->count >= GREP_MAX_HITS_PER_FILE) {
+    return NULL;
+  }
+  if (f->count == f->cap) {
+    int ncap = f->cap == 0 ? 4 : f->cap * 2;
+    grep_hit_t *nh;
+    if (ncap > GREP_MAX_HITS_PER_FILE) {
+      ncap = GREP_MAX_HITS_PER_FILE;
+    }
+    nh = (grep_hit_t *)realloc(f->hits, sizeof(grep_hit_t) * (size_t)ncap);
+    if (nh == NULL) {
+      return NULL;
+    }
+    f->hits = nh;
+    f->cap = ncap;
+  }
+  h = &f->hits[f->count++];
+  memset(h, 0, sizeof(*h));
+  g->total_hits++;
+  return h;
+}
+
+static void grep_search_file(grep_ctx_t *g, const char *path) {
+  FILE *fp;
+  grep_file_t *f;
+  char line[GREP_LINE_MAX];
+  char ring[3][GREP_LINE_MAX];
   int ring_count = 0;
   int ring_pos = 0;
-  char line[512];
   int64_t number = 0;
-  int count = 0;
-  int i;
+  int pend_idx[GREP_MAX_POS * 8];
+  int pend_remain[GREP_MAX_POS * 8];
+  int pend_count = 0;
+  int pi;
 
-  f = fopen(path, "rb");
-  if (f == NULL) {
-    return -1;
+  fp = fopen(path, "rb");
+  if (fp == NULL) {
+    /* Go's searchPathForPattern keeps unreadable files as a single result with LineNumber -1
+     * and the error text as Line. */
+    f = grep_add_file(g, path);
+    if (f != NULL) {
+      grep_hit_t *h = grep_add_hit(g, f);
+      if (h != NULL) {
+        h->line_number = -1;
+        (void)snprintf(h->line, sizeof(h->line), "open %s: cannot read file", path);
+      }
+    }
+    return;
   }
-  while (fgets(line, sizeof(line), f) != NULL) {
+  f = grep_add_file(g, path);
+  if (f == NULL) {
+    (void)fclose(fp);
+    return;
+  }
+  while (fgets(line, sizeof(line), fp) != NULL) {
     size_t n = strlen(line);
+    int text_ok;
+    int line_matched = 0;
+    int matches = 0;
+    int32_t ps[GREP_MAX_POS];
+    int32_t pe[GREP_MAX_POS];
+    size_t pos = 0;
+
     number++;
     while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) {
       line[--n] = 0;
     }
-    if (grep_match_line(line, pattern) && count < max) {
-      grep_ctx_t *h = &hits[count];
-      memset(h, 0, sizeof(*h));
-      h->line_number = number;
-      (void)snprintf(h->line, sizeof(h->line), "%s", line);
-      for (i = 0; i < before && i < ring_count; ++i) {
-        int idx = (ring_pos - 1 - i + 8) % 8;
-        (void)snprintf(h->before[h->before_count++], 512, "%s", ring[idx]);
+    text_ok = grep_utf8_valid((const unsigned char *)line, n);
+    if (!text_ok) {
+      f->is_binary = 1;
+    }
+
+    /* Lines that follow a match feed the pending hits' LinesAfter (like Go: this happens before
+     * the current line is matched, so a following matching line is also context). */
+    for (pi = 0; pi < pend_count;) {
+      grep_hit_t *ph = &f->hits[pend_idx[pi]];
+      if (g->after > 0 && text_ok && ph->after_count < g->after && ph->after_count < 3) {
+        (void)snprintf(ph->after[ph->after_count], sizeof(ph->after[0]), "%s", line);
+        ph->after_count++;
       }
-      /* reverse so the oldest line comes first */
-      for (i = 0; i < h->before_count / 2; ++i) {
-        char tmp[512];
-        memcpy(tmp, h->before[i], sizeof(tmp));
-        memcpy(h->before[i], h->before[h->before_count - 1 - i], sizeof(tmp));
-        memcpy(h->before[h->before_count - 1 - i], tmp, sizeof(tmp));
-      }
-      count++;
-    } else if (count > 0 && after > 0) {
-      grep_ctx_t *h = &hits[count - 1];
-      if (h->after_count < after && h->after_count < 3) {
-        (void)snprintf(h->after[h->after_count++], 512, "%s", line);
+      pend_remain[pi]--;
+      if (pend_remain[pi] <= 0) {
+        pend_idx[pi] = pend_idx[pend_count - 1];
+        pend_remain[pi] = pend_remain[pend_count - 1];
+        pend_count--;
+      } else {
+        pi++;
       }
     }
+
+    /* FindAllStringIndex: successive non-overlapping matches on the line. */
+    if (g->re != NULL) {
+      while (pos <= n && matches < GREP_MAX_POS) {
+        size_t ms = 0;
+        size_t me = 0;
+        int r = sliver_regex_search(g->re, line, n, pos, &ms, &me);
+        if (r != 1) {
+          break;
+        }
+        line_matched = 1;
+        if (text_ok) {
+          ps[matches] = (int32_t)ms;
+          pe[matches] = (int32_t)me;
+          matches++;
+        }
+        if (me > ms) {
+          pos = me;
+        } else {
+          pos = ms + 1;
+        }
+      }
+    }
+
+    if (line_matched) {
+      grep_hit_t *h = grep_add_hit(g, f);
+      if (h != NULL) {
+        int i;
+        h->line_number = number;
+        if (text_ok) {
+          (void)snprintf(h->line, sizeof(h->line), "%s", line);
+          h->pos_count = matches;
+          for (i = 0; i < matches; ++i) {
+            h->pos_start[i] = ps[i];
+            h->pos_end[i] = pe[i];
+          }
+          h->before_count = g->before < ring_count ? g->before : ring_count;
+          if (h->before_count > 3) {
+            h->before_count = 3;
+          }
+          for (i = 0; i < h->before_count; ++i) {
+            int idx = (ring_pos - h->before_count + i + 3 * 4) % 3;
+            (void)snprintf(h->before[i], sizeof(h->before[0]), "%s", ring[idx]);
+          }
+          if (g->after > 0 && pend_count < (int)(sizeof(pend_idx) / sizeof(pend_idx[0]))) {
+            pend_idx[pend_count] = f->count - 1;
+            pend_remain[pend_count] = g->after;
+            pend_count++;
+          }
+        }
+      }
+    }
+
     (void)snprintf(ring[ring_pos], sizeof(ring[0]), "%s", line);
-    ring_pos = (ring_pos + 1) % 8;
-    if (ring_count < 8) {
+    ring_pos = (ring_pos + 1) % 3;
+    if (ring_count < 3) {
       ring_count++;
     }
   }
-  (void)fclose(f);
-  return count;
+  (void)fclose(fp);
+  (void)ring_count;
 }
 
-static int handle_grep_v2(const sliver_envelope_t *req, sliver_buf_t *out) {
-  char pattern[256];
-  char path[512];
+typedef struct {
+  grep_ctx_t *g;
+  const char *dir;
+  const char *filter;
+  int depth;
+} grep_walk_t;
+
+static int grep_join_path(const char *dir, const char *name, char *out, size_t cap) {
+  size_t dl = strlen(dir);
+  if (dl == 0) {
+    return snprintf(out, cap, "%s", name) >= (int)cap ? -1 : 0;
+  }
+  if (dir[dl - 1] == '/' || dir[dl - 1] == '\\') {
+    return snprintf(out, cap, "%s%s", dir, name) >= (int)cap ? -1 : 0;
+  }
+  return snprintf(out, cap, "%s/%s", dir, name) >= (int)cap ? -1 : 0;
+}
+
+static int grep_entry_cb(const sliver_dir_entry_t *e, void *vctx) {
+  grep_walk_t *w = (grep_walk_t *)vctx;
+  grep_ctx_t *g = w->g;
+  char full[GREP_LINE_MAX + 300];
+
+  if (strcmp(e->name, ".") == 0 || strcmp(e->name, "..") == 0) {
+    return 0;
+  }
+  if (grep_join_path(w->dir, e->name, full, sizeof(full)) != 0) {
+    return 0;
+  }
+  if (e->is_dir) {
+    if (g->recursive && w->depth < GREP_WALK_MAX_DEPTH && e->link[0] == 0) {
+      grep_walk_t sub;
+      sub.g = g;
+      sub.dir = full;
+      sub.filter = w->filter;
+      sub.depth = w->depth + 1;
+      (void)sliver_fs_list(full, grep_entry_cb, &sub);
+    }
+    return 0;
+  }
+  if (w->filter[0] != 0 && sliver_path_match(w->filter, e->name) != 1) {
+    return 0;
+  }
+  grep_search_file(g, full);
+  return 0;
+}
+
+static void grep_walk_dir(grep_ctx_t *g, const char *dir, const char *filter) {
+  grep_walk_t w;
+  w.g = g;
+  w.dir = dir;
+  w.filter = filter != NULL ? filter : "";
+  w.depth = 0;
+  (void)sliver_fs_list(dir, grep_entry_cb, &w);
+}
+
+/* Runs the grep for `path`: a file, a directory (recursive or not), or `dir/pattern`. */
+static void grep_run(grep_ctx_t *g, const char *path) {
+  if (sliver_fs_is_dir(path) == 1) {
+    grep_walk_dir(g, path, "");
+    return;
+  }
+  if (sliver_fs_exists(path) != 0) {
+    grep_search_file(g, path);
+    return;
+  }
+  {
+    /* `dir/filter`: the last component is a glob filter (Go determineDirPathFilter). */
+    size_t k;
+    const char *sep = NULL;
+    for (k = 0; path[k] != 0; ++k) {
+      if (path[k] == '/' || path[k] == '\\') {
+        sep = path + k;
+      }
+    }
+    if (sep != NULL) {
+      char base[GREP_LINE_MAX];
+      size_t blen = (size_t)(sep - path) + 1;
+      if (blen < sizeof(base)) {
+        memcpy(base, path, blen);
+        base[blen] = 0;
+        if (base[0] == 0) {
+          base[0] = '/';
+          base[1] = 0;
+        }
+        if (sliver_fs_is_dir(base) == 1) {
+          grep_walk_dir(g, base, sep + 1);
+          return;
+        }
+      }
+    }
+  }
+  /* Nonexistent path: Go's buildFileList fails at os.Open and grep answers with that error. */
+  {
+    grep_file_t *f = grep_add_file(g, path);
+    if (f != NULL) {
+      grep_hit_t *h = grep_add_hit(g, f);
+      if (h != NULL) {
+        h->line_number = -1;
+        (void)snprintf(h->line, sizeof(h->line), "open %s: no such file or directory", path);
+      }
+    }
+  }
+}
+
+int handle_grep_v2(const sliver_envelope_t *req, sliver_buf_t *out) {
+  char pattern[1024];
+  char path[1024];
   int recursive = 0;
   int before = 0;
   int after = 0;
-  /* Read-loop only (see handle_services): two concurrent greps would overwrite
-   * each other's hits. Move to caller storage before making this async. */
-  static grep_ctx_t hits[64];
-  int n;
+  char rerr[128];
+  sliver_regex_t *re;
+  grep_ctx_t g;
+  int i;
 
   if (sliver_grep_req_decode(req->data, req->data_len, pattern, sizeof(pattern), path, sizeof(path),
                              &recursive, &before, &after) != 0) {
@@ -1453,46 +1762,101 @@ static int handle_grep_v2(const sliver_envelope_t *req, sliver_buf_t *out) {
   if (pattern[0] == 0 || path[0] == 0) {
     return sliver_grep_encode(out, path, path, NULL, 0, "grep: missing pattern or path");
   }
-  if (sliver_fs_is_dir(path) == 1) {
-    /* Recursive search is not implemented: answer explicitly on every platform. Before this guard
-     * Windows failed with 'cannot read path' while Linux opened the directory, read nothing and
-     * reported zero matches - a silent success. */
-    return sliver_grep_encode(out, path, path, NULL, 0,
-                              "grep: path is a directory (recursive search is not supported)");
+  rerr[0] = 0;
+  re = sliver_regex_compile(pattern, rerr, sizeof(rerr));
+  if (re == NULL) {
+    char err[256];
+    (void)snprintf(err, sizeof(err), "There was a problem with the supplied search pattern: %s",
+                   rerr[0] != 0 ? rerr : "invalid pattern");
+    return sliver_grep_encode(out, path, path, NULL, 0, err);
   }
-  n = grep_file_ctx(path, pattern, before, after, hits, 64);
-  LOG_DEBUG("rpc: grep %s for %s -> %d hit(s) (recursive=%d)", path, pattern, n, recursive);
-  if (n < 0) {
-    return sliver_grep_encode(out, path, path, NULL, 0, "grep: cannot read path");
-  }
+  memset(&g, 0, sizeof(g));
+  g.re = re;
+  g.recursive = recursive;
+  g.before = before > 3 ? 3 : (before < 0 ? 0 : before);
+  g.after = after > 3 ? 3 : (after < 0 ? 0 : after);
+
+  grep_run(&g, path);
+
   {
-    sliver_grep_hit_t flat[64];
-    int i;
-    for (i = 0; i < n; ++i) {
-      int j;
-      const char *at;
-      memset(&flat[i], 0, sizeof(flat[i]));
-      flat[i].line_number = hits[i].line_number;
-      flat[i].line = hits[i].line;
-      at = strstr(hits[i].line, pattern);
-      if (at != NULL) {
-        flat[i].match_start = (int32_t)(at - hits[i].line);
-        flat[i].match_end = flat[i].match_start + (int32_t)strlen(pattern);
-      } else {
-        flat[i].match_start = -1;
-        flat[i].match_end = -1;
-      }
-      flat[i].before_count = hits[i].before_count;
-      for (j = 0; j < hits[i].before_count && j < 3; ++j) {
-        flat[i].before[j] = hits[i].before[j];
-      }
-      flat[i].after_count = hits[i].after_count;
-      for (j = 0; j < hits[i].after_count && j < 3; ++j) {
-        flat[i].after[j] = hits[i].after[j];
+    int rc = 0;
+    const char **files = NULL;
+    sliver_grep_file_result_t *res = NULL;
+    sliver_grep_hit_t **hit_arrays = NULL;
+    int fi;
+    if (g.file_count > 0) {
+      files = (const char **)calloc((size_t)g.file_count, sizeof(char *));
+      res = (sliver_grep_file_result_t *)calloc((size_t)g.file_count, sizeof(*res));
+      hit_arrays = (sliver_grep_hit_t **)calloc((size_t)g.file_count, sizeof(*hit_arrays));
+      if (files == NULL || res == NULL || hit_arrays == NULL) {
+        rc = -1;
       }
     }
-    return sliver_grep_encode(out, path, path, flat, n, NULL);
+    for (fi = 0; rc == 0 && fi < g.file_count; ++fi) {
+      grep_file_t *f = &g.files[fi];
+      sliver_grep_hit_t *arr = NULL;
+      int hi;
+      files[fi] = f->path;
+      res[fi].count = f->count;
+      res[fi].is_binary = f->is_binary;
+      if (f->count > 0) {
+        arr = (sliver_grep_hit_t *)calloc((size_t)f->count, sizeof(*arr));
+        if (arr == NULL) {
+          rc = -1;
+          break;
+        }
+        for (hi = 0; hi < f->count; ++hi) {
+          grep_hit_t *h = &f->hits[hi];
+          int j;
+          arr[hi].line_number = h->line_number;
+          arr[hi].line = h->line;
+          arr[hi].match_start = -1;
+          arr[hi].match_end = -1;
+          arr[hi].positions_start = h->pos_start;
+          arr[hi].positions_end = h->pos_end;
+          arr[hi].position_count = h->pos_count;
+          arr[hi].before_count = h->before_count;
+          for (j = 0; j < h->before_count; ++j) {
+            arr[hi].before[j] = h->before[j];
+          }
+          arr[hi].after_count = h->after_count;
+          for (j = 0; j < h->after_count; ++j) {
+            arr[hi].after[j] = h->after[j];
+          }
+        }
+        hit_arrays[fi] = arr;
+      }
+      res[fi].hits = arr;
+    }
+    if (rc == 0) {
+      rc = sliver_grep_encode_files(out, path, files, res, (size_t)g.file_count, NULL);
+    }
+    for (fi = 0; fi < g.file_count; ++fi) {
+      free(hit_arrays != NULL ? hit_arrays[fi] : NULL);
+    }
+    free(hit_arrays);
+    free(res);
+    free(files);
+    if (rc != 0) {
+      sliver_regex_free(re);
+      for (i = 0; i < g.file_count; ++i) {
+        free(g.files[i].path);
+        free(g.files[i].hits);
+      }
+      free(g.files);
+      return -1;
+    }
   }
+
+  LOG_DEBUG("rpc: grep %s for %s -> %d file(s), %d hit(s) (recursive=%d)", path, pattern,
+            g.file_count, g.total_hits, recursive);
+  sliver_regex_free(re);
+  for (i = 0; i < g.file_count; ++i) {
+    free(g.files[i].path);
+    free(g.files[i].hits);
+  }
+  free(g.files);
+  return 0;
 }
 
 

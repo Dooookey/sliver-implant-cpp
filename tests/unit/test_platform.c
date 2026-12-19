@@ -258,6 +258,13 @@ static void test_fs_semantics(void) {
   expect_int("mkdir of an existing directory is success", sliver_fs_mkdir(dir), 0);
   expect_int("write the colliding file", sliver_fs_write_chunk(file, payload, 4, 1), 0);
   expect_int("mkdir over an existing file fails", sliver_fs_mkdir(file), -1);
+  /* mkdir (console) is os.MkdirAll: a missing parent chain is created in one call. */
+  expect_int("mkdirs creates the whole missing chain", sliver_fs_mkdirs("unit-fs-dir/a/b/c"), 0);
+  expect_int("mkdirs: middle component is a directory", sliver_fs_is_dir("unit-fs-dir/a/b"), 1);
+  expect_int("mkdirs: deepest component is a directory", sliver_fs_is_dir("unit-fs-dir/a/b/c"), 1);
+  expect_int("mkdirs over an existing directory chain is success", sliver_fs_mkdirs("unit-fs-dir/a/b/c"), 0);
+  expect_int("mkdirs under an existing file fails", sliver_fs_mkdirs("unit-fs-dir/child.txt/x"), -1);
+  (void)sliver_fs_remove("unit-fs-dir/a", 1, 1);
   expect_int("copying a directory fails", sliver_fs_copy(dir, "unit-fs-copy.bin", &written), -1);
 
   {

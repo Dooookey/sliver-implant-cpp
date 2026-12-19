@@ -192,12 +192,29 @@ typedef struct {
   int before_count;
   const char *after[3];
   int after_count;
+  /* All match spans on the line (Go FindAllStringIndex). When position_count > 0 these supersede
+   * the single match_start/match_end pair; the grep handler fills them, older callers leave the
+   * pointer NULL and keep using the single pair. */
+  const int32_t *positions_start;
+  const int32_t *positions_end;
+  int position_count;
 } sliver_grep_hit_t;
+
+/* One file of a multi-file grep result: the map value of Grep.Results (file -> results). */
+typedef struct {
+  const sliver_grep_hit_t *hits;
+  int count;
+  int is_binary;
+} sliver_grep_file_result_t;
 
 int sliver_grep_req_decode(const void *data, size_t len, char *pattern, size_t pattern_cap,
                            char *path, size_t path_cap, int *recursive, int *before, int *after);
 int sliver_grep_encode(sliver_buf_t *out, const char *abs_path, const char *file,
                        const sliver_grep_hit_t *hits, int count, const char *err);
+/* Grep with several files (Go: map<string, GrepResultsForFile>). `files[i]` is the map key. */
+int sliver_grep_encode_files(sliver_buf_t *out, const char *abs_path,
+                             const char *const *files, const sliver_grep_file_result_t *results,
+                             size_t file_count, const char *err);
 int sliver_current_token_owner_encode(sliver_buf_t *out, const char *who);
 
 

@@ -6,6 +6,11 @@ add_test(NAME config_self_check COMMAND test_config)
 # These do not need the crypto build: keep them outside the IMPLANT_CRYPTO gate so a
 # no-crypto configuration still runs them.
 
+add_executable(test_grep unit/test_grep.c)
+target_link_libraries(test_grep PRIVATE sliver_core)
+sliver_apply_warnings(test_grep)
+add_test(NAME grep_rpc COMMAND test_grep)
+
 add_executable(test_wire unit/test_wire.c)
 target_link_libraries(test_wire PRIVATE sliver_core)
 if(MSVC)

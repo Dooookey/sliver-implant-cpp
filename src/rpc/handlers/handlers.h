@@ -18,6 +18,9 @@ int handle_deregister_wasm_extension(const sliver_envelope_t *req, sliver_buf_t 
 int handle_list_wasm_extensions(const sliver_envelope_t *req, sliver_buf_t *out);
 int handle_exec_wasm_extension(const sliver_envelope_t *req, sliver_buf_t *out);
 
+/* grep RPC (exported for tests/unit/test_grep.c). */
+int handle_grep_v2(const sliver_envelope_t *req, sliver_buf_t *out);
+
 /* --- token (src/rpc/handlers/token.c) --- */
 int handle_getprivs(const sliver_envelope_t *req, sliver_buf_t *out);
 int handle_rev2self(const sliver_envelope_t *req, sliver_buf_t *out);
