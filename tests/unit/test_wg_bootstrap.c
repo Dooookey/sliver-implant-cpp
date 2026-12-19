@@ -10,6 +10,7 @@
 #include "sliver/channel.h"
 #include "sliver/platform.h"
 #include "sliver/wg_device.h"
+#include "sliver/wg_noise.h"
 #include "sliver/wg_tcp.h"
 
 #include <stdio.h>
@@ -120,6 +121,30 @@ int main(int argc, char **argv) {
   if (sliver_wg_device_open(&dev, argv[1], port, new_priv, new_pub, err, sizeof(err)) != 0 ||
       sliver_wg_device_handshake(&dev, 1000, 5, err, sizeof(err)) != 0) {
     printf("STEP3 session tunnel FAILED: %s\n", err);
+    /* raw diagnostic for the session-key peer */
+    {
+      unsigned char p32[32], q32[32], msg[148], rbuf[256];
+      sliver_wg_session_t ss;
+      sliver_socket_t *sk;
+      long rn;
+      hex2bin(new_priv, p32, 32);
+      hex2bin(new_pub, q32, 32);
+      if (sliver_wg_session_init(&ss, p32, q32) == 0 &&
+          sliver_wg_handshake_initiate(&ss, 0x22334455u, msg) == 0) {
+        sk = sliver_udp_open(argv[1], port);
+        if (sk != NULL) {
+          sliver_socket_send(sk, msg, sizeof(msg));
+          sliver_socket_set_recv_timeout(sk, 2000);
+          rn = sliver_socket_recv(sk, rbuf, sizeof(rbuf));
+          printf("STEP3 RAW recv n=%ld\n", rn);
+          if (rn == 92) {
+            printf("STEP3 RAW consume rc=%d\n",
+                   sliver_wg_handshake_consume_response(&ss, rbuf, (size_t)rn));
+          }
+          sliver_socket_close(sk);
+        }
+      }
+    }
     sliver_wg_device_close(&dev);
     return 1;
   }

@@ -457,15 +457,16 @@ long sliver_wg_tcp_write(sliver_wg_tcp_t *t, const void *buf, size_t len) {
   if (t == NULL || t->lock == NULL) {
     return -1;
   }
-  sliver_mutex_lock(t->lock);
-  while (off < len) {
-    size_t free_space = WG_TCP_TX_CAP - t->tx_len;
+  for (;;) {
+    size_t free_space;
     size_t n;
+    sliver_mutex_lock(t->lock);
     if (t->state != 2 || t->failed) {
       sliver_mutex_unlock(t->lock);
       return -1;
     }
-    if (free_space > 0) {
+    free_space = WG_TCP_TX_CAP - t->tx_len;
+    if (free_space > 0 && off < len) {
       n = len - off < free_space ? len - off : free_space;
       if (t->tx_len + n > t->tx_cap) {
         size_t ncap = t->tx_cap == 0 ? 4096 : t->tx_cap * 2;
@@ -489,12 +490,16 @@ long sliver_wg_tcp_write(sliver_wg_tcp_t *t, const void *buf, size_t len) {
       off += n;
       (void)tcp_flush(t);
     }
-    if (off < len) {
-      (void)tcp_pump_locked(t, 20);
+    if (off >= len) {
+      sliver_mutex_unlock(t->lock);
+      return (long)len;
     }
+    /* Buffer is full: poll for ACKs for a short slice without holding the lock while sleeping,
+     * so the yamux reader thread is not starved by a blocked writer. */
+    (void)tcp_pump_locked(t, 20);
+    sliver_mutex_unlock(t->lock);
+    sliver_sleep_ms(5);
   }
-  sliver_mutex_unlock(t->lock);
-  return (long)len;
 }
 
 long sliver_wg_tcp_read(sliver_wg_tcp_t *t, void *buf, size_t len) {
@@ -505,9 +510,17 @@ long sliver_wg_tcp_read(sliver_wg_tcp_t *t, void *buf, size_t len) {
   if (t == NULL || t->lock == NULL || buf == NULL) {
     return -1;
   }
-  sliver_mutex_lock(t->lock);
   deadline = (int64_t)sliver_now_ms() + 30000;
-  while (t->rx_len == 0) {
+  for (;;) {
+    sliver_mutex_lock(t->lock);
+    if (t->rx_len > 0) {
+      n = t->rx_len < len ? t->rx_len : len;
+      memcpy(out, t->rx, n);
+      memmove(t->rx, t->rx + n, t->rx_len - n);
+      t->rx_len -= n;
+      sliver_mutex_unlock(t->lock);
+      return (long)n;
+    }
     if (t->failed) {
       sliver_mutex_unlock(t->lock);
       return -1;
@@ -520,14 +533,12 @@ long sliver_wg_tcp_read(sliver_wg_tcp_t *t, void *buf, size_t len) {
       sliver_mutex_unlock(t->lock);
       return -1;
     }
-    (void)tcp_pump_locked(t, 100);
+    /* Poll for at most ~50 ms while holding the state lock, then release it briefly so
+     * concurrent senders (heartbeat thread, handlers) can use the tunnel. */
+    (void)tcp_pump_locked(t, 50);
+    sliver_mutex_unlock(t->lock);
+    sliver_sleep_ms(10);
   }
-  n = t->rx_len < len ? t->rx_len : len;
-  memcpy(out, t->rx, n);
-  memmove(t->rx, t->rx + n, t->rx_len - n);
-  t->rx_len -= n;
-  sliver_mutex_unlock(t->lock);
-  return (long)n;
 }
 
 int sliver_wg_tcp_is_open(sliver_wg_tcp_t *t) {
