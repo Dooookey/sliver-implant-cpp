@@ -170,55 +170,50 @@ static void mtls_close(sliver_channel_t *c) {
   }
 }
 
-int sliver_channel_mtls_dial(const char *host, uint16_t port, const char *ca_pem,
-                             const char *cert_pem, const char *key_pem,
-                             const char *age_private_key,
-                             const char *server_minisign_pubkey, sliver_channel_t **out,
-                             char *err, size_t err_len) {
+int sliver_channel_stream_from_transport(sliver_transport_t *transport, const char *age_private_key,
+                                         const char *server_minisign_pubkey, sliver_channel_t **out,
+                                         char *err, size_t err_len) {
   sliver_channel_t *c;
   mtls_channel_t *m;
 
   if (out == NULL) {
-    return -1;
-  }
-  *out = NULL;
-  if (host == NULL || ca_pem == NULL || cert_pem == NULL || key_pem == NULL ||
-      age_private_key == NULL || server_minisign_pubkey == NULL) {
-    if (err != NULL && err_len != 0) {
-      (void)snprintf(err, err_len, "%s", "mtls: missing channel arguments");
+    if (transport != NULL) {
+      sliver_transport_free(transport);
     }
     return -1;
   }
-
+  *out = NULL;
+  if (transport == NULL || age_private_key == NULL || server_minisign_pubkey == NULL) {
+    if (err != NULL && err_len != 0) {
+      (void)snprintf(err, err_len, "%s", "stream channel: missing channel arguments");
+    }
+    if (transport != NULL) {
+      sliver_transport_free(transport);
+    }
+    return -1;
+  }
   c = (sliver_channel_t *)calloc(1, sizeof(*c));
   m = (mtls_channel_t *)calloc(1, sizeof(*m));
   if (c == NULL || m == NULL) {
     free(c);
     free(m);
+    sliver_transport_free(transport);
     if (err != NULL && err_len != 0) {
-      (void)snprintf(err, err_len, "%s", "mtls: out of memory");
+      (void)snprintf(err, err_len, "%s", "stream channel: out of memory");
     }
     return -1;
   }
-
-  /* Signer first, matching the previous inline order (a failure here must not
-   * leave a connected transport behind). */
+  m->transport = transport;
   if (sliver_frame_signer_init(&m->signer, age_private_key) != 0) {
     if (err != NULL && err_len != 0) {
       (void)snprintf(err, err_len, "%s", "cannot derive envelope signing key");
     }
+    sliver_transport_free(transport);
     free(m);
     free(c);
     return -1;
   }
   m->server_pubkey = server_minisign_pubkey;
-
-  if (sliver_transport_connect(&m->transport, host, port, ca_pem, cert_pem, key_pem, err,
-                               err_len) != 0) {
-    free(m);
-    free(c);
-    return -1;
-  }
   (void)snprintf(m->info, sizeof(m->info), "%s / %s", m->transport->version(m->transport),
                  m->transport->ciphersuite(m->transport));
 
@@ -255,6 +250,32 @@ int sliver_channel_mtls_dial(const char *host, uint16_t port, const char *ca_pem
 
   *out = c;
   return 0;
+}
+
+int sliver_channel_mtls_dial(const char *host, uint16_t port, const char *ca_pem,
+                             const char *cert_pem, const char *key_pem,
+                             const char *age_private_key,
+                             const char *server_minisign_pubkey, sliver_channel_t **out,
+                             char *err, size_t err_len) {
+  sliver_transport_t *transport = NULL;
+
+  if (out == NULL) {
+    return -1;
+  }
+  *out = NULL;
+  if (host == NULL || ca_pem == NULL || cert_pem == NULL || key_pem == NULL ||
+      age_private_key == NULL || server_minisign_pubkey == NULL) {
+    if (err != NULL && err_len != 0) {
+      (void)snprintf(err, err_len, "%s", "mtls: missing channel arguments");
+    }
+    return -1;
+  }
+  if (sliver_transport_connect(&transport, host, port, ca_pem, cert_pem, key_pem, err,
+                               err_len) != 0) {
+    return -1;
+  }
+  return sliver_channel_stream_from_transport(transport, age_private_key, server_minisign_pubkey,
+                                              out, err, err_len);
 }
 
 void sliver_channel_free(sliver_channel_t *c) {

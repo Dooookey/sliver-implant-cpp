@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "sliver/proto.h"
+#include "sliver/transport.h"
 
 /* Parses the text "a[:port][,b[:port]]..." of the dns:// URL into host/port arrays.
  * Returns the number of entries written (capped at `max`), or -1 on a malformed
@@ -123,6 +124,14 @@ int sliver_channel_wg_dial(const char *c2_url, const char *host, uint16_t port,
 int sliver_wg_parse_key_exchange(const char *buf, size_t len, char *priv_hex, size_t priv_cap,
                                  char *pub_hex, size_t pub_cap, char *tun_ip, size_t ip_cap,
                                  char *err, size_t err_cap);
+
+/* Builds a STREAM channel on an already-connected byte-stream transport: takes ownership
+ * of `transport`, writes the "MUX/1" preface, starts yamux and wraps signed envelope
+ * frames (the pipeline shared by mTLS and WireGuard). Returns 0 or -1 with a reason. */
+int sliver_channel_stream_from_transport(sliver_transport_t *transport,
+                                         const char *age_private_key,
+                                         const char *server_minisign_pubkey,
+                                         sliver_channel_t **out, char *err, size_t err_len);
 
 /* Closes and frees a channel returned by sliver_channel_dial. */
 void sliver_channel_free(sliver_channel_t *c);
