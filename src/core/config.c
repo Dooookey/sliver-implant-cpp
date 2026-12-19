@@ -36,6 +36,8 @@ int sliver_config_feature_mtls(void) { return SLIVER_FEATURE_MTLS; }
 int sliver_config_feature_http(void) { return SLIVER_FEATURE_HTTP; }int sliver_config_feature_dns(void) { return SLIVER_FEATURE_DNS; }
 int sliver_config_feature_wg(void) { return SLIVER_FEATURE_WG; }
 int sliver_config_feature_pivot(void) { return SLIVER_FEATURE_PIVOT; }
+int sliver_config_wg_key_exchange_port(void) { return SLIVER_WG_KEY_EXCHANGE_PORT; }
+int sliver_config_wg_tcp_comms_port(void) { return SLIVER_WG_TCP_COMMS_PORT; }
 
 const char *sliver_config_secret(sliver_secret_id_t id) {
   if ((int)id < 0 || (size_t)id >= sliver_secret_value_count) {

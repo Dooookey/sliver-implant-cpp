@@ -11,6 +11,11 @@ target_link_libraries(test_grep PRIVATE sliver_core)
 sliver_apply_warnings(test_grep)
 add_test(NAME grep_rpc COMMAND test_grep)
 
+add_executable(test_wg unit/test_wg.c)
+target_link_libraries(test_wg PRIVATE sliver_core)
+sliver_apply_warnings(test_wg)
+add_test(NAME wg_bootstrap COMMAND test_wg)
+
 add_executable(test_wire unit/test_wire.c)
 target_link_libraries(test_wire PRIVATE sliver_core)
 if(MSVC)

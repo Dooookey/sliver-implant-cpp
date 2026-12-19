@@ -61,6 +61,11 @@ int sliver_config_feature_dns(void);
 int sliver_config_feature_wg(void);
 int sliver_config_feature_pivot(void);
 
+/* WireGuard bootstrap ports embedded from clientpb.ImplantConfig
+ * (WGKeyExchangePort / WGTcpCommsPort; 0/missing -> Go defaults 1337 / 8888). */
+int sliver_config_wg_key_exchange_port(void);
+int sliver_config_wg_tcp_comms_port(void);
+
 /* Returns the key material for one slot, or NULL when the slot is empty or
  * out of range. Never logs the value. */
 const char *sliver_config_secret(sliver_secret_id_t id);

@@ -115,6 +115,15 @@ int sliver_channel_wg_dial(const char *c2_url, const char *host, uint16_t port,
                            const char *server_minisign_pubkey, sliver_channel_t **out,
                            char *err, size_t err_len);
 
+/* Parses the WireGuard key-exchange response: "<implantPrivHex64>|<serverPubHex64>|<tunIPv4>"
+ * (the server writes it on the TCP connection inside the tunnel, server/c2/wireguard.go
+ * writeWGKeyExchangeResponse; the Go implant parses it in doKeyExchange: at most 256 bytes,
+ * exactly 3 fields, each key exactly 64 hex digits, an IPv4 tunnel address). Outputs are
+ * NUL-terminated; returns 0 on success, -1 and a reason in `err` otherwise. */
+int sliver_wg_parse_key_exchange(const char *buf, size_t len, char *priv_hex, size_t priv_cap,
+                                 char *pub_hex, size_t pub_cap, char *tun_ip, size_t ip_cap,
+                                 char *err, size_t err_cap);
+
 /* Closes and frees a channel returned by sliver_channel_dial. */
 void sliver_channel_free(sliver_channel_t *c);
 

@@ -27,6 +27,7 @@
 #include "sliver/channel.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #include "sliver/log.h"
 
@@ -49,4 +50,135 @@ int sliver_channel_wg_dial(const char *c2_url, const char *host, uint16_t port,
                    c2_url != NULL ? c2_url : "wg://");
   }
   return -1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Stage A: key-exchange response parser (Go doKeyExchange equivalent)       */
+/* ------------------------------------------------------------------------- */
+
+static int wg_is_hex(char c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+/* Strict dotted-quad IPv4 (Go netip.ParseAddr(...).Is4()). */
+static int wg_parse_ipv4(const char *s, size_t len) {
+  size_t i = 0;
+  int part = 0;
+  while (i < len && part < 4) {
+    size_t start = i;
+    unsigned int v = 0;
+    while (i < len && s[i] >= '0' && s[i] <= '9') {
+      v = v * 10u + (unsigned int)(s[i] - '0');
+      if (v > 255u) {
+        return 0;
+      }
+      i++;
+    }
+    if (i == start) {
+      return 0;
+    }
+    /* no leading zeros like "01" (Go netip rejects them) */
+    if (i - start > 1 && s[start] == '0') {
+      return 0;
+    }
+    part++;
+    if (part < 4) {
+      if (i >= len || s[i] != '.') {
+        return 0;
+      }
+      i++;
+    }
+  }
+  return (part == 4 && i == len) ? 1 : 0;
+}
+
+int sliver_wg_parse_key_exchange(const char *buf, size_t len, char *priv_hex, size_t priv_cap,
+                                 char *pub_hex, size_t pub_cap, char *tun_ip, size_t ip_cap,
+                                 char *err, size_t err_cap) {
+  const char *bar1;
+  const char *bar2;
+  const char *bar3;
+  size_t keylen;
+  size_t iplen;
+  size_t i;
+
+  if (err != NULL && err_cap > 0) {
+    err[0] = 0;
+  }
+  if (buf == NULL) {
+    if (err != NULL && err_cap > 0) {
+      (void)snprintf(err, err_cap, "empty WireGuard key exchange response");
+    }
+    return -1;
+  }
+  if (len > 256) {
+    if (err != NULL && err_cap > 0) {
+      (void)snprintf(err, err_cap, "WireGuard key exchange response exceeds maximum length");
+    }
+    return -1;
+  }
+  bar1 = memchr(buf, '|', len);
+  bar2 = bar1 != NULL ? memchr(bar1 + 1, '|', len - (size_t)(bar1 + 1 - buf)) : NULL;
+  if (bar1 == NULL || bar2 == NULL) {
+    if (err != NULL && err_cap > 0) {
+      (void)snprintf(err, err_cap, "invalid WireGuard key exchange response: got %d fields",
+                     bar1 == NULL ? 1 : 2);
+    }
+    return -1;
+  }
+  bar3 = memchr(bar2 + 1, '|', len - (size_t)(bar2 + 1 - buf));
+  if (bar3 != NULL) {
+    if (err != NULL && err_cap > 0) {
+      (void)snprintf(err, err_cap, "invalid WireGuard key exchange response: got 4 fields");
+    }
+    return -1;
+  }
+  keylen = (size_t)(bar1 - buf);
+  if (keylen != 64 || (size_t)(bar2 - bar1 - 1) != 64) {
+    if (err != NULL && err_cap > 0) {
+      (void)snprintf(err, err_cap, "invalid WireGuard key exchange key length");
+    }
+    return -1;
+  }
+  for (i = 0; i < 64; ++i) {
+    if (!wg_is_hex(buf[i])) {
+      if (err != NULL && err_cap > 0) {
+        (void)snprintf(err, err_cap, "invalid WireGuard key exchange key 1 encoding");
+      }
+      return -1;
+    }
+  }
+  for (i = 0; i < 64; ++i) {
+    if (!wg_is_hex(bar1[i + 1])) {
+      if (err != NULL && err_cap > 0) {
+        (void)snprintf(err, err_cap, "invalid WireGuard key exchange key 2 encoding");
+      }
+      return -1;
+    }
+  }
+  iplen = len - (size_t)(bar2 + 1 - buf);
+  if (!wg_parse_ipv4(bar2 + 1, iplen)) {
+    if (err != NULL && err_cap > 0) {
+      char shown[64];
+      size_t n = iplen < sizeof(shown) - 1 ? iplen : sizeof(shown) - 1;
+      memcpy(shown, bar2 + 1, n);
+      shown[n] = 0;
+      (void)snprintf(err, err_cap, "invalid WireGuard key exchange tunnel IP \"%s\"", shown);
+    }
+    return -1;
+  }
+  if (priv_hex == NULL || priv_cap < 65 || pub_hex == NULL || pub_cap < 65 || tun_ip == NULL ||
+      ip_cap < iplen + 1) {
+    if (err != NULL && err_cap > 0) {
+      (void)snprintf(err, err_cap, "output buffer too small");
+    }
+    return -1;
+  }
+  memcpy(priv_hex, buf, 64);
+  priv_hex[64] = 0;
+  memcpy(pub_hex, bar1 + 1, 64);
+  pub_hex[64] = 0;
+  memcpy(tun_ip, bar2 + 1, iplen);
+  tun_ip[iplen] = 0;
+  return 0;
 }

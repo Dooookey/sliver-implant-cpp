@@ -81,6 +81,17 @@ _cfg_get(SLIVER_BEACON    beacon     "false")
 _cfg_get(SLIVER_POLL      poll_timeout "0")
 _cfg_get(SLIVER_HEARTBEAT heartbeat_interval_ns "0")
 
+# WireGuard bootstrap ports (Go implant defaults: key exchange 1337, TCP comms 8888).
+# Missing or 0 keeps the Go default (getWgKeyExchangePort / getWgTcpCommsPort).
+_cfg_get(SLIVER_WG_KEYEXCHANGE wg_key_exchange_port "0")
+if(SLIVER_WG_KEYEXCHANGE STREQUAL "" OR SLIVER_WG_KEYEXCHANGE EQUAL 0)
+  set(SLIVER_WG_KEYEXCHANGE 1337)
+endif()
+_cfg_get(SLIVER_WG_TCPCOMMS wg_tcp_comms_port "0")
+if(SLIVER_WG_TCPCOMMS STREQUAL "" OR SLIVER_WG_TCPCOMMS EQUAL 0)
+  set(SLIVER_WG_TCPCOMMS 8888)
+endif()
+
 # string(JSON GET) returns CMake's boolean spelling (ON/OFF) for a JSON boolean,
 # not "true"/"false", so compare by CMake truthiness.
 set(_beacon 0)
@@ -312,6 +323,8 @@ file(WRITE "${OUT_DIR}/implant_build_config.h"
 #define SLIVER_MAX_CONNECTION_ERRORS ${SLIVER_MAXERR}
 #define SLIVER_POLL_TIMEOUT_NS       ${SLIVER_POLL}LL
 #define SLIVER_HEARTBEAT_INTERVAL_NS ${SLIVER_HEARTBEAT}LL
+#define SLIVER_WG_KEY_EXCHANGE_PORT ${SLIVER_WG_KEYEXCHANGE}
+#define SLIVER_WG_TCP_COMMS_PORT    ${SLIVER_WG_TCPCOMMS}
 #define SLIVER_IS_BEACON             ${_beacon}
 
 #define SLIVER_FEATURE_MTLS  ${_feat_mtls}
