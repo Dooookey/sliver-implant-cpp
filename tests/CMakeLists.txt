@@ -61,6 +61,12 @@ if(IMPLANT_CRYPTO)
   target_link_libraries(test_wg_noise PRIVATE sliver_core)
   sliver_apply_warnings(test_wg_noise)
   add_test(NAME wg_noise COMMAND test_wg_noise)
+  # WireGuard device over UDP (stage C part 1); ctest runs the SKIP path, the live
+  # round trip uses tests/wgstub/run_wg_device_test.sh with the Go responder stub.
+  add_executable(test_wg_device unit/test_wg_device.c)
+  target_link_libraries(test_wg_device PRIVATE sliver_core)
+  sliver_apply_warnings(test_wg_device)
+  add_test(NAME wg_device COMMAND test_wg_device)
 
   add_executable(test_tar unit/test_tar.c)
 target_link_libraries(test_tar PRIVATE sliver_core)

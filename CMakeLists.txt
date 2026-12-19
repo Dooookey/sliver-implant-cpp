@@ -270,6 +270,7 @@ if(IMPLANT_CRYPTO)
     src/transport/dns_resolvers.c
     src/transport/channel_wg.c
   src/transport/wg_noise.c
+  src/transport/wg_device.c
     src/transport/http_session.c
     src/wire/frame.c
     src/wire/yamux.c
