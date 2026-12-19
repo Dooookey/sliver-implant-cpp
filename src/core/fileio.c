@@ -117,10 +117,32 @@ int sliver_fs_mkdirs(const char *path) {
     return -1;
   }
   for (i = 1; tmp[i] != '\0'; ++i) {
+#if defined(_WIN32)
     if (tmp[i] == '/' || tmp[i] == '\\') {
+#else
+    if (tmp[i] == '/') { /* POSIX: a backslash is a valid file name character */
+#endif
       char sep = tmp[i];
+      int skip = 0;
       tmp[i] = '\0';
-      (void)sliver_fs_mkdir(tmp); /* an existing component is success */
+#if defined(_WIN32)
+      /* "C:" (drive designator) and "\\server" (UNC server without a share yet) cannot be
+       * created with CreateDirectory; they are part of the prefix, not directories to make. */
+      if (tmp[1] == '\0') {
+        skip = 1; /* a lone separator ("\\" from a UNC prefix, "//") */
+      } else if (strlen(tmp) == 2 && tmp[1] == ':') {
+        skip = 1;
+      } else if ((tmp[0] == '\\' || tmp[0] == '/') && (tmp[1] == '\\' || tmp[1] == '/')) {
+        const char *rest = tmp + 2;
+        skip = rest[0] != '\0' && strchr(rest, '\\') == NULL && strchr(rest, '/') == NULL;
+      }
+#endif
+      if (!skip && sliver_fs_mkdir(tmp) != 0) {
+        /* Keep the error of the component that actually failed (e.g. permission denied on
+         * /tem) instead of reporting the final path as "No such file or directory". */
+        tmp[i] = sep;
+        return -1;
+      }
       tmp[i] = sep;
     }
   }
