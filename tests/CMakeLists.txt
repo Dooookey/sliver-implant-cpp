@@ -56,6 +56,12 @@ if(IMPLANT_CRYPTO)
   sliver_apply_warnings(test_crypto)
   add_test(NAME crypto_kat COMMAND test_crypto)
 
+  # WireGuard Noise_IK initiator (stage B): BLAKE2s + handshake + transport vectors from Go.
+  add_executable(test_wg_noise unit/test_wg_noise.c)
+  target_link_libraries(test_wg_noise PRIVATE sliver_core)
+  sliver_apply_warnings(test_wg_noise)
+  add_test(NAME wg_noise COMMAND test_wg_noise)
+
   add_executable(test_tar unit/test_tar.c)
 target_link_libraries(test_tar PRIVATE sliver_core)
 sliver_apply_warnings(test_tar)

@@ -144,6 +144,7 @@ add_library(mbedtls_vendor STATIC ${MBEDTLS_SOURCES})
 
   add_library(sliver_crypto STATIC
     src/crypto/crypto_mbedtls.c
+    src/crypto/blake2s.c
     src/crypto/ed25519_blake2b.c
     src/crypto/bech32.c
     src/crypto/age.c
@@ -268,6 +269,7 @@ if(IMPLANT_CRYPTO)
     src/transport/channel_dns.c
     src/transport/dns_resolvers.c
     src/transport/channel_wg.c
+  src/transport/wg_noise.c
     src/transport/http_session.c
     src/wire/frame.c
     src/wire/yamux.c
