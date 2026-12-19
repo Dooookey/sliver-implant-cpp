@@ -142,3 +142,10 @@ if(SLIVER_ENABLE_WASM_EXT)
   add_test(NAME wasm_rpc COMMAND test_wasm_rpc
     "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-hello.wasm")
 endif()
+
+# TaskReq Pid==0 -> LocalTask (execute-shellcode / msf): run a 1-byte `ret` shellcode and, on
+# POSIX, a `ud2` shellcode that must be reported as a failure (signal/non-zero exit).
+add_executable(test_local_shellcode unit/test_local_shellcode.c)
+target_link_libraries(test_local_shellcode PRIVATE sliver_core)
+sliver_apply_warnings(test_local_shellcode)
+add_test(NAME local_shellcode COMMAND test_local_shellcode)
