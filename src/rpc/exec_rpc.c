@@ -14,6 +14,7 @@
 #include "sliver/proc.h"
 #include "sliver/memfiles.h"
 #include "sliver/proto.h"
+#include "sliver/channel.h"
 #include "sliver/runtime.h"
 
 #include <stdio.h>
@@ -270,6 +271,10 @@ static void kill_exit_thread(void *arg) {
   (void)arg;
   sliver_sleep_ms(1000);
   LOG_INFO("kill-session: exiting");
+  /* wg: FIN on the tunnel TCP so the server's yamux sees an orderly close (otherwise it only
+   * notices the vacuum when its keepalive ping times out, printing a yamux keepalive error). */
+  sliver_channel_shutdown_transport();
+  sliver_sleep_ms(100);
   sliver_process_exit(0);
 }
 

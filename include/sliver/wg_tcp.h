@@ -57,6 +57,10 @@ int sliver_wg_tcp_is_open(sliver_wg_tcp_t *t);
 /* Sends FIN (best effort) and frees the connection. */
 void sliver_wg_tcp_close(sliver_wg_tcp_t *t);
 
+/* Best-effort FIN on an established connection without freeing it: the peer's TCP stack sees
+ * an orderly close (kill-session path, right before the process exits). */
+void sliver_wg_tcp_shutdown(sliver_wg_tcp_t *t);
+
 #ifdef __cplusplus
 }
 #endif

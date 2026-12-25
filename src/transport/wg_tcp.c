@@ -465,6 +465,20 @@ void sliver_wg_tcp_set_device(sliver_wg_tcp_t *t, sliver_wg_device_t *dev) {
   }
 }
 
+void sliver_wg_tcp_shutdown(sliver_wg_tcp_t *t) {
+  if (t == NULL || t->lock == NULL) {
+    return;
+  }
+  sliver_mutex_lock(t->lock);
+  if (t->state == 2) {
+    (void)tcp_send_seg(t, F_FIN | F_ACK, t->snd_nxt, t->rcv_nxt, NULL, 0, 0);
+    t->snd_nxt += 1;
+    t->state = 3;
+    t->peer_closed = 1; /* a pending read returns 0 (EOF) */
+  }
+  sliver_mutex_unlock(t->lock);
+}
+
 void sliver_wg_tcp_set_spare(sliver_wg_tcp_t *t, void *ctx, sliver_wg_tcp_spare_rx_fn rx,
                              sliver_wg_tcp_spare_tick_fn tick) {
   if (t == NULL) {

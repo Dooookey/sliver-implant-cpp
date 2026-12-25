@@ -22,6 +22,11 @@
 /* Parses the text "a[:port][,b[:port]]..." of the dns:// URL into host/port arrays.
  * Returns the number of entries written (capped at `max`), or -1 on a malformed
  * entry. Exposed so the parser can be unit tested without a socket. */
+/* Best-effort transport shutdown before process exit (kill-session): the wg channel sends
+ * FIN on its tunnel TCP so the server's yamux sees EOF instead of waiting for its keepalive
+ * to time out. Other transports no-op (the OS closes a TLS socket with FIN on exit). */
+void sliver_channel_shutdown_transport(void);
+
 int sliver_dns_parse_resolvers(const char *value, size_t value_len, char hosts[][128],
                                uint16_t *ports, size_t max);
 

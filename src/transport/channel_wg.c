@@ -47,6 +47,17 @@ typedef struct {
   char info[96];
 } wg_transport_state_t;
 
+/* Active wg channel TCP connection (one session per process): used by the kill-session
+ * graceful shutdown to send FIN before exit. */
+static sliver_wg_tcp_t *g_active_tcp = NULL;
+
+void sliver_channel_shutdown_transport(void) {
+  sliver_wg_tcp_t *t = g_active_tcp;
+  if (t != NULL) {
+    sliver_wg_tcp_shutdown(t);
+  }
+}
+
 static long wg_tr_read(sliver_transport_t *t, void *buf, size_t len) {
   wg_transport_state_t *s = (wg_transport_state_t *)t->state;
   return sliver_wg_tcp_read(s->tcp, buf, len);
@@ -67,6 +78,9 @@ static void wg_tr_close(sliver_transport_t *t) {
     s->fwd = NULL;
   }
   if (s->tcp != NULL) {
+    if (g_active_tcp == s->tcp) {
+      g_active_tcp = NULL;
+    }
     sliver_wg_tcp_close(s->tcp);
     s->tcp = NULL;
   }
@@ -238,6 +252,7 @@ int sliver_channel_wg_dial(const char *c2_url, const char *host, uint16_t port,
   }
   st->dev = dev;
   st->tcp = tcp;
+  g_active_tcp = tcp;
   /* The tcp connection was created against the stack local `dev`; point it at the heap copy
    * that lives as long as the channel. */
   sliver_wg_tcp_set_device(tcp, &st->dev);
