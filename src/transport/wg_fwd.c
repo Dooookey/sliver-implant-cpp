@@ -655,7 +655,9 @@ void sliver_wgfwd_tick(sliver_wgfwd_t *f, sliver_wg_device_t *dev, int64_t now) 
         c->dead = 1;
       }
     } else if (c->state == 2) {
-      if (c->stop && !c->dead && !c->rst_sent) {
+      if (c->stop && !c->rst_sent) {
+        /* Relay failed (target unreachable / removed): reset the operator's connection
+         * instead of leaving it hanging forever. Runs even when `dead` is already set. */
         (void)fwd_seg_send(c, dev, F_RST | F_ACK, c->snd_nxt, NULL, 0);
         c->rst_sent = 1;
       }
