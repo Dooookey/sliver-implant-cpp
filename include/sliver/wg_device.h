@@ -26,6 +26,20 @@ typedef struct sliver_wg_device {
   int64_t last_send_ms;
   int64_t last_recv_ms;
   uint32_t index_counter;
+  /* --- rekey (WireGuard RekeyAfterTime is 120 s, RejectAfterTime 180 s) -------------
+   * The initiator must install a fresh keypair before the responder rejects the old one.
+   * The handshake runs on `rekey` (a scratch session with the same static keys) so the
+   * live keypair in `session` keeps carrying traffic until the new keys are installed. */
+  uint8_t static_priv[SLIVER_WG_KEY_LEN];
+  uint8_t static_pub[SLIVER_WG_KEY_LEN];
+  sliver_wg_session_t rekey;
+  int rekey_active;
+  int64_t rekey_started_ms;
+  int64_t keys_installed_ms;
+  /* Previous keypair kept briefly after a rekey so late packets encrypted with the old
+   * keys are still accepted (the responder keeps its previous keypair too). */
+  sliver_wg_session_t prev;
+  int64_t prev_until_ms;
 } sliver_wg_device_t;
 
 /* Opens a connected UDP socket to peer_ip:peer_port and prepares the Noise session from

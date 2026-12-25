@@ -42,6 +42,90 @@ static void wg_set_err(char *err, size_t err_cap, const char *msg) {
   }
 }
 
+/* WireGuard rekey timings: the initiator should rekey after RekeyAfterTime (120 s) and
+ * the responder rejects a keypair after RejectAfterTime (180 s). Start early and retry. */
+#define WG_REKEY_AFTER_MS 100000
+#define WG_REKEY_RETRY_MS 2000
+#define WG_REKEY_GRACE_MS 15000
+
+static uint32_t wg_next_index(sliver_wg_device_t *d) {
+  uint8_t rb[4];
+  uint32_t sender;
+  if (sliver_random_bytes(rb, sizeof(rb)) != 0) {
+    return 0;
+  }
+  sender = wg_get_le32(rb) ^ (d->index_counter++ * 2654435761u);
+  return sender == 0 ? 1 : sender;
+}
+
+/* Sends a handshake initiation on the scratch `rekey` session (statics from open()). */
+static int wg_rekey_start(sliver_wg_device_t *d) {
+  uint8_t msg[SLIVER_WG_INIT_MSG_SIZE];
+  uint32_t sender = wg_next_index(d);
+  if (sender == 0) {
+    return -1;
+  }
+  if (sliver_wg_session_init(&d->rekey, d->static_priv, d->static_pub) != 0) {
+    return -1;
+  }
+  if (sliver_wg_handshake_initiate(&d->rekey, sender, msg) != 0) {
+    return -1;
+  }
+  if (sliver_socket_send((sliver_socket_t *)d->sock, msg, sizeof(msg)) !=
+      (long)sizeof(msg)) {
+    return -1;
+  }
+  d->rekey_active = 1;
+  d->rekey_started_ms = (int64_t)sliver_now_ms();
+  LOG_DEBUG("wg: rekey initiation sent (sender index %u)", (unsigned)sender);
+  return 0;
+}
+
+static void wg_device_maybe_rekey(sliver_wg_device_t *d) {
+  int64_t now;
+  if (d == NULL || d->sock == NULL || !d->handshake_done || d->session.state != 2) {
+    return;
+  }
+  now = (int64_t)sliver_now_ms();
+  if (!d->rekey_active) {
+    if (d->keys_installed_ms == 0) {
+      d->keys_installed_ms = now;
+      return;
+    }
+    if (now - d->keys_installed_ms >= WG_REKEY_AFTER_MS) {
+      (void)wg_rekey_start(d);
+    }
+    return;
+  }
+  if (now - d->rekey_started_ms >= WG_REKEY_RETRY_MS) {
+    (void)wg_rekey_start(d); /* no response yet: fresh ephemeral + sender index */
+  }
+}
+
+/* Installs the keypair derived by a consumed rekey response into the live session. */
+static int wg_rekey_consume(sliver_wg_device_t *d, const uint8_t *buf, size_t n) {
+  int64_t now = (int64_t)sliver_now_ms();
+  if (sliver_wg_handshake_consume_response(&d->rekey, buf, n) != 0) {
+    return -1;
+  }
+  memcpy(&d->prev, &d->session, sizeof(d->prev));
+  d->prev_until_ms = now + WG_REKEY_GRACE_MS;
+  memcpy(d->session.send_key, d->rekey.send_key, SLIVER_WG_KEY_LEN);
+  memcpy(d->session.recv_key, d->rekey.recv_key, SLIVER_WG_KEY_LEN);
+  memcpy(d->session.remote_ephemeral_pub, d->rekey.remote_ephemeral_pub, SLIVER_WG_KEY_LEN);
+  d->session.local_index = d->rekey.local_index;
+  d->session.remote_index = d->rekey.remote_index;
+  d->session.send_counter = 0;
+  d->session.recv_counter = 0;
+  d->session.keys_ready = 1;
+  d->session.state = 2;
+  d->keys_installed_ms = now;
+  d->rekey_active = 0;
+  d->last_send_ms = 0;
+  LOG_DEBUG("wg: rekey complete");
+  return 0;
+}
+
 int sliver_wg_device_open(sliver_wg_device_t *d, const char *peer_ip, uint16_t peer_port,
                           const char *local_priv_hex, const char *remote_pub_hex, char *err,
                           size_t err_cap) {
@@ -61,6 +145,8 @@ int sliver_wg_device_open(sliver_wg_device_t *d, const char *peer_ip, uint16_t p
     wg_set_err(err, err_cap, "wg: session init failed (bad peer key?)");
     return -1;
   }
+  memcpy(d->static_priv, priv, SLIVER_WG_KEY_LEN);
+  memcpy(d->static_pub, pub, SLIVER_WG_KEY_LEN);
   (void)snprintf(d->peer_ip, sizeof(d->peer_ip), "%s", peer_ip);
   d->peer_port = peer_port;
   d->sock = sliver_udp_open(peer_ip, peer_port);
@@ -136,6 +222,7 @@ int sliver_wg_device_handshake(sliver_wg_device_t *d, int timeout_ms, int tries,
         int rc = sliver_wg_handshake_consume_response(&d->session, buf, (size_t)n);
         if (rc == 0) {
           d->handshake_done = 1;
+          d->keys_installed_ms = (int64_t)sliver_now_ms();
           LOG_DEBUG("wg: handshake response consumed");
           return 0;
         }
@@ -178,6 +265,7 @@ int sliver_wg_device_poll(sliver_wg_device_t *d, uint8_t *out, size_t out_cap, s
   if (d == NULL || d->sock == NULL || out == NULL || out_len == NULL) {
     return -1;
   }
+  wg_device_maybe_rekey(d);
   sliver_socket_set_recv_timeout((sliver_socket_t *)d->sock, timeout_ms);
   n = sliver_socket_recv((sliver_socket_t *)d->sock, buf, sizeof(buf));
   if (n <= 0) {
@@ -185,9 +273,13 @@ int sliver_wg_device_poll(sliver_wg_device_t *d, uint8_t *out, size_t out_cap, s
   }
   d->last_recv_ms = (int64_t)sliver_now_ms();
   if ((size_t)n == SLIVER_WG_RESP_MSG_SIZE && wg_get_le32(buf) == SLIVER_WG_MSG_RESPONSE) {
+    if (d->rekey_active && wg_rekey_consume(d, buf, (size_t)n) == 0) {
+      return 0; /* no IP packet in a handshake message */
+    }
     if (d->session.state == 1 &&
         sliver_wg_handshake_consume_response(&d->session, buf, (size_t)n) == 0) {
       d->handshake_done = 1;
+      d->keys_installed_ms = (int64_t)sliver_now_ms();
     }
     return 0; /* no IP packet in a handshake message */
   }
@@ -195,7 +287,15 @@ int sliver_wg_device_poll(sliver_wg_device_t *d, uint8_t *out, size_t out_cap, s
     return 0; /* cookie reply or garbage: ignore */
   }
   if (sliver_wg_transport_open(&d->session, buf, (size_t)n, out, out_cap, out_len) != 0) {
-    return -1;
+    /* A packet the responder encrypted with the previous keypair may still be in flight
+     * right after a rekey. Try it, and drop anything undecryptable: a stray packet must
+     * never tear the tunnel down (WireGuard silently discards). */
+    if (d->prev_until_ms > (int64_t)sliver_now_ms() &&
+        sliver_wg_transport_open(&d->prev, buf, (size_t)n, out, out_cap, out_len) == 0) {
+      return 1;
+    }
+    LOG_DEBUG("wg: dropped undecryptable transport packet (%u bytes)", (unsigned)n);
+    return 0;
   }
   return 1;
 }
