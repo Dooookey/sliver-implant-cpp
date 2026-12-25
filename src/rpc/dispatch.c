@@ -36,6 +36,7 @@
 #include "sliver/crypto.h"
 #include "sliver/os.h"
 #include "sliver/proc.h"
+#include "sliver/wg_fwd.h"
 
 /* Forward declaration: the handler table lives above the implementations. */
 static int handle_ping_impl(const sliver_envelope_t *req, sliver_buf_t *out);
@@ -3189,6 +3190,81 @@ static int handle_inproc_execute_assembly(const sliver_envelope_t *req, sliver_b
   return -2; /* the worker answers with the request envelope id */
 }
 
+/* --- WireGuard port forwarders (wg-portfwd add / rm / list) ------------ */
+
+static int handle_wg_portfwd_add(const sliver_envelope_t *req, sliver_buf_t *out) {
+  sliver_wg_portfwd_start_req_t sreq;
+  sliver_wgfwd_t *f = sliver_wgfwd_current();
+  int32_t id = 0;
+  char local[64];
+  char err[128];
+
+  if (sliver_wg_portfwd_start_req_decode(req->data, req->data_len, &sreq) != 0) {
+    return sliver_wg_portfwd_encode(out, 0, NULL, NULL, "wg-portfwd add: malformed request");
+  }
+  if (f == NULL) {
+    return sliver_wg_portfwd_encode(out, 0, NULL, NULL,
+                                     "wg-portfwd add: no WireGuard tunnel on this session");
+  }
+  if (sliver_wgfwd_add(f, sreq.local_port, sreq.remote, &id, local, sizeof(local)) != 0) {
+    (void)snprintf(err, sizeof(err), "wg-portfwd add: cannot listen on port %d (%s)",
+                   (int)sreq.local_port,
+                   sreq.local_port <= 0 || sreq.local_port > 65535
+                       ? "invalid port"
+                       : "invalid target or no free forwarder slot");
+    return sliver_wg_portfwd_encode(out, 0, NULL, NULL, err);
+  }
+  return sliver_wg_portfwd_encode(out, id, local, sreq.remote, NULL);
+}
+
+static int handle_wg_portfwd_rm(const sliver_envelope_t *req, sliver_buf_t *out) {
+  int32_t id = 0;
+  sliver_wgfwd_t *f = sliver_wgfwd_current();
+  sliver_wgfwd_entry_t e;
+  char err[96];
+
+  if (sliver_wg_portfwd_stop_req_decode(req->data, req->data_len, &id) != 0) {
+    return sliver_wg_portfwd_encode(out, 0, NULL, NULL, "wg-portfwd rm: malformed request");
+  }
+  if (f == NULL) {
+    return sliver_wg_portfwd_encode(out, 0, NULL, NULL,
+                                     "wg-portfwd rm: no WireGuard tunnel on this session");
+  }
+  if (sliver_wgfwd_remove(f, id, &e) != 0) {
+    (void)snprintf(err, sizeof(err), "no forwarder found for id %d", (int)id);
+    return sliver_wg_portfwd_encode(out, 0, NULL, NULL, err);
+  }
+  return sliver_wg_portfwd_encode(out, e.id, e.local, e.remote, NULL);
+}
+
+static int handle_wg_portfwd_list(const sliver_envelope_t *req, sliver_buf_t *out) {
+  sliver_wgfwd_t *f = sliver_wgfwd_current();
+  sliver_wgfwd_entry_t entries[16];
+  sliver_wg_fwd_info_t info[16];
+  int count = 0;
+  int n = 0;
+  int i;
+
+  (void)req;
+  if (f != NULL) {
+    count = sliver_wgfwd_count(f);
+    if (count > 16) {
+      count = 16;
+    }
+    for (i = 0; i < count; ++i) {
+      if (sliver_wgfwd_get(f, i, &entries[n]) == 0) {
+        n++;
+      }
+    }
+  }
+  for (i = 0; i < n; ++i) {
+    info[i].id = entries[i].id;
+    info[i].local = entries[i].local;
+    info[i].remote = entries[i].remote;
+  }
+  return sliver_wg_forwarders_encode(out, info, (size_t)n, NULL);
+}
+
 static const rpc_entry_t g_handlers[] = {
   {SLIVER_MSG_EXECUTE_WINDOWS_REQ, SLIVER_MSG_EXECUTE_WINDOWS, handle_execute_windows_async_entry},
   {SLIVER_MSG_CHOWN_REQ, SLIVER_MSG_CHOWN, handle_chown},
@@ -3268,6 +3344,9 @@ static const rpc_entry_t g_handlers[] = {
   {SLIVER_MSG_CHMOD_REQ, SLIVER_MSG_CHMOD, handle_chmod_async},
   {SLIVER_MSG_CHTIMES_REQ, SLIVER_MSG_CHTIMES, handle_chtimes_async},
   {SLIVER_MSG_CURRENT_TOKEN_OWNER_REQ, SLIVER_MSG_CURRENT_TOKEN_OWNER, sliver_rpc_handle_token_owner},
+  {SLIVER_MSG_WG_START_PORTFWD_REQ, SLIVER_MSG_WG_START_PORTFWD_REQ, handle_wg_portfwd_add},
+  {SLIVER_MSG_WG_STOP_PORTFWD_REQ, SLIVER_MSG_WG_STOP_PORTFWD_REQ, handle_wg_portfwd_rm},
+  {SLIVER_MSG_WG_LIST_FORWARDERS_REQ, SLIVER_MSG_WG_LIST_FORWARDERS_REQ, handle_wg_portfwd_list},
 };
 
 void sliver_rpc_result_free(sliver_rpc_result_t *result) {

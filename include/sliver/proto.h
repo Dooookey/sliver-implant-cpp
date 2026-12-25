@@ -621,6 +621,36 @@ int sliver_beacon_tasks_decode(const void *data, size_t len, char *id, size_t id
 #define SLIVER_MSG_REGISTRY_READ_HIVE_REQ 133u
 #define SLIVER_MSG_EXECUTE_CHILDREN_REQ 136u
 
+/* --- WireGuard port forwarders (wg-portfwd, messages 74-79) --------------- */
+#define SLIVER_MSG_WG_START_PORTFWD_REQ 74u
+#define SLIVER_MSG_WG_STOP_PORTFWD_REQ 75u
+#define SLIVER_MSG_WG_START_SOCKS_REQ 76u
+#define SLIVER_MSG_WG_STOP_SOCKS_REQ 77u
+#define SLIVER_MSG_WG_LIST_FORWARDERS_REQ 78u
+#define SLIVER_MSG_WG_LIST_SOCKS_REQ 79u
+
+/* WGPortForwardStartReq{LocalPort=1, RemoteAddress=2, Request=9} */
+typedef struct {
+  int32_t local_port;
+  char remote[128];
+} sliver_wg_portfwd_start_req_t;
+
+typedef struct {
+  int32_t id;
+  const char *local;
+  const char *remote;
+} sliver_wg_fwd_info_t;
+
+int sliver_wg_portfwd_start_req_decode(const void *data, size_t len,
+                                       sliver_wg_portfwd_start_req_t *out);
+int sliver_wg_portfwd_stop_req_decode(const void *data, size_t len, int32_t *id);
+/* WGPortForward{Forwarder=1, Response=9}; local==NULL|"" omits the Forwarder (error reply). */
+int sliver_wg_portfwd_encode(sliver_buf_t *out, int32_t id, const char *local,
+                             const char *remote, const char *err);
+/* WGTCPForwarders{Forwarders=1 repeated, Response=9}. */
+int sliver_wg_forwarders_encode(sliver_buf_t *out, const sliver_wg_fwd_info_t *fwds,
+                                size_t count, const char *err);
+
 #ifdef __cplusplus
 }
 #endif

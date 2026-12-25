@@ -35,6 +35,7 @@
 #include "sliver/transport.h"
 #include "sliver/wg_device.h"
 #include "sliver/wg_tcp.h"
+#include "sliver/wg_fwd.h"
 
 #include "sliver/log.h"
 #include "sliver/platform.h"
@@ -42,6 +43,7 @@
 typedef struct {
   sliver_wg_device_t dev;
   sliver_wg_tcp_t *tcp;
+  sliver_wgfwd_t *fwd; /* wg-portfwd forwarders sharing this tunnel */
   char info[96];
 } wg_transport_state_t;
 
@@ -59,6 +61,10 @@ static void wg_tr_close(sliver_transport_t *t) {
   wg_transport_state_t *s = (wg_transport_state_t *)t->state;
   if (s == NULL) {
     return;
+  }
+  if (s->fwd != NULL) {
+    sliver_wgfwd_destroy(s->fwd);
+    s->fwd = NULL;
   }
   if (s->tcp != NULL) {
     sliver_wg_tcp_close(s->tcp);
@@ -235,6 +241,12 @@ int sliver_channel_wg_dial(const char *c2_url, const char *host, uint16_t port,
   /* The tcp connection was created against the stack local `dev`; point it at the heap copy
    * that lives as long as the channel. */
   sliver_wg_tcp_set_device(tcp, &st->dev);
+  /* wg-portfwd listeners share this tunnel: non-C2 TCP flows are dispatched from the pump. */
+  st->fwd = sliver_wgfwd_create(local_ip);
+  if (st->fwd != NULL) {
+    sliver_wg_tcp_set_spare(tcp, st->fwd, (sliver_wg_tcp_spare_rx_fn)sliver_wgfwd_rx,
+                             (sliver_wg_tcp_spare_tick_fn)sliver_wgfwd_tick);
+  }
   (void)snprintf(st->info, sizeof(st->info), "WireGuard / Noise_IK");
   tr->read = wg_tr_read;
   tr->write = wg_tr_write;

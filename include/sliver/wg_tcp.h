@@ -35,11 +35,20 @@ sliver_wg_tcp_t *sliver_wg_tcp_connect(sliver_wg_device_t *dev, uint32_t local_i
  * stack local passed to sliver_wg_tcp_connect dies when the dial returns). */
 void sliver_wg_tcp_set_device(sliver_wg_tcp_t *t, sliver_wg_device_t *dev);
 
+/* Optional handler for IPv4/TCP packets on the tunnel device that do not belong to this
+ * connection (wg-portfwd / wg-socks listeners share the tunnel). Called from the pump with
+ * the connection's state lock held; it may call sliver_wg_device_send but must not block. */
+typedef void (*sliver_wg_tcp_spare_rx_fn)(void *ctx, sliver_wg_device_t *dev,
+                                          const uint8_t *ip_pkt, size_t len);
+typedef void (*sliver_wg_tcp_spare_tick_fn)(void *ctx, sliver_wg_device_t *dev, int64_t now_ms);
+void sliver_wg_tcp_set_spare(sliver_wg_tcp_t *t, void *ctx, sliver_wg_tcp_spare_rx_fn rx,
+                             sliver_wg_tcp_spare_tick_fn tick);
+
 /* Writes up to `len` bytes (all of them, or -1). Blocks while the send buffer is full. */
 long sliver_wg_tcp_write(sliver_wg_tcp_t *t, const void *buf, size_t len);
 
-/* Reads up to `len` bytes, waiting up to ~30s for data. Returns >0, 0 on EOF (peer FIN) or
- * -1 on error/timeout with nothing received. */
+/* Reads up to `len` bytes. Returns >0, 0 on EOF (peer FIN), -2 when nothing arrived in a short
+ * ~100 ms window (yamux treats -2 as "no data yet" and retries) and -1 on a transport error. */
 long sliver_wg_tcp_read(sliver_wg_tcp_t *t, void *buf, size_t len);
 
 /* 1 while the connection is open (established, peer has not closed). */

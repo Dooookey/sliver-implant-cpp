@@ -2368,3 +2368,109 @@ int sliver_tunnel_close_encode_reverse(sliver_buf_t *out, uint64_t terminal_sequ
   }
   return sliver_buf_put_uint64(out, 8, tunnel_id);
 }
+
+/* --- WireGuard port forwarders (wg-portfwd) ----------------------------- */
+
+int sliver_wg_portfwd_start_req_decode(const void *data, size_t len,
+                                       sliver_wg_portfwd_start_req_t *out) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  int rc;
+
+  if (out == NULL) {
+    return -1;
+  }
+  memset(out, 0, sizeof(*out));
+  sliver_reader_init(&r, data, len);
+  while ((rc = sliver_reader_next(&r, &field, &wire)) == 0) {
+    if (field == 1 && wire == 0) {
+      uint64_t v;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      out->local_port = (int32_t)(uint32_t)v;
+    } else if (field == 2 && wire == 2) {
+      if (sliver_reader_string(&r, out->remote, sizeof(out->remote)) != 0) {
+        return -1;
+      }
+    } else if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return rc == 1 ? 0 : -1;
+}
+
+int sliver_wg_portfwd_stop_req_decode(const void *data, size_t len, int32_t *id) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  int rc;
+
+  if (id == NULL) {
+    return -1;
+  }
+  *id = 0;
+  sliver_reader_init(&r, data, len);
+  while ((rc = sliver_reader_next(&r, &field, &wire)) == 0) {
+    if (field == 1 && wire == 0) {
+      uint64_t v;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      *id = (int32_t)(uint32_t)v;
+    } else if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return rc == 1 ? 0 : -1;
+}
+
+static int wg_forwarder_msg_encode(sliver_buf_t *m, int32_t id, const char *local,
+                                    const char *remote) {
+  sliver_buf_init(m);
+  if (sliver_buf_put_int32(m, 1, id) != 0 ||
+      sliver_buf_put_string(m, 2, local != NULL ? local : "") != 0 ||
+      sliver_buf_put_string(m, 3, remote != NULL ? remote : "") != 0) {
+    sliver_buf_free(m);
+    return -1;
+  }
+  return 0;
+}
+
+int sliver_wg_portfwd_encode(sliver_buf_t *out, int32_t id, const char *local,
+                             const char *remote, const char *err) {
+  sliver_buf_t m;
+  if (out == NULL) {
+    return -1;
+  }
+  if (local != NULL && local[0] != '\0') {
+    if (wg_forwarder_msg_encode(&m, id, local, remote) != 0) {
+      return -1;
+    }
+    if (sliver_buf_put_bytes(out, 1, m.data, m.len) != 0) {
+      sliver_buf_free(&m);
+      return -1;
+    }
+    sliver_buf_free(&m);
+  }
+  return encode_response(out, err);
+}
+
+int sliver_wg_forwarders_encode(sliver_buf_t *out, const sliver_wg_fwd_info_t *fwds,
+                                size_t count, const char *err) {
+  size_t i;
+  if (out == NULL) {
+    return -1;
+  }
+  for (i = 0; i < count; ++i) {
+    sliver_buf_t m;
+    if (wg_forwarder_msg_encode(&m, fwds[i].id, fwds[i].local, fwds[i].remote) != 0) {
+      return -1;
+    }
+    if (sliver_buf_put_bytes(out, 1, m.data, m.len) != 0) {
+      sliver_buf_free(&m);
+      return -1;
+    }
+    sliver_buf_free(&m);
+  }
+  return encode_response(out, err);
+}

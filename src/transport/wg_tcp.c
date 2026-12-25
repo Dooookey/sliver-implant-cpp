@@ -37,6 +37,10 @@ struct sliver_wg_tcp {
   size_t tx_len, tx_cap;
   int64_t last_tx_ms;
   sliver_mutex_t *lock;
+  /* Packets on the tunnel device that are not for this stream (wg-portfwd listeners). */
+  void *spare;
+  sliver_wg_tcp_spare_rx_fn spare_rx;
+  sliver_wg_tcp_spare_tick_fn spare_tick;
 };
 
 static void put_be16(uint8_t *p, uint16_t v) {
@@ -238,14 +242,16 @@ static void tcp_handle_packet(sliver_wg_tcp_t *t, const uint8_t *buf, size_t ple
   if (ihl < 20 || total < ihl + 20 || total > plen || buf[9] != 6) {
     return;
   }
-  if (get_be32(buf + 12) != t->remote_ip || get_be32(buf + 16) != t->local_ip) {
-    return;
-  }
   tcp = buf + ihl;
   tlen = total - ihl;
   sport = get_be16(tcp + 0);
   dport = get_be16(tcp + 2);
-  if (sport != t->remote_port || dport != t->local_port) {
+  if (sport != t->remote_port || dport != t->local_port ||
+      get_be32(buf + 12) != t->remote_ip || get_be32(buf + 16) != t->local_ip) {
+    /* Not for this stream: hand it to the shared-tunnel listeners (wg-portfwd etc.). */
+    if (t->spare_rx != NULL) {
+      t->spare_rx(t->spare, t->dev, buf, total);
+    }
     return;
   }
   seq = get_be32(tcp + 4);
@@ -387,6 +393,9 @@ static int tcp_pump_locked(sliver_wg_tcp_t *t, int timeout_ms) {
   if (t->state == 2) {
     (void)tcp_flush(t);
   }
+  if (t->spare_tick != NULL) {
+    t->spare_tick(t->spare, t->dev, now);
+  }
   return r;
 }
 
@@ -454,6 +463,18 @@ void sliver_wg_tcp_set_device(sliver_wg_tcp_t *t, sliver_wg_device_t *dev) {
   if (t != NULL && dev != NULL) {
     t->dev = dev;
   }
+}
+
+void sliver_wg_tcp_set_spare(sliver_wg_tcp_t *t, void *ctx, sliver_wg_tcp_spare_rx_fn rx,
+                             sliver_wg_tcp_spare_tick_fn tick) {
+  if (t == NULL) {
+    return;
+  }
+  sliver_mutex_lock(t->lock);
+  t->spare = ctx;
+  t->spare_rx = rx;
+  t->spare_tick = tick;
+  sliver_mutex_unlock(t->lock);
 }
 
 long sliver_wg_tcp_write(sliver_wg_tcp_t *t, const void *buf, size_t len) {
