@@ -224,6 +224,9 @@ int sliver_channel_wg_dial(const char *c2_url, const char *host, uint16_t port,
   }
   st->dev = dev;
   st->tcp = tcp;
+  /* The tcp connection was created against the stack local `dev`; point it at the heap copy
+   * that lives as long as the channel. */
+  sliver_wg_tcp_set_device(tcp, &st->dev);
   (void)snprintf(st->info, sizeof(st->info), "WireGuard / Noise_IK");
   tr->read = wg_tr_read;
   tr->write = wg_tr_write;

@@ -30,6 +30,11 @@ sliver_wg_tcp_t *sliver_wg_tcp_connect(sliver_wg_device_t *dev, uint32_t local_i
                                        uint16_t remote_port, int timeout_ms, char *err,
                                        size_t err_cap);
 
+/* Rebinds the device the connection uses. sliver_channel_wg_dial copies the device
+ * struct into its heap transport state, so the connection must point at that copy (the
+ * stack local passed to sliver_wg_tcp_connect dies when the dial returns). */
+void sliver_wg_tcp_set_device(sliver_wg_tcp_t *t, sliver_wg_device_t *dev);
+
 /* Writes up to `len` bytes (all of them, or -1). Blocks while the send buffer is full. */
 long sliver_wg_tcp_write(sliver_wg_tcp_t *t, const void *buf, size_t len);
 

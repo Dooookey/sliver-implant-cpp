@@ -450,6 +450,12 @@ sliver_wg_tcp_t *sliver_wg_tcp_connect(sliver_wg_device_t *dev, uint32_t local_i
   return t;
 }
 
+void sliver_wg_tcp_set_device(sliver_wg_tcp_t *t, sliver_wg_device_t *dev) {
+  if (t != NULL && dev != NULL) {
+    t->dev = dev;
+  }
+}
+
 long sliver_wg_tcp_write(sliver_wg_tcp_t *t, const void *buf, size_t len) {
   const uint8_t *p = (const uint8_t *)buf;
   size_t off = 0;
