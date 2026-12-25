@@ -194,6 +194,95 @@ int main(void) {
     }
   }
 
+  /* --- P-C1: cookie / MAC2 ---------------------------------------------------- */
+  {
+    sliver_wg_session_t cs;
+    unsigned char cinit[SLIVER_WG_INIT_MSG_SIZE];
+    unsigned char creply[SLIVER_WG_COOKIE_REPLY_SIZE];
+    unsigned char cookie[16];
+    unsigned char bad[SLIVER_WG_COOKIE_REPLY_SIZE];
+    static const char *COOKIE_HEX = "00112233445566778899aabbccddeeff";
+    static const char *REPLY_HEX =
+        "0300000044332211000102030405060708090a0b0c0d0e0f1011121314151617"
+        "f086408b5f7a3765ce3959aca9dbd5e1be9db711c954559d046929a4a3bf0c1e";
+    (void)hex2bin(COOKIE_HEX, cookie, sizeof(cookie));
+    if (sliver_wg_session_init(&cs, init_priv, resp_pub) != 0) {
+      check(0, "cookie: session init");
+    } else {
+      sliver_wg_set_cookie(&cs, cookie);
+      if (sliver_wg_handshake_initiate_det(&cs, init_eph, ts, 0x11223344u, cinit) != 0) {
+        check(0, "cookie: initiation");
+      } else {
+        /* keyed BLAKE2s-128(cookie, msg[:132]) from Go x/crypto/blake2s */
+        eq_hex(cinit + 132, 16, "6565f211a734b3f3e3d1b32187f6b5d0",
+               "MAC2 = keyed BLAKE2s-128(cookie, msg[:132]) matches the Go vector");
+        check(memcmp(cinit + 116, init_msg + 116, 16) == 0,
+              "MAC1 is unchanged by the cookie");
+        check(hex2bin(REPLY_HEX, creply, sizeof(creply)) == sizeof(creply) &&
+                  sliver_wg_consume_cookie_reply(&cs, creply, sizeof(creply)) == 0 &&
+                  memcmp(cs.cookie, cookie, 16) == 0,
+              "cookie reply decrypts (XChaCha20-Poly1305, AAD=MAC1) to the expected cookie");
+        memcpy(bad, creply, sizeof(bad));
+        bad[40] ^= 1;
+        memset(cs.cookie, 0, sizeof(cs.cookie));
+        check(sliver_wg_consume_cookie_reply(&cs, bad, sizeof(bad)) == -1 && cs.cookie[0] == 0,
+              "tampered cookie reply is rejected and leaves the cookie alone");
+      }
+    }
+  }
+
+  /* --- P-C2: replay window ---------------------------------------------------- */
+  {
+    sliver_wg_session_t tx;
+    sliver_wg_session_t rx;
+    unsigned char tmpmsg[SLIVER_WG_INIT_MSG_SIZE];
+    unsigned char rp[5][64];
+    size_t rpl[5];
+    unsigned char kp[64];
+    unsigned char out[64];
+    size_t ol = 0;
+    size_t kl = 0;
+    int i;
+
+    /* Fresh derived keypair (the tamper test above put s back into state 1). */
+    (void)sliver_wg_session_init(&tx, init_priv, resp_pub);
+    (void)sliver_wg_handshake_initiate_det(&tx, init_eph, ts, 0x11223344u, tmpmsg);
+    (void)sliver_wg_handshake_consume_response(&tx, resp_msg, sizeof(resp_msg));
+    rx = tx;
+    rx.local_index = tx.remote_index;
+    /* The responder half decrypts initiator->responder packets with out1 (the initiator's send_key). */
+    memcpy(rx.recv_key, tx.send_key, 32);
+    sliver_wg_replay_reset(&rx);
+    tx.send_counter = 0;
+    for (i = 0; i < 5; ++i) {
+      if (sliver_wg_transport_seal(&tx, (const unsigned char *)"REPLAY-TEST-16B!", 16, rp[i],
+                                   sizeof(rp[i]), &rpl[i]) != 0) {
+        check(0, "replay: seal helper");
+      }
+    }
+    check(sliver_wg_transport_open(&rx, rp[0], rpl[0], out, sizeof(out), &ol) == 0,
+          "replay: in-order counter 0 accepted");
+    check(sliver_wg_transport_open(&rx, rp[3], rpl[3], out, sizeof(out), &ol) == 0,
+          "replay: later counter 3 accepted out of order");
+    check(sliver_wg_transport_open(&rx, rp[1], rpl[1], out, sizeof(out), &ol) == 0,
+          "replay: skipped counter 1 accepted later");
+    check(sliver_wg_transport_open(&rx, rp[3], rpl[3], out, sizeof(out), &ol) == -1,
+          "replay: duplicate counter 3 rejected");
+    check(sliver_wg_transport_open(&rx, rp[2], rpl[2], out, sizeof(out), &ol) == 0,
+          "replay: counter 2 accepted");
+    check(sliver_wg_transport_open(&rx, rp[4], rpl[4], out, sizeof(out), &ol) == 0,
+          "replay: counter 4 accepted");
+    for (i = 0; i < 2100; ++i) {
+      if (sliver_wg_transport_seal(&tx, NULL, 0, kp, sizeof(kp), &kl) != 0 ||
+          sliver_wg_transport_open(&rx, kp, kl, out, sizeof(out), &ol) != 0) {
+        break;
+      }
+    }
+    check(i == 2100, "replay: 2100 consecutive keepalive counters accepted");
+    check(sliver_wg_transport_open(&rx, rp[0], rpl[0], out, sizeof(out), &ol) == -1,
+          "replay: counter older than the 2048 window rejected");
+  }
+
   if (failures == 0) {
     printf("wg noise checks passed\n");
     return 0;

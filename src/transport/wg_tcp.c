@@ -21,6 +21,16 @@
 #define F_PSH 0x08
 #define F_ACK 0x10
 
+/* Out-of-order receive cache: later segments are kept here until the gap they follow
+ * arrives, instead of being dropped and waiting for the peer's retransmission timer. */
+#define WG_TCP_OOO_SLOTS 8
+typedef struct {
+  uint8_t used;
+  uint32_t seq;
+  uint16_t len;
+  uint8_t data[WG_TCP_MSS];
+} wg_tcp_ooo_t;
+
 struct sliver_wg_tcp {
   sliver_wg_device_t *dev;
   uint32_t local_ip, remote_ip;
@@ -35,6 +45,7 @@ struct sliver_wg_tcp {
   size_t rx_len, rx_cap;
   uint8_t *tx; /* bytes from snd_una (sent-unacked + unsent) */
   size_t tx_len, tx_cap;
+  wg_tcp_ooo_t ooo[WG_TCP_OOO_SLOTS];
   int64_t last_tx_ms;
   sliver_mutex_t *lock;
   /* Packets on the tunnel device that are not for this stream (wg-portfwd listeners). */
@@ -226,6 +237,68 @@ static int rx_append(sliver_wg_tcp_t *t, const uint8_t *data, size_t len) {
   return 0;
 }
 
+static void tcp_ooo_store(sliver_wg_tcp_t *t, uint32_t seq, const uint8_t *data, size_t len) {
+  int i;
+  int free_slot = -1;
+  if (len == 0 || len > WG_TCP_MSS ||
+      (int32_t)(seq + (uint32_t)len - t->rcv_nxt) <= 0) {
+    return; /* entire segment is already before rcv_nxt */
+  }
+  for (i = 0; i < WG_TCP_OOO_SLOTS; ++i) {
+    if (t->ooo[i].used && t->ooo[i].seq == seq) {
+      return; /* duplicate */
+    }
+    if (!t->ooo[i].used && free_slot < 0) {
+      free_slot = i;
+    }
+  }
+  if (free_slot < 0) {
+    return; /* cache full: the peer retransmits and the gap-filling segment wins */
+  }
+  memcpy(t->ooo[free_slot].data, data, len);
+  t->ooo[free_slot].seq = seq;
+  t->ooo[free_slot].len = (uint16_t)len;
+  t->ooo[free_slot].used = 1;
+}
+
+/* Appends buffered segments that have become contiguous with rcv_nxt. */
+static void tcp_ooo_drain(sliver_wg_tcp_t *t) {
+  for (;;) {
+    int i;
+    int progressed = 0;
+    for (i = 0; i < WG_TCP_OOO_SLOTS; ++i) {
+      wg_tcp_ooo_t *o = &t->ooo[i];
+      if (!o->used) {
+        continue;
+      }
+      if (o->seq == t->rcv_nxt) {
+        if (rx_append(t, o->data, o->len) != 0) {
+          continue;
+        }
+        t->rcv_nxt += o->len;
+        o->used = 0;
+        progressed = 1;
+        break;
+      }
+      if ((int32_t)(t->rcv_nxt - o->seq) > 0) {
+        uint32_t diff = t->rcv_nxt - o->seq;
+        if (diff < o->len) {
+          if (rx_append(t, o->data + diff, o->len - diff) != 0) {
+            continue;
+          }
+          t->rcv_nxt += o->len - diff;
+        }
+        o->used = 0;
+        progressed = 1;
+        break;
+      }
+    }
+    if (!progressed) {
+      break;
+    }
+  }
+}
+
 /* Processes one IPv4 packet from the device. Locked. */
 static void tcp_handle_packet(sliver_wg_tcp_t *t, const uint8_t *buf, size_t plen) {
   size_t ihl, total, tlen, off, dlen;
@@ -332,8 +405,10 @@ static void tcp_handle_packet(sliver_wg_tcp_t *t, const uint8_t *buf, size_t ple
       if (rx_append(t, tcp + off, dlen) == 0) {
         t->rcv_nxt += (uint32_t)dlen;
       }
+      tcp_ooo_drain(t);
       (void)tcp_send_seg(t, F_ACK, t->snd_nxt, t->rcv_nxt, NULL, 0, 0);
     } else if ((int32_t)(seq - t->rcv_nxt) > 0) {
+      tcp_ooo_store(t, seq, tcp + off, dlen);
       (void)tcp_send_seg(t, F_ACK, t->snd_nxt, t->rcv_nxt, NULL, 0, 0); /* dup ACK */
     } else {
       uint32_t diff = t->rcv_nxt - seq;
@@ -343,6 +418,7 @@ static void tcp_handle_packet(sliver_wg_tcp_t *t, const uint8_t *buf, size_t ple
           t->rcv_nxt = seq + (uint32_t)dlen;
         }
       }
+      tcp_ooo_drain(t);
       (void)tcp_send_seg(t, F_ACK, t->snd_nxt, t->rcv_nxt, NULL, 0, 0);
     }
   }

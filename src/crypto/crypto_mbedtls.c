@@ -132,6 +132,98 @@ int sliver_chachapoly_open(const unsigned char key[SLIVER_CHACHAPOLY_KEY_LEN],
   return rc == 0 ? 0 : -1;
 }
 
+/* --- XChaCha20-Poly1305 (RFC draft-irtf-cfrg-xchacha) --------------------- */
+static uint32_t xc_rotl32(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
+
+static void xc_qr(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
+  *a += *b;
+  *d ^= *a;
+  *d = xc_rotl32(*d, 16);
+  *c += *d;
+  *b ^= *c;
+  *b = xc_rotl32(*b, 12);
+  *a += *b;
+  *d ^= *a;
+  *d = xc_rotl32(*d, 8);
+  *c += *d;
+  *b ^= *c;
+  *b = xc_rotl32(*b, 7);
+}
+
+/* HChaCha20(key, nonce16) -> 32 byte subkey (no final feed-forward addition). */
+static void sliver_hchacha20(const unsigned char key[32], const unsigned char nonce[16],
+                             unsigned char out[32]) {
+  uint32_t st[16];
+  int i;
+  st[0] = 0x61707865u;
+  st[1] = 0x3320646eu;
+  st[2] = 0x79622d32u;
+  st[3] = 0x6b206574u;
+  for (i = 0; i < 8; ++i) {
+    st[4 + i] = (uint32_t)key[4 * i] | ((uint32_t)key[4 * i + 1] << 8) |
+                ((uint32_t)key[4 * i + 2] << 16) | ((uint32_t)key[4 * i + 3] << 24);
+  }
+  for (i = 0; i < 4; ++i) {
+    st[12 + i] = (uint32_t)nonce[4 * i] | ((uint32_t)nonce[4 * i + 1] << 8) |
+                 ((uint32_t)nonce[4 * i + 2] << 16) | ((uint32_t)nonce[4 * i + 3] << 24);
+  }
+  for (i = 0; i < 10; ++i) {
+    xc_qr(&st[0], &st[4], &st[8], &st[12]);
+    xc_qr(&st[1], &st[5], &st[9], &st[13]);
+    xc_qr(&st[2], &st[6], &st[10], &st[14]);
+    xc_qr(&st[3], &st[7], &st[11], &st[15]);
+    xc_qr(&st[0], &st[5], &st[10], &st[15]);
+    xc_qr(&st[1], &st[6], &st[11], &st[12]);
+    xc_qr(&st[2], &st[7], &st[8], &st[13]);
+    xc_qr(&st[3], &st[4], &st[9], &st[14]);
+  }
+  for (i = 0; i < 4; ++i) {
+    out[4 * i] = (unsigned char)(st[i]);
+    out[4 * i + 1] = (unsigned char)(st[i] >> 8);
+    out[4 * i + 2] = (unsigned char)(st[i] >> 16);
+    out[4 * i + 3] = (unsigned char)(st[i] >> 24);
+    out[16 + 4 * i] = (unsigned char)(st[12 + i]);
+    out[16 + 4 * i + 1] = (unsigned char)(st[12 + i] >> 8);
+    out[16 + 4 * i + 2] = (unsigned char)(st[12 + i] >> 16);
+    out[16 + 4 * i + 3] = (unsigned char)(st[12 + i] >> 24);
+  }
+}
+
+static void sliver_xderive(const unsigned char key[32], const unsigned char nonce[24],
+                           unsigned char subkey[32], unsigned char subnonce[12]) {
+  memset(subnonce, 0, 4);
+  memcpy(subnonce + 4, nonce + 16, 8);
+  sliver_hchacha20(key, nonce, subkey);
+}
+
+int sliver_xchachapoly_seal(const unsigned char key[SLIVER_CHACHAPOLY_KEY_LEN],
+                            const unsigned char nonce[SLIVER_XCHACHAPOLY_NONCE_LEN],
+                            const void *aad, size_t aad_len,
+                            const void *plaintext, size_t plaintext_len,
+                            unsigned char *out) {
+  unsigned char subkey[32];
+  unsigned char subnonce[12];
+  if (key == NULL || nonce == NULL || out == NULL) {
+    return -1;
+  }
+  sliver_xderive(key, nonce, subkey, subnonce);
+  return sliver_chachapoly_seal(subkey, subnonce, aad, aad_len, plaintext, plaintext_len, out);
+}
+
+int sliver_xchachapoly_open(const unsigned char key[SLIVER_CHACHAPOLY_KEY_LEN],
+                            const unsigned char nonce[SLIVER_XCHACHAPOLY_NONCE_LEN],
+                            const void *aad, size_t aad_len,
+                            const void *ciphertext, size_t ciphertext_len,
+                            unsigned char *out) {
+  unsigned char subkey[32];
+  unsigned char subnonce[12];
+  if (key == NULL || nonce == NULL || out == NULL) {
+    return -1;
+  }
+  sliver_xderive(key, nonce, subkey, subnonce);
+  return sliver_chachapoly_open(subkey, subnonce, aad, aad_len, ciphertext, ciphertext_len, out);
+}
+
 /* --- X25519 via PSA (mbedTLS 3.6 builtin PSA knows Montgomery curves, the raw
  * ECP API does not expose them). Keys are 32 byte little endian, matching
  * RFC 7748 and the age format. */

@@ -23,7 +23,41 @@ const (
 	NoiseConstruction = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s"
 	WGIdentifier      = "WireGuard v1 zx2c4 Jason@zx2c4.com"
 	WGLabelMAC1       = "mac1----"
+	WGLabelCookie     = "cookie--"
 )
+
+// macKeyed128 is a keyed BLAKE2s-128 (mac1/mac2).
+func macKeyed128(key []byte, msg []byte) [16]byte {
+	m, _ := blake2s.New128(key)
+	m.Write(msg)
+	var out [16]byte
+	copy(out[:], m.Sum(nil))
+	return out
+}
+
+// makeCookieReply builds a 64-byte cookie reply (type 3) for an initiation: the cookie is
+// encrypted with XChaCha20-Poly1305 under BLAKE2s("cookie--" || responder static pub),
+// nonce 24 random bytes, AAD = the initiation MAC1. Mirrors wireguard-go CookieChecker.
+func makeCookieReply(initMsg []byte, respPub [32]byte) ([]byte, [16]byte, error) {
+	var cookie [16]byte
+	var nonce [24]byte
+	if _, err := rand.Read(cookie[:]); err != nil {
+		return nil, cookie, err
+	}
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, cookie, err
+	}
+	keyMaterial := append([]byte(WGLabelCookie), respPub[:]...)
+	key := blake2s.Sum256(keyMaterial)
+	aead, _ := chacha20poly1305.NewX(key[:])
+	reply := make([]byte, 64)
+	binary.LittleEndian.PutUint32(reply[0:], 3)
+	binary.LittleEndian.PutUint32(reply[4:], binary.LittleEndian.Uint32(initMsg[4:8]))
+	copy(reply[8:32], nonce[:])
+	ct := aead.Seal(nil, nonce[:], cookie[:], initMsg[116:132])
+	copy(reply[32:64], ct)
+	return reply, cookie, nil
+}
 
 func hmac1(key, data []byte) [32]byte {
 	mac := hmac.New(func() hash.Hash { h, _ := blake2s.New256(nil); return h }, key)
@@ -110,6 +144,8 @@ func to32(b []byte) (out [32]byte) { copy(out[:], b); return }
 
 type state struct {
 	haveKeys    bool
+	cookieSet   bool
+	cookie      [16]byte
 	sendKey     [32]byte
 	recvKey     [32]byte
 	remoteIndex uint32
@@ -222,6 +258,7 @@ func handleTransport(st *state, msg []byte, peer *net.UDPAddr, conn *net.UDPConn
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:45678", "UDP listen address")
+	cookieMode := flag.Bool("cookie", false, "answer the first initiation with a cookie reply (type 3) and require MAC2 on the next one")
 	flag.Parse()
 
 	respPriv := clamp(pattern(0x50))
@@ -254,6 +291,37 @@ func main() {
 		case 1:
 			if n != 148 {
 				continue
+			}
+			// MAC1: keyed BLAKE2s-128 over msg[:116] with key BLAKE2s("mac1----" || respPub).
+			{
+				mac1Key := blake2s.Sum256(append([]byte(WGLabelMAC1), respPub[:]...))
+				want1 := macKeyed128(mac1Key[:], msg[:116])
+				if !hmac.Equal(want1[:], msg[116:132]) {
+					fmt.Println("STUB initiation: bad MAC1, dropped")
+					continue
+				}
+			}
+			if *cookieMode {
+				valid2 := false
+				if st.cookieSet {
+					want2 := macKeyed128(st.cookie[:], msg[:132])
+					valid2 = hmac.Equal(want2[:], msg[132:148])
+				}
+				if !valid2 {
+					reply, cookie, err := makeCookieReply(msg, respPub)
+					if err != nil {
+						fmt.Println("STUB cookie reply:", err)
+						continue
+					}
+					st.cookie = cookie
+					st.cookieSet = true
+					if _, err := conn.WriteToUDP(reply, peer); err != nil {
+						fmt.Println("STUB cookie reply send:", err)
+					}
+					fmt.Println("STUB cookie reply sent (MAC2 required on the next initiation)")
+					continue
+				}
+				fmt.Println("STUB initiation: MAC2 valid -> handshake response")
 			}
 			if err := handleInitiation(st, msg, respPriv, respPub); err != nil {
 				fmt.Println("STUB initiation:", err)

@@ -14,7 +14,9 @@
  *     16-byte multiple as wireguard-go does).
  *
  * The 16-byte MAC1 check on incoming handshake responses is not done (wireguard-go's
- * ConsumeMessageResponse does not check it either); MAC2/cookie replies are not generated.
+ * ConsumeMessageResponse does not check it either).
+ * W3: MAC2 is computed from a fresh cookie (sliver_wg_consume_cookie_reply handles the type 3
+ * cookie reply) and sliver_wg_transport_open enforces a 2048-packet replay window.
  */
 #ifndef SLIVER_WG_NOISE_H
 #define SLIVER_WG_NOISE_H
@@ -33,6 +35,8 @@ extern "C" {
 #define SLIVER_WG_MSG_INITIATION 1u
 #define SLIVER_WG_MSG_RESPONSE 2u
 #define SLIVER_WG_MSG_TRANSPORT 4u
+#define SLIVER_WG_MSG_COOKIE_REPLY 3u
+#define SLIVER_WG_COOKIE_REPLY_SIZE 64u
 
 typedef struct sliver_wg_session {
   uint8_t local_static_priv[SLIVER_WG_KEY_LEN];
@@ -52,6 +56,20 @@ typedef struct sliver_wg_session {
   uint64_t send_counter;
   uint64_t recv_counter;
   int keys_ready;
+  /* --- replay window (P-C2): recv_max is the highest authenticated counter; bit i of
+   * recv_bitmap records recv_max - i (i < 2048). Out-of-order packets inside the window
+   * are accepted once; duplicates and anything older than the window are dropped. */
+  uint64_t recv_max;
+  uint64_t recv_bitmap[32];
+  int recv_max_valid;
+  /* --- cookie / MAC2 (P-C1, initiator side): last_mac1 is the MAC1 of the most recent
+   * initiation; a cookie reply (type 3) is decrypted with XChaCha20-Poly1305 keyed by
+   * BLAKE2s("cookie--" || remote_static_pub) and bound to that MAC1 as AAD. A fresh
+   * cookie (< 120 s) makes the next initiation carry MAC2 = BLAKE2s-128(key=cookie). */
+  uint8_t last_mac1[16];
+  int has_last_mac1;
+  uint8_t cookie[16];
+  int64_t cookie_set_ms;
 } sliver_wg_session_t;
 
 /* Clamp the private key (RFC 7748) and derive its X25519 public key. */
@@ -92,9 +110,27 @@ int sliver_wg_transport_seal(sliver_wg_session_t *s, const uint8_t *plain, size_
                              uint8_t *out, size_t out_cap, size_t *out_len);
 
 /* Decrypts a type 4 transport message. *plain_len is the padded plaintext length; the caller
- * parses the inner IP total-length field. Returns 0 or -1 (bad type/index/tag). */
+ * parses the inner IP total-length field. Returns 0 or -1 (bad type/index/tag, or a replayed
+ * / too-old counter). A successfully opened packet is recorded in the replay window. */
 int sliver_wg_transport_open(sliver_wg_session_t *s, const uint8_t *pkt, size_t len,
                              uint8_t *plain, size_t plain_cap, size_t *plain_len);
+
+/* Resets the replay window (call when a new recv keypair is installed). */
+void sliver_wg_replay_reset(sliver_wg_session_t *s);
+
+/* Marks an authenticated counter in the replay window (exposed for tests). */
+void sliver_wg_replay_mark(sliver_wg_session_t *s, uint64_t counter);
+/* Returns 1 when the counter is acceptable (new or not seen), 0 when replayed / too old. */
+int sliver_wg_replay_ok(const sliver_wg_session_t *s, uint64_t counter);
+
+/* Sets the cookie for the next initiation's MAC2 and marks it fresh now (tests, or an
+ * externally obtained cookie). Normally sliver_wg_consume_cookie_reply does this. */
+void sliver_wg_set_cookie(sliver_wg_session_t *s, const uint8_t cookie[16]);
+
+/* Consumes a 64-byte cookie reply (type 3): validates the receiver index, decrypts the
+ * cookie with XChaCha20-Poly1305 (AAD = the last initiation's MAC1) and stores it for
+ * MAC2. Returns 0 on success and leaves the session unchanged on failure. */
+int sliver_wg_consume_cookie_reply(sliver_wg_session_t *s, const uint8_t *msg, size_t len);
 
 #ifdef __cplusplus
 }

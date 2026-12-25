@@ -23,6 +23,7 @@
 
 #include "sliver/blake2s.h"
 #include "sliver/crypto.h"
+#include "sliver/platform.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -33,6 +34,8 @@
 static const char wg_noise_construction[] = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
 static const char wg_noise_identifier[] = "WireGuard v1 zx2c4 Jason@zx2c4.com";
 static const char wg_label_mac1[] = "mac1----";
+static const char wg_label_cookie[] = "cookie--";
+#define WG_COOKIE_FRESH_MS 120000
 
 /* Maximum transport plaintext we are willing to pad/seal in one call. TCP MSS is ~1400. */
 #define WG_SEAL_MAX 4096
@@ -240,6 +243,122 @@ static void wg_mac1(const uint8_t peer_static_pub[SLIVER_WG_KEY_LEN], const uint
   (void)sliver_blake2s(out, 16, key, SLIVER_WG_KEY_LEN, msg, len);
 }
 
+/* Cookie key: BLAKE2s("cookie--" || peer static public key). */
+static void wg_cookie_key(const uint8_t peer_static_pub[SLIVER_WG_KEY_LEN],
+                          uint8_t key[SLIVER_WG_KEY_LEN]) {
+  uint8_t in[8 + SLIVER_WG_KEY_LEN];
+  memcpy(in, wg_label_cookie, 8);
+  memcpy(in + 8, peer_static_pub, SLIVER_WG_KEY_LEN);
+  (void)sliver_blake2s(key, SLIVER_WG_KEY_LEN, NULL, 0, in, sizeof(in));
+}
+
+/* MAC2 = keyed BLAKE2s-128 with the fresh cookie over msg[0 .. len-16) (MAC1 included). */
+static void wg_mac2(const uint8_t cookie[16], const uint8_t *msg, size_t len, uint8_t out[16]) {
+  (void)sliver_blake2s(out, 16, cookie, 16, msg, len);
+}
+
+void sliver_wg_set_cookie(sliver_wg_session_t *s, const uint8_t cookie[16]) {
+  if (s == NULL || cookie == NULL) {
+    return;
+  }
+  memcpy(s->cookie, cookie, 16);
+  s->cookie_set_ms = (int64_t)sliver_now_ms();
+}
+
+int sliver_wg_consume_cookie_reply(sliver_wg_session_t *s, const uint8_t *msg, size_t len) {
+  uint8_t key[SLIVER_WG_KEY_LEN];
+  uint8_t nonce[24];
+  uint8_t cookie[16];
+  if (s == NULL || msg == NULL || len != SLIVER_WG_COOKIE_REPLY_SIZE) {
+    return -1;
+  }
+  if (get_u32_le(msg) != SLIVER_WG_MSG_COOKIE_REPLY) {
+    return -1;
+  }
+  if (get_u32_le(msg + 4) != s->local_index || !s->has_last_mac1) {
+    return -1;
+  }
+  wg_cookie_key(s->remote_static_pub, key);
+  memcpy(nonce, msg + 8, sizeof(nonce));
+  /* ciphertext = 16-byte cookie + 16-byte tag; AAD = last MAC1. */
+  if (sliver_xchachapoly_open(key, nonce, s->last_mac1, 16, msg + 32, 32, cookie) != 0) {
+    return -1;
+  }
+  memcpy(s->cookie, cookie, 16);
+  s->cookie_set_ms = (int64_t)sliver_now_ms();
+  return 0;
+}
+
+/* --- replay window ------------------------------------------------------- */
+
+void sliver_wg_replay_reset(sliver_wg_session_t *s) {
+  if (s == NULL) {
+    return;
+  }
+  s->recv_max = 0;
+  s->recv_max_valid = 0;
+  memset(s->recv_bitmap, 0, sizeof(s->recv_bitmap));
+}
+
+int sliver_wg_replay_ok(const sliver_wg_session_t *s, uint64_t counter) {
+  uint64_t diff;
+  if (s == NULL) {
+    return 0;
+  }
+  if (!s->recv_max_valid || counter > s->recv_max) {
+    return 1;
+  }
+  diff = s->recv_max - counter;
+  if (diff >= 2048u) {
+    return 0;
+  }
+  return ((s->recv_bitmap[diff >> 6] >> (diff & 63)) & 1u) == 0 ? 1 : 0;
+}
+
+void sliver_wg_replay_mark(sliver_wg_session_t *s, uint64_t counter) {
+  uint64_t diff;
+  int i;
+  if (s == NULL) {
+    return;
+  }
+  if (!s->recv_max_valid) {
+    memset(s->recv_bitmap, 0, sizeof(s->recv_bitmap));
+    s->recv_max = counter;
+    s->recv_max_valid = 1;
+    s->recv_bitmap[0] = 1;
+    return;
+  }
+  if (counter > s->recv_max) {
+    uint32_t shift = (uint32_t)(counter - s->recv_max);
+    if (shift >= 2048u) {
+      memset(s->recv_bitmap, 0, sizeof(s->recv_bitmap));
+      s->recv_bitmap[0] = 1;
+    } else {
+      uint32_t ws = shift / 64u;
+      uint32_t bs = shift % 64u;
+      for (i = 31; i >= 0; --i) {
+        uint64_t v = 0;
+        if (i - (int)ws >= 0) {
+          v = s->recv_bitmap[i - (int)ws] << bs;
+          if (bs != 0 && i - (int)ws - 1 >= 0) {
+            v |= s->recv_bitmap[i - (int)ws - 1] >> (64u - bs);
+          }
+        } else if (bs != 0 && i - (int)ws - 1 >= 0) {
+          v = s->recv_bitmap[i - (int)ws - 1] >> (64u - bs);
+        }
+        s->recv_bitmap[i] = v;
+      }
+      s->recv_bitmap[0] |= 1;
+    }
+    s->recv_max = counter;
+    return;
+  }
+  diff = s->recv_max - counter;
+  if (diff < 2048u) {
+    s->recv_bitmap[diff >> 6] |= 1u << (diff & 63);
+  }
+}
+
 int sliver_wg_session_init(sliver_wg_session_t *s, const uint8_t local_priv[SLIVER_WG_KEY_LEN],
                            const uint8_t remote_pub[SLIVER_WG_KEY_LEN]) {
   if (s == NULL || local_priv == NULL || remote_pub == NULL) {
@@ -323,6 +442,18 @@ int sliver_wg_handshake_initiate_det(sliver_wg_session_t *s, const uint8_t eph_p
   s->remote_index = 0;
   s->state = 1;
   s->keys_ready = 0;
+  /* Remember MAC1 and add MAC2 when a fresh cookie is held (responder under load). */
+  memcpy(s->last_mac1, msg + 116, 16);
+  s->has_last_mac1 = 1;
+  {
+    int64_t now = (int64_t)sliver_now_ms();
+    if (s->cookie_set_ms != 0 && now >= s->cookie_set_ms &&
+        now - s->cookie_set_ms <= WG_COOKIE_FRESH_MS) {
+      wg_mac2(s->cookie, msg, 132, msg + 132);
+    } else {
+      memset(msg + 132, 0, 16);
+    }
+  }
   return 0;
 }
 
@@ -438,6 +569,7 @@ int sliver_wg_handshake_consume_response(sliver_wg_session_t *s, const uint8_t *
   }
   s->send_counter = 0;
   s->recv_counter = 0;
+  sliver_wg_replay_reset(s);
   s->keys_ready = 1;
   return 0;
 }
@@ -495,6 +627,9 @@ int sliver_wg_transport_open(sliver_wg_session_t *s, const uint8_t *pkt, size_t 
     return -1;
   }
   counter = get_u64_le(pkt + 8);
+  if (!sliver_wg_replay_ok(s, counter)) {
+    return -1; /* replayed or older than the 2048-packet window */
+  }
   plen = len - SLIVER_WG_TRANSPORT_HEADER - 16u;
   if (plen > plain_cap || (plen > 0 && plain == NULL)) {
     return -1;
@@ -505,6 +640,7 @@ int sliver_wg_transport_open(sliver_wg_session_t *s, const uint8_t *pkt, size_t 
                              plen + 16u, plain) != 0) {
     return -1;
   }
+  sliver_wg_replay_mark(s, counter);
   *plain_len = plen;
   s->recv_counter = counter + 1;
   return 0;

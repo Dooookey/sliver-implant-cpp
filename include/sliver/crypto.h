@@ -66,6 +66,20 @@ int sliver_chachapoly_open(const unsigned char key[SLIVER_CHACHAPOLY_KEY_LEN],
                            const void *ciphertext, size_t ciphertext_len,
                            unsigned char *out);
 
+/* --- XChaCha20-Poly1305 (24 byte nonce, HChaCha20 subkey; WireGuard cookie reply) --- */
+#define SLIVER_XCHACHAPOLY_NONCE_LEN 24
+int sliver_xchachapoly_seal(const unsigned char key[SLIVER_CHACHAPOLY_KEY_LEN],
+                            const unsigned char nonce[SLIVER_XCHACHAPOLY_NONCE_LEN],
+                            const void *aad, size_t aad_len,
+                            const void *plaintext, size_t plaintext_len,
+                            unsigned char *out);
+/* in_len includes the trailing 16 byte tag. */
+int sliver_xchachapoly_open(const unsigned char key[SLIVER_CHACHAPOLY_KEY_LEN],
+                            const unsigned char nonce[SLIVER_XCHACHAPOLY_NONCE_LEN],
+                            const void *aad, size_t aad_len,
+                            const void *ciphertext, size_t ciphertext_len,
+                            unsigned char *out);
+
 /* --- X25519 ------------------------------------------------------------- */
 int sliver_x25519_keypair(unsigned char secret[SLIVER_X25519_LEN], unsigned char public_key[SLIVER_X25519_LEN]);
 int sliver_x25519_shared(const unsigned char secret[SLIVER_X25519_LEN],

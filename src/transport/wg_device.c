@@ -62,12 +62,26 @@ static uint32_t wg_next_index(sliver_wg_device_t *d) {
 static int wg_rekey_start(sliver_wg_device_t *d) {
   uint8_t msg[SLIVER_WG_INIT_MSG_SIZE];
   uint32_t sender = wg_next_index(d);
+  /* session_init memsets the scratch session; carry the cookie state over so a cookie
+   * obtained during a rekey makes the resent initiation carry MAC2. */
+  uint8_t cookie[16];
+  int64_t cookie_set_ms;
+  int has_last_mac1;
+  uint8_t last_mac1[16];
   if (sender == 0) {
     return -1;
   }
+  memcpy(cookie, d->rekey.cookie, sizeof(cookie));
+  cookie_set_ms = d->rekey.cookie_set_ms;
+  has_last_mac1 = d->rekey.has_last_mac1;
+  memcpy(last_mac1, d->rekey.last_mac1, sizeof(last_mac1));
   if (sliver_wg_session_init(&d->rekey, d->static_priv, d->static_pub) != 0) {
     return -1;
   }
+  memcpy(d->rekey.cookie, cookie, sizeof(cookie));
+  d->rekey.cookie_set_ms = cookie_set_ms;
+  d->rekey.has_last_mac1 = has_last_mac1;
+  memcpy(d->rekey.last_mac1, last_mac1, sizeof(last_mac1));
   if (sliver_wg_handshake_initiate(&d->rekey, sender, msg) != 0) {
     return -1;
   }
@@ -117,6 +131,7 @@ static int wg_rekey_consume(sliver_wg_device_t *d, const uint8_t *buf, size_t n)
   d->session.remote_index = d->rekey.remote_index;
   d->session.send_counter = 0;
   d->session.recv_counter = 0;
+  sliver_wg_replay_reset(&d->session);
   d->session.keys_ready = 1;
   d->session.state = 2;
   d->keys_installed_ms = now;
@@ -236,6 +251,16 @@ int sliver_wg_device_handshake(sliver_wg_device_t *d, int timeout_ms, int tries,
         }
         LOG_DEBUG("wg: response rejected, retrying");
       }
+      if ((size_t)n == SLIVER_WG_COOKIE_REPLY_SIZE &&
+          wg_get_le32(buf) == SLIVER_WG_MSG_COOKIE_REPLY) {
+        /* Responder is under load: it requires MAC2 computed with this cookie. Decrypt it
+         * (bound to our last MAC1) and resend the initiation with MAC2 filled in. */
+        if (sliver_wg_consume_cookie_reply(&d->session, buf, (size_t)n) == 0 &&
+            sliver_wg_handshake_initiate(&d->session, d->session.local_index, msg) == 0) {
+          (void)sliver_socket_send((sliver_socket_t *)d->sock, msg, sizeof(msg));
+          LOG_DEBUG("wg: cookie reply consumed, initiation resent with MAC2");
+        }
+      }
     }
     LOG_DEBUG("wg: handshake attempt %d timed out", attempt + 1);
   }
@@ -292,8 +317,22 @@ int sliver_wg_device_poll(sliver_wg_device_t *d, uint8_t *out, size_t out_cap, s
     }
     return 0; /* no IP packet in a handshake message */
   }
+  if ((size_t)n == SLIVER_WG_COOKIE_REPLY_SIZE && wg_get_le32(buf) == SLIVER_WG_MSG_COOKIE_REPLY) {
+    /* Cookie reply: consume it and resend the matching initiation with MAC2. The rekey
+     * scratch session is checked first (rekey_active), then an in-flight initial handshake. */
+    if (d->rekey_active && sliver_wg_consume_cookie_reply(&d->rekey, buf, (size_t)n) == 0) {
+      (void)wg_rekey_start(d); /* fresh initiation, cookie carried over -> MAC2 set */
+    } else if (d->session.state == 1 &&
+               sliver_wg_consume_cookie_reply(&d->session, buf, (size_t)n) == 0) {
+      uint8_t msg[SLIVER_WG_INIT_MSG_SIZE];
+      if (sliver_wg_handshake_initiate(&d->session, d->session.local_index, msg) == 0) {
+        (void)sliver_socket_send((sliver_socket_t *)d->sock, msg, sizeof(msg));
+      }
+    }
+    return 0; /* no IP packet in a handshake message */
+  }
   if (n < SLIVER_WG_TRANSPORT_HEADER + 16 || wg_get_le32(buf) != SLIVER_WG_MSG_TRANSPORT) {
-    return 0; /* cookie reply or garbage: ignore */
+    return 0; /* garbage: ignore */
   }
   if (sliver_wg_transport_open(&d->session, buf, (size_t)n, out, out_cap, out_len) != 0) {
     /* A packet the responder encrypted with the previous keypair may still be in flight

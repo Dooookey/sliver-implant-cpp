@@ -3,8 +3,9 @@
  * Just enough TCP to carry the yamux stream of the wg:// channel:
  *   SYN (with MSS option) -> SYN-ACK -> ACK, in-order data both ways, cumulative ACKs,
  *   a 64 KiB receive buffer, a send buffer with go-back-N retransmission, FIN/RST.
- * No options negotiation beyond MSS, no SACK / window scaling / timestamps, out-of-order
- * segments are dropped and recovered by the peer's retransmission.
+ * W3 (P-C3): an out-of-order receive cache (8 segments) holds later segments until the gap
+ * fills. No option negotiation beyond MSS: no window scaling (a 64 KiB receive buffer fits
+ * in the unscaled 16-bit window), no SACK, no timestamps (assessment: 119 P-C3).
  */
 #ifndef SLIVER_WG_TCP_H
 #define SLIVER_WG_TCP_H

@@ -489,6 +489,9 @@ static void fwd_worker(void *argp) {
   if (c->socks) {
     uint16_t sport2 = 0;
     if (fwd_socks_handshake(f, c, host, sizeof(host), &sport2) != 0) {
+      /* A protocol error may have queued an error reply (0x07/0x08/0x01): let the pump
+       * flush it and send FIN instead of resetting the operator's connection. */
+      normal_close = 1;
       goto done;
     }
     port = sport2;
@@ -496,6 +499,9 @@ static void fwd_worker(void *argp) {
     if (s == NULL) {
       LOG_DEBUG("wg-socks: target connect failed (%s:%u)", host, (unsigned)port);
       (void)fwd_socks_reply(f, c, 0x05);
+      /* Deliver the 0x05 reply, then close with FIN: previously the RST raced ahead of
+       * the queued reply (dead conn is never flushed), so the operator saw only a reset. */
+      normal_close = 1;
       goto done;
     }
     if (fwd_socks_reply(f, c, 0x00) != 0) {
