@@ -3265,6 +3265,80 @@ static int handle_wg_portfwd_list(const sliver_envelope_t *req, sliver_buf_t *ou
   return sliver_wg_forwarders_encode(out, info, (size_t)n, NULL);
 }
 
+/* --- WireGuard SOCKS servers (wg-socks start / stop / list) ------------ */
+
+static int handle_wg_socks_start(const sliver_envelope_t *req, sliver_buf_t *out) {
+  int32_t port = 0;
+  int32_t id = 0;
+  sliver_wgfwd_t *f = sliver_wgfwd_current();
+  char local[64];
+  char err[128];
+
+  if (sliver_wg_socks_start_req_decode(req->data, req->data_len, &port) != 0) {
+    return sliver_wg_socks_encode(out, 0, NULL, "wg-socks start: malformed request");
+  }
+  if (f == NULL) {
+    return sliver_wg_socks_encode(out, 0, NULL,
+                                  "wg-socks start: no WireGuard tunnel on this session");
+  }
+  if (sliver_wgfwd_socks_add(f, port, &id, local, sizeof(local)) != 0) {
+    (void)snprintf(err, sizeof(err),
+                   "wg-socks start: cannot listen on port %d (invalid port or no free slot)",
+                   (int)port);
+    return sliver_wg_socks_encode(out, 0, NULL, err);
+  }
+  return sliver_wg_socks_encode(out, id, local, NULL);
+}
+
+static int handle_wg_socks_stop(const sliver_envelope_t *req, sliver_buf_t *out) {
+  int32_t id = 0;
+  int32_t rid = 0;
+  sliver_wgfwd_t *f = sliver_wgfwd_current();
+  char local[64];
+  char err[96];
+
+  if (sliver_wg_socks_stop_req_decode(req->data, req->data_len, &id) != 0) {
+    return sliver_wg_socks_encode(out, 0, NULL, "wg-socks stop: malformed request");
+  }
+  if (f == NULL) {
+    return sliver_wg_socks_encode(out, 0, NULL,
+                                  "wg-socks stop: no WireGuard tunnel on this session");
+  }
+  if (sliver_wgfwd_socks_remove(f, id, &rid, local, sizeof(local)) != 0) {
+    (void)snprintf(err, sizeof(err), "no server found for id %d", (int)id);
+    return sliver_wg_socks_encode(out, 0, NULL, err);
+  }
+  return sliver_wg_socks_encode(out, rid, local, NULL);
+}
+
+static int handle_wg_socks_list(const sliver_envelope_t *req, sliver_buf_t *out) {
+  sliver_wgfwd_t *f = sliver_wgfwd_current();
+  sliver_wg_socks_info_t info[8];
+  int32_t ids[8];
+  char locals[8][64];
+  int count = 0;
+  int n = 0;
+  int i;
+
+  (void)req;
+  if (f != NULL) {
+    count = sliver_wgfwd_socks_count(f);
+    if (count > 8) {
+      count = 8;
+    }
+    for (i = 0; i < count; ++i) {
+      if (sliver_wgfwd_socks_get(f, i, &ids[n], locals[n], sizeof(locals[n])) == 0) {
+        n++;
+      }
+    }
+  }
+  for (i = 0; i < n; ++i) {
+    info[i].id = ids[i];
+    info[i].local = locals[i];
+  }
+  return sliver_wg_socks_servers_encode(out, info, (size_t)n, NULL);
+}
+
 static const rpc_entry_t g_handlers[] = {
   {SLIVER_MSG_EXECUTE_WINDOWS_REQ, SLIVER_MSG_EXECUTE_WINDOWS, handle_execute_windows_async_entry},
   {SLIVER_MSG_CHOWN_REQ, SLIVER_MSG_CHOWN, handle_chown},
@@ -3347,6 +3421,9 @@ static const rpc_entry_t g_handlers[] = {
   {SLIVER_MSG_WG_START_PORTFWD_REQ, SLIVER_MSG_WG_START_PORTFWD_REQ, handle_wg_portfwd_add},
   {SLIVER_MSG_WG_STOP_PORTFWD_REQ, SLIVER_MSG_WG_STOP_PORTFWD_REQ, handle_wg_portfwd_rm},
   {SLIVER_MSG_WG_LIST_FORWARDERS_REQ, SLIVER_MSG_WG_LIST_FORWARDERS_REQ, handle_wg_portfwd_list},
+  {SLIVER_MSG_WG_START_SOCKS_REQ, SLIVER_MSG_WG_START_SOCKS_REQ, handle_wg_socks_start},
+  {SLIVER_MSG_WG_STOP_SOCKS_REQ, SLIVER_MSG_WG_STOP_SOCKS_REQ, handle_wg_socks_stop},
+  {SLIVER_MSG_WG_LIST_SOCKS_REQ, SLIVER_MSG_WG_LIST_SOCKS_REQ, handle_wg_socks_list},
 };
 
 void sliver_rpc_result_free(sliver_rpc_result_t *result) {

@@ -651,6 +651,19 @@ int sliver_wg_portfwd_encode(sliver_buf_t *out, int32_t id, const char *local,
 int sliver_wg_forwarders_encode(sliver_buf_t *out, const sliver_wg_fwd_info_t *fwds,
                                 size_t count, const char *err);
 
+/* WGSocksStartReq{Port=1, Request=9} / WGSocksStopReq{ID=1, Request=9}. */
+int sliver_wg_socks_start_req_decode(const void *data, size_t len, int32_t *port);
+int sliver_wg_socks_stop_req_decode(const void *data, size_t len, int32_t *id);
+typedef struct {
+  int32_t id;
+  const char *local;
+} sliver_wg_socks_info_t;
+/* WGSocks{Server=1, Response=9}; local==NULL|"" omits the Server (error reply). */
+int sliver_wg_socks_encode(sliver_buf_t *out, int32_t id, const char *local, const char *err);
+/* WGSocksServers{Servers=1 repeated, Response=9}. */
+int sliver_wg_socks_servers_encode(sliver_buf_t *out, const sliver_wg_socks_info_t *servers,
+                                   size_t count, const char *err);
+
 #ifdef __cplusplus
 }
 #endif

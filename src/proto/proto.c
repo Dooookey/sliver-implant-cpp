@@ -2474,3 +2474,101 @@ int sliver_wg_forwarders_encode(sliver_buf_t *out, const sliver_wg_fwd_info_t *f
   }
   return encode_response(out, err);
 }
+
+/* --- WireGuard SOCKS servers (wg-socks) -------------------------------- */
+
+int sliver_wg_socks_start_req_decode(const void *data, size_t len, int32_t *port) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  int rc;
+
+  if (port == NULL) {
+    return -1;
+  }
+  *port = 0;
+  sliver_reader_init(&r, data, len);
+  while ((rc = sliver_reader_next(&r, &field, &wire)) == 0) {
+    if (field == 1 && wire == 0) {
+      uint64_t v;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      *port = (int32_t)(uint32_t)v;
+    } else if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return rc == 1 ? 0 : -1;
+}
+
+int sliver_wg_socks_stop_req_decode(const void *data, size_t len, int32_t *id) {
+  sliver_reader_t r;
+  uint32_t field, wire;
+  int rc;
+
+  if (id == NULL) {
+    return -1;
+  }
+  *id = 0;
+  sliver_reader_init(&r, data, len);
+  while ((rc = sliver_reader_next(&r, &field, &wire)) == 0) {
+    if (field == 1 && wire == 0) {
+      uint64_t v;
+      if (sliver_reader_varint(&r, &v) != 0) {
+        return -1;
+      }
+      *id = (int32_t)(uint32_t)v;
+    } else if (sliver_reader_skip(&r, wire) != 0) {
+      return -1;
+    }
+  }
+  return rc == 1 ? 0 : -1;
+}
+
+static int wg_socks_server_msg_encode(sliver_buf_t *m, int32_t id, const char *local) {
+  sliver_buf_init(m);
+  if (sliver_buf_put_int32(m, 1, id) != 0 ||
+      sliver_buf_put_string(m, 2, local != NULL ? local : "") != 0) {
+    sliver_buf_free(m);
+    return -1;
+  }
+  return 0;
+}
+
+int sliver_wg_socks_encode(sliver_buf_t *out, int32_t id, const char *local, const char *err) {
+  sliver_buf_t m;
+  if (out == NULL) {
+    return -1;
+  }
+  if (local != NULL && local[0] != '\0') {
+    if (wg_socks_server_msg_encode(&m, id, local) != 0) {
+      return -1;
+    }
+    if (sliver_buf_put_bytes(out, 1, m.data, m.len) != 0) {
+      sliver_buf_free(&m);
+      return -1;
+    }
+    sliver_buf_free(&m);
+  }
+  return encode_response(out, err);
+}
+
+int sliver_wg_socks_servers_encode(sliver_buf_t *out, const sliver_wg_socks_info_t *servers,
+                                   size_t count, const char *err) {
+  size_t i;
+  if (out == NULL) {
+    return -1;
+  }
+  for (i = 0; i < count; ++i) {
+    sliver_buf_t m;
+    if (wg_socks_server_msg_encode(&m, servers[i].id, servers[i].local) != 0) {
+      return -1;
+    }
+    if (sliver_buf_put_bytes(out, 1, m.data, m.len) != 0) {
+      sliver_buf_free(&m);
+      return -1;
+    }
+    sliver_buf_free(&m);
+  }
+  return encode_response(out, err);
+}

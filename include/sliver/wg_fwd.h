@@ -53,6 +53,16 @@ int sliver_wgfwd_remove(sliver_wgfwd_t *f, int32_t id, sliver_wgfwd_entry_t *rem
 int sliver_wgfwd_count(sliver_wgfwd_t *f);
 int sliver_wgfwd_get(sliver_wgfwd_t *f, int index, sliver_wgfwd_entry_t *out);
 
+/* --- wg-socks (SOCKS5 listeners on the tunnel IP, message 76/77/79) ---------------------- */
+int sliver_wgfwd_socks_add(sliver_wgfwd_t *f, int32_t port, int32_t *id_out, char *local_out,
+                           size_t local_cap);
+/* -1 when no socks server has that id; fills id/local of the removed listener. */
+int sliver_wgfwd_socks_remove(sliver_wgfwd_t *f, int32_t id, int32_t *id_out, char *local_out,
+                              size_t local_cap);
+int sliver_wgfwd_socks_count(sliver_wgfwd_t *f);
+int sliver_wgfwd_socks_get(sliver_wgfwd_t *f, int index, int32_t *id_out, char *local_out,
+                           size_t local_cap);
+
 #ifdef __cplusplus
 }
 #endif

@@ -16,6 +16,8 @@
 #define WGFWD_MSS 1200u
 #define WGFWD_RTO_MS 300
 #define WGFWD_SYN_TIMEOUT_MS 10000
+#define WGFWD_MAX_SOCKS 8
+#define WGFWD_SOCKS_TIMEOUT_MS 15000
 
 #define F_FIN 0x01
 #define F_SYN 0x02
@@ -29,6 +31,12 @@ typedef struct {
   uint16_t port;
   char remote[128];
 } wgfwd_listener_t;
+
+typedef struct {
+  int used;
+  int32_t id;
+  uint16_t port;
+} wgfwd_socks_t;
 
 typedef struct {
   int used;
@@ -55,6 +63,8 @@ typedef struct {
   int64_t created_ms;
   int64_t last_data_tx_ms;
   int32_t listener_id;
+  int socks; /* 1 = wg-socks listener connection (SOCKS5 handshake then dial) */
+  int32_t socks_id;
   char remote[128];
   sliver_socket_t *os;
 } wgfwd_conn_t;
@@ -64,8 +74,10 @@ struct sliver_wgfwd {
   uint32_t local_ip;
   sliver_mutex_t *lock;
   wgfwd_listener_t listeners[WGFWD_MAX_LISTENERS];
+  wgfwd_socks_t socks[WGFWD_MAX_SOCKS];
   wgfwd_conn_t conns[WGFWD_MAX_CONNS];
   int32_t next_id;
+  int32_t next_socks_id;
 };
 
 static sliver_wgfwd_t *g_current = NULL;
@@ -186,6 +198,16 @@ static wgfwd_listener_t *fwd_find_listener(wgfwd_listener_t *listeners, uint16_t
   return NULL;
 }
 
+static wgfwd_socks_t *fwd_find_socks(wgfwd_socks_t *socks, uint16_t port) {
+  int i;
+  for (i = 0; i < WGFWD_MAX_SOCKS; ++i) {
+    if (socks[i].used && socks[i].port == port) {
+      return &socks[i];
+    }
+  }
+  return NULL;
+}
+
 static wgfwd_conn_t *fwd_find_conn(sliver_wgfwd_t *f, uint32_t remote_ip, uint16_t remote_port,
                                    uint32_t local_ip, uint16_t local_port) {
   int i;
@@ -262,6 +284,190 @@ static void fwd_flush(sliver_wgfwd_t *f, sliver_wg_device_t *dev, wgfwd_conn_t *
 
 /* --- relay worker ------------------------------------------------------- */
 
+/* --- socks worker helpers ------------------------------------------------- */
+
+/* Worker-side read of the tunnel rx buffer; blocks until n bytes or the conn dies. */
+static int fwd_worker_rx_read(sliver_wgfwd_t *f, wgfwd_conn_t *c, uint8_t *out, size_t n,
+                              int timeout_ms) {
+  size_t got = 0;
+  uint64_t deadline = sliver_now_ms() + (uint64_t)timeout_ms;
+  while (got < n) {
+    size_t take = 0;
+    sliver_mutex_lock(f->lock);
+    if (f->dead || c->stop || c->dead) {
+      sliver_mutex_unlock(f->lock);
+      return -1;
+    }
+    take = c->rx_len;
+    if (take > n - got) {
+      take = n - got;
+    }
+    if (take != 0) {
+      memcpy(out + got, c->rx, take);
+      memmove(c->rx, c->rx + take, c->rx_len - take);
+      c->rx_len -= take;
+      got += take;
+    }
+    sliver_mutex_unlock(f->lock);
+    if (take != 0) {
+      continue;
+    }
+    if (sliver_now_ms() >= deadline) {
+      return -1;
+    }
+    sliver_sleep_ms(5);
+  }
+  return 0;
+}
+
+/* Worker-side append to the tunnel tx buffer (the pump flushes it as TCP segments). */
+static int fwd_worker_tx_write(sliver_wgfwd_t *f, wgfwd_conn_t *c, const uint8_t *data,
+                               size_t n) {
+  size_t off = 0;
+  while (off < n) {
+    int stop = 0;
+    size_t room;
+    sliver_mutex_lock(f->lock);
+    stop = f->dead || c->stop || c->dead;
+    if (!stop) {
+      room = WGFWD_TX_CAP - c->tx_len;
+      if (room > n - off) {
+        room = n - off;
+      }
+      if (room != 0) {
+        if (c->tx_len + room > c->tx_cap) {
+          size_t ncap = c->tx_cap == 0 ? 8192 : c->tx_cap * 2;
+          uint8_t *nb;
+          while (ncap < c->tx_len + room) {
+            ncap *= 2;
+          }
+          if (ncap > WGFWD_TX_CAP) {
+            ncap = WGFWD_TX_CAP;
+          }
+          nb = (uint8_t *)realloc(c->tx, ncap);
+          if (nb != NULL) {
+            c->tx = nb;
+            c->tx_cap = ncap;
+          } else {
+            room = 0;
+          }
+        }
+        if (room != 0) {
+          memcpy(c->tx + c->tx_len, data + off, room);
+          c->tx_len += room;
+          off += room;
+        }
+      }
+    }
+    sliver_mutex_unlock(f->lock);
+    if (stop) {
+      return -1;
+    }
+    if (off >= n) {
+      break;
+    }
+    sliver_sleep_ms(5);
+  }
+  return 0;
+}
+
+/* SOCKS5 reply: VER REP RSV ATYP=1 BND=0.0.0.0:0 (10 bytes). */
+static int fwd_socks_reply(sliver_wgfwd_t *f, wgfwd_conn_t *c, uint8_t rep) {
+  uint8_t r[10];
+  memset(r, 0, sizeof(r));
+  r[0] = 0x05;
+  r[1] = rep;
+  r[3] = 0x01;
+  return fwd_worker_tx_write(f, c, r, sizeof(r));
+}
+
+/* SOCKS5 server side: no-auth greeting + CONNECT request (IPv4 / domain / IPv6).
+ * Returns 0 and fills host/port; errors reply to the client (0x07/0x08/0x01) where the
+ * protocol expects it. */
+static int fwd_socks_handshake(sliver_wgfwd_t *f, wgfwd_conn_t *c, char *host, size_t host_cap,
+                               uint16_t *port_out) {
+  uint8_t b[300];
+  uint8_t nm, i, has_noauth = 0, rep[2], atyp;
+
+  if (fwd_worker_rx_read(f, c, b, 2, WGFWD_SOCKS_TIMEOUT_MS) != 0 || b[0] != 0x05) {
+    return -1;
+  }
+  nm = b[1];
+  if (nm == 0) {
+    rep[0] = 0x05;
+    rep[1] = 0xFF;
+    (void)fwd_worker_tx_write(f, c, rep, 2);
+    return -1;
+  }
+  if (fwd_worker_rx_read(f, c, b, nm, WGFWD_SOCKS_TIMEOUT_MS) != 0) {
+    return -1;
+  }
+  for (i = 0; i < nm; ++i) {
+    if (b[i] == 0x00) {
+      has_noauth = 1;
+    }
+  }
+  rep[0] = 0x05;
+  rep[1] = has_noauth ? 0x00 : 0xFF;
+  if (fwd_worker_tx_write(f, c, rep, 2) != 0 || !has_noauth) {
+    return -1;
+  }
+  if (fwd_worker_rx_read(f, c, b, 4, WGFWD_SOCKS_TIMEOUT_MS) != 0 || b[0] != 0x05) {
+    return -1;
+  }
+  if (b[1] != 0x01) { /* only CONNECT */
+    (void)fwd_socks_reply(f, c, 0x07);
+    return -1;
+  }
+  atyp = b[3];
+  if (atyp == 0x01) {
+    if (fwd_worker_rx_read(f, c, b, 4, WGFWD_SOCKS_TIMEOUT_MS) != 0) {
+      return -1;
+    }
+    (void)snprintf(host, host_cap, "%u.%u.%u.%u", (unsigned)b[0], (unsigned)b[1],
+                   (unsigned)b[2], (unsigned)b[3]);
+  } else if (atyp == 0x03) {
+    uint8_t dlen;
+    if (fwd_worker_rx_read(f, c, &dlen, 1, WGFWD_SOCKS_TIMEOUT_MS) != 0 || dlen == 0) {
+      return -1;
+    }
+    if (fwd_worker_rx_read(f, c, b, dlen, WGFWD_SOCKS_TIMEOUT_MS) != 0) {
+      return -1;
+    }
+    if ((size_t)dlen + 1 > host_cap) {
+      (void)fwd_socks_reply(f, c, 0x01);
+      return -1;
+    }
+    memcpy(host, b, dlen);
+    host[dlen] = '\0';
+  } else if (atyp == 0x04) {
+    char *w = host;
+    size_t left = host_cap;
+    int g;
+    if (fwd_worker_rx_read(f, c, b, 16, WGFWD_SOCKS_TIMEOUT_MS) != 0) {
+      return -1;
+    }
+    for (g = 0; g < 8; ++g) {
+      unsigned v = ((unsigned)b[2 * g] << 8) | b[2 * g + 1];
+      int wl = snprintf(w, left, "%s%x", g == 0 ? "" : ":", v);
+      if (wl < 0 || (size_t)wl >= left) {
+        (void)fwd_socks_reply(f, c, 0x01);
+        return -1;
+      }
+      w += wl;
+      left -= (size_t)wl;
+    }
+  } else {
+    (void)fwd_socks_reply(f, c, 0x08);
+    return -1;
+  }
+  if (fwd_worker_rx_read(f, c, b, 2, WGFWD_SOCKS_TIMEOUT_MS) != 0) {
+    return -1;
+  }
+  *port_out = (uint16_t)(((uint16_t)b[0] << 8) | b[1]);
+  return 0;
+}
+
 typedef struct {
   sliver_wgfwd_t *f;
   int idx;
@@ -280,20 +486,39 @@ static void fwd_worker(void *argp) {
   int i;
 
   free(arg);
-  (void)snprintf(host, sizeof(host), "%s", c->remote);
-  colon = strrchr(host, ':');
-  if (colon == NULL) {
-    goto done;
-  }
-  *colon = '\0';
-  port = (uint16_t)atoi(colon + 1);
-  if (host[0] == '\0' || port == 0) {
-    goto done;
-  }
-  s = sliver_tcp_connect(host, port);
-  if (s == NULL) {
-    LOG_DEBUG("wg-portfwd: target connect failed (%s:%u)", host, (unsigned)port);
-    goto done;
+  if (c->socks) {
+    uint16_t sport2 = 0;
+    if (fwd_socks_handshake(f, c, host, sizeof(host), &sport2) != 0) {
+      goto done;
+    }
+    port = sport2;
+    s = sliver_tcp_connect(host, port);
+    if (s == NULL) {
+      LOG_DEBUG("wg-socks: target connect failed (%s:%u)", host, (unsigned)port);
+      (void)fwd_socks_reply(f, c, 0x05);
+      goto done;
+    }
+    if (fwd_socks_reply(f, c, 0x00) != 0) {
+      sliver_socket_close(s);
+      s = NULL;
+      goto done;
+    }
+  } else {
+    (void)snprintf(host, sizeof(host), "%s", c->remote);
+    colon = strrchr(host, ':');
+    if (colon == NULL) {
+      goto done;
+    }
+    *colon = '\0';
+    port = (uint16_t)atoi(colon + 1);
+    if (host[0] == '\0' || port == 0) {
+      goto done;
+    }
+    s = sliver_tcp_connect(host, port);
+    if (s == NULL) {
+      LOG_DEBUG("wg-portfwd: target connect failed (%s:%u)", host, (unsigned)port);
+      goto done;
+    }
   }
   sliver_socket_set_recv_timeout(s, 50);
   sliver_socket_set_send_timeout(s, 5000);
@@ -435,6 +660,74 @@ static void fwd_start_worker(sliver_wgfwd_t *f, wgfwd_conn_t *c) {
   sliver_thread_detach(thr);
 }
 
+/* Is this port one of the listener ports? Returns listener id (portfwd/socks) + kind. */
+static wgfwd_conn_t *fwd_accept_syn(sliver_wgfwd_t *f, sliver_wg_device_t *dev, uint32_t src,
+                                    uint16_t sport, uint32_t dst, uint16_t dport, uint32_t seq,
+                                    uint16_t win, const uint8_t *tcp, size_t off, int64_t now,
+                                    wgfwd_listener_t *l, wgfwd_socks_t *sk) {
+  uint32_t iss = fwd_random_iss();
+  wgfwd_conn_t *c = fwd_alloc_conn(f);
+  if (c == NULL) {
+    return NULL;
+  }
+  c->remote_ip = src;
+  c->remote_port = sport;
+  c->local_ip = dst;
+  c->local_port = dport;
+  c->rcv_nxt = seq + 1;
+  c->snd_una = iss;
+  c->peer_wnd = win != 0 ? win : 65535;
+  c->created_ms = now;
+  if (l != NULL) {
+    c->listener_id = l->id;
+    (void)snprintf(c->remote, sizeof(c->remote), "%s", l->remote);
+  } else if (sk != NULL) {
+    c->socks = 1;
+    c->socks_id = sk->id;
+  }
+  /* Peer MSS option (kind 2, len 4). */
+  if (off > 20 && tcp != NULL) {
+    size_t o = 20;
+    while (o < off) {
+      uint8_t kind = tcp[o];
+      if (kind == 0) {
+        break;
+      }
+      if (kind == 1) {
+        o++;
+        continue;
+      }
+      if (o + 1 >= off) {
+        break;
+      }
+      {
+        uint8_t olen = tcp[o + 1];
+        if (olen < 2 || o + olen > off) {
+          break;
+        }
+        if (kind == 2 && olen == 4) {
+          uint16_t m = get_be16(tcp + o + 2);
+          if (m >= 536 && m < c->mss) {
+            c->mss = m;
+          }
+        }
+        o += olen;
+      }
+    }
+  }
+  if (fwd_seg_send(c, dev, F_SYN | F_ACK, iss, NULL, 0) == 0) {
+    c->snd_nxt = iss + 1;
+    c->state = 1;
+    c->last_data_tx_ms = now;
+    LOG_DEBUG("%s: SYN on %u from %u.%u.%u.%u:%u", c->socks ? "wg-socks" : "wg-portfwd",
+              (unsigned)dport, (unsigned)((src >> 24) & 255), (unsigned)((src >> 16) & 255),
+              (unsigned)((src >> 8) & 255), (unsigned)(src & 255), (unsigned)sport);
+  } else {
+    c->dead = 1;
+  }
+  return c;
+}
+
 void sliver_wgfwd_rx(sliver_wgfwd_t *f, sliver_wg_device_t *dev, const uint8_t *buf,
                      size_t len) {
   size_t ihl, total, tlen, off, dlen;
@@ -486,64 +779,11 @@ void sliver_wgfwd_rx(sliver_wgfwd_t *f, sliver_wg_device_t *dev, const uint8_t *
   }
   c = fwd_find_conn(f, src, sport, dst, dport);
   if (c == NULL) {
-    wgfwd_listener_t *l = NULL;
     if ((flags & (F_SYN | F_ACK | F_RST)) == F_SYN) {
-      l = fwd_find_listener(f->listeners, dport);
-    }
-    if (l != NULL) {
-      uint32_t iss = fwd_random_iss();
-      c = fwd_alloc_conn(f);
-      if (c != NULL) {
-        c->remote_ip = src;
-        c->remote_port = sport;
-        c->local_ip = dst;
-        c->local_port = dport;
-        c->rcv_nxt = seq + 1;
-        c->snd_una = iss;
-        c->peer_wnd = win != 0 ? win : 65535;
-        c->created_ms = now;
-        c->listener_id = l->id;
-        (void)snprintf(c->remote, sizeof(c->remote), "%s", l->remote);
-        /* Peer MSS option (kind 2, len 4). */
-        if (off > 20) {
-          size_t o = 20;
-          while (o < off) {
-            uint8_t kind = tcp[o];
-            if (kind == 0) {
-              break;
-            }
-            if (kind == 1) {
-              o++;
-              continue;
-            }
-            if (o + 1 >= off) {
-              break;
-            }
-            {
-              uint8_t olen = tcp[o + 1];
-              if (olen < 2 || o + olen > off) {
-                break;
-              }
-              if (kind == 2 && olen == 4) {
-                uint16_t m = get_be16(tcp + o + 2);
-                if (m >= 536 && m < c->mss) {
-                  c->mss = m;
-                }
-              }
-              o += olen;
-            }
-          }
-        }
-        if (fwd_seg_send(c, dev, F_SYN | F_ACK, iss, NULL, 0) == 0) {
-          c->snd_nxt = iss + 1;
-          c->state = 1;
-          c->last_data_tx_ms = now;
-          LOG_DEBUG("wg-portfwd: SYN on %u from %u.%u.%u.%u:%u", (unsigned)dport,
-                    (unsigned)((src >> 24) & 255), (unsigned)((src >> 16) & 255),
-                    (unsigned)((src >> 8) & 255), (unsigned)(src & 255), (unsigned)sport);
-        } else {
-          c->dead = 1;
-        }
+      wgfwd_listener_t *l = fwd_find_listener(f->listeners, dport);
+      wgfwd_socks_t *sk = l == NULL ? fwd_find_socks(f->socks, dport) : NULL;
+      if (l != NULL || sk != NULL) {
+        (void)fwd_accept_syn(f, dev, src, sport, dst, dport, seq, win, tcp, off, now, l, sk);
       }
     }
     sliver_mutex_unlock(f->lock);
@@ -711,6 +951,9 @@ void sliver_wgfwd_destroy(sliver_wgfwd_t *f) {
   for (i = 0; i < WGFWD_MAX_LISTENERS; ++i) {
     f->listeners[i].used = 0;
   }
+  for (i = 0; i < WGFWD_MAX_SOCKS; ++i) {
+    f->socks[i].used = 0;
+  }
   for (i = 0; i < WGFWD_MAX_CONNS; ++i) {
     if (f->conns[i].used) {
       f->conns[i].stop = 1;
@@ -786,7 +1029,7 @@ int sliver_wgfwd_remove(sliver_wgfwd_t *f, int32_t id, sliver_wgfwd_entry_t *rem
   if (found) {
     for (i = 0; i < WGFWD_MAX_CONNS; ++i) {
       wgfwd_conn_t *c = &f->conns[i];
-      if (c->used && c->listener_id == id) {
+      if (c->used && !c->socks && c->listener_id == id) {
         c->stop = 1;
         c->dead = 1;
       }
@@ -838,6 +1081,130 @@ int sliver_wgfwd_get(sliver_wgfwd_t *f, int index, sliver_wgfwd_entry_t *out) {
         (void)snprintf(out->local, sizeof(out->local), "%s:%u", ip,
                        (unsigned)f->listeners[i].port);
         (void)snprintf(out->remote, sizeof(out->remote), "%s", f->listeners[i].remote);
+        sliver_mutex_unlock(f->lock);
+        return 0;
+      }
+      n++;
+    }
+  }
+  sliver_mutex_unlock(f->lock);
+  return -1;
+}
+
+/* --- wg-socks control plane ---------------------------------------------- */
+
+int sliver_wgfwd_socks_add(sliver_wgfwd_t *f, int32_t port, int32_t *id_out, char *local_out,
+                           size_t local_cap) {
+  int i;
+  wgfwd_socks_t *sk = NULL;
+  char ip[32];
+
+  if (f == NULL || f->dead || port <= 0 || port > 65535) {
+    return -1;
+  }
+  sliver_mutex_lock(f->lock);
+  for (i = 0; i < WGFWD_MAX_SOCKS; ++i) {
+    if (!f->socks[i].used) {
+      sk = &f->socks[i];
+      break;
+    }
+  }
+  if (sk == NULL) {
+    sliver_mutex_unlock(f->lock);
+    return -1;
+  }
+  memset(sk, 0, sizeof(*sk));
+  sk->used = 1;
+  sk->id = f->next_socks_id++;
+  sk->port = (uint16_t)port;
+  if (id_out != NULL) {
+    *id_out = sk->id;
+  }
+  if (local_out != NULL && local_cap != 0) {
+    fwd_ip_str(f->local_ip, ip, sizeof(ip));
+    (void)snprintf(local_out, local_cap, "%s:%u", ip, (unsigned)sk->port);
+  }
+  sliver_mutex_unlock(f->lock);
+  LOG_DEBUG("wg-socks: listener %d on port %d", (int)sk->id, (int)port);
+  return 0;
+}
+
+int sliver_wgfwd_socks_remove(sliver_wgfwd_t *f, int32_t id, int32_t *id_out, char *local_out,
+                              size_t local_cap) {
+  int i;
+  int found = 0;
+  uint16_t port = 0;
+  char ip[32];
+
+  if (f == NULL || f->dead) {
+    return -1;
+  }
+  sliver_mutex_lock(f->lock);
+  for (i = 0; i < WGFWD_MAX_SOCKS; ++i) {
+    if (f->socks[i].used && f->socks[i].id == id) {
+      port = f->socks[i].port;
+      f->socks[i].used = 0;
+      found = 1;
+      break;
+    }
+  }
+  if (found) {
+    for (i = 0; i < WGFWD_MAX_CONNS; ++i) {
+      wgfwd_conn_t *c = &f->conns[i];
+      if (c->used && c->socks && c->socks_id == id) {
+        c->stop = 1;
+        c->dead = 1;
+      }
+    }
+  }
+  sliver_mutex_unlock(f->lock);
+  if (!found) {
+    return -1;
+  }
+  if (id_out != NULL) {
+    *id_out = id;
+  }
+  if (local_out != NULL && local_cap != 0) {
+    fwd_ip_str(f->local_ip, ip, sizeof(ip));
+    (void)snprintf(local_out, local_cap, "%s:%u", ip, (unsigned)port);
+  }
+  LOG_DEBUG("wg-socks: listener %d removed", (int)id);
+  return 0;
+}
+
+int sliver_wgfwd_socks_count(sliver_wgfwd_t *f) {
+  int i, n = 0;
+  if (f == NULL) {
+    return 0;
+  }
+  sliver_mutex_lock(f->lock);
+  for (i = 0; i < WGFWD_MAX_SOCKS; ++i) {
+    if (f->socks[i].used) {
+      n++;
+    }
+  }
+  sliver_mutex_unlock(f->lock);
+  return n;
+}
+
+int sliver_wgfwd_socks_get(sliver_wgfwd_t *f, int index, int32_t *id_out, char *local_out,
+                           size_t local_cap) {
+  int i, n = 0;
+  char ip[32];
+  if (f == NULL) {
+    return -1;
+  }
+  sliver_mutex_lock(f->lock);
+  for (i = 0; i < WGFWD_MAX_SOCKS; ++i) {
+    if (f->socks[i].used) {
+      if (n == index) {
+        if (id_out != NULL) {
+          *id_out = f->socks[i].id;
+        }
+        if (local_out != NULL && local_cap != 0) {
+          fwd_ip_str(f->local_ip, ip, sizeof(ip));
+          (void)snprintf(local_out, local_cap, "%s:%u", ip, (unsigned)f->socks[i].port);
+        }
         sliver_mutex_unlock(f->lock);
         return 0;
       }
