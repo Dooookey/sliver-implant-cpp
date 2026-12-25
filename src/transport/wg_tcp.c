@@ -510,13 +510,17 @@ long sliver_wg_tcp_write(sliver_wg_tcp_t *t, const void *buf, size_t len) {
 
 long sliver_wg_tcp_read(sliver_wg_tcp_t *t, void *buf, size_t len) {
   uint8_t *out = (uint8_t *)buf;
-  int64_t deadline;
+  uint64_t deadline;
   size_t n;
 
   if (t == NULL || t->lock == NULL || buf == NULL) {
     return -1;
   }
-  deadline = (int64_t)sliver_now_ms() + 30000;
+  /* Mirror the TLS transport: -2 means "nothing available yet" after one short poll
+   * window, so yamux keeps its partial header and retries; -1 is a fatal transport
+   * error. Returning -1 on an idle timeout made yamux fail the session after ~30 s
+   * without traffic (server: "yamux: keepalive failed: i/o deadline reached"). */
+  deadline = sliver_now_ms() + 100;
   for (;;) {
     sliver_mutex_lock(t->lock);
     if (t->rx_len > 0) {
@@ -535,15 +539,15 @@ long sliver_wg_tcp_read(sliver_wg_tcp_t *t, void *buf, size_t len) {
       sliver_mutex_unlock(t->lock);
       return 0;
     }
-    if ((int64_t)sliver_now_ms() > deadline) {
+    if (sliver_now_ms() >= deadline) {
       sliver_mutex_unlock(t->lock);
-      return -1;
+      return -2;
     }
-    /* Poll for at most ~50 ms while holding the state lock, then release it briefly so
-     * concurrent senders (heartbeat thread, handlers) can use the tunnel. */
-    (void)tcp_pump_locked(t, 50);
+    /* Poll for at most ~40 ms while holding the state lock, then release it briefly
+     * so concurrent senders (heartbeat thread, handlers) can use the tunnel. */
+    (void)tcp_pump_locked(t, 40);
     sliver_mutex_unlock(t->lock);
-    sliver_sleep_ms(10);
+    sliver_sleep_ms(5);
   }
 }
 

@@ -92,10 +92,17 @@ int main(int argc, char **argv) {
     return 1;
   }
   printf("STEP2 tcp connect OK\n");
-  while (rlen < sizeof(reply) - 1) {
-    n = sliver_wg_tcp_read(tcp, reply + rlen, sizeof(reply) - 1 - rlen);
-    if (n <= 0) break;
-    rlen += (size_t)n;
+  {
+    uint64_t deadline = sliver_now_ms() + 4000;
+    while (rlen < sizeof(reply) - 1) {
+      n = sliver_wg_tcp_read(tcp, reply + rlen, sizeof(reply) - 1 - rlen);
+      if (n == -2) {
+        if (sliver_now_ms() >= deadline) break;
+        continue;
+      }
+      if (n <= 0) break;
+      rlen += (size_t)n;
+    }
   }
   printf("STEP2 key exchange reply: %u bytes\n", (unsigned)rlen);
   if (rlen != 0) hexdump("reply", reply, rlen);

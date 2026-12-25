@@ -37,6 +37,7 @@
 #include "sliver/wg_tcp.h"
 
 #include "sliver/log.h"
+#include "sliver/platform.h"
 
 typedef struct {
   sliver_wg_device_t dev;
@@ -93,8 +94,15 @@ static void wg_dial_err(char *err, size_t err_len, const char *msg) {
 /* Reads the key-exchange reply (the server writes at most 256 bytes, then closes). */
 static void wg_read_key_exchange(sliver_wg_tcp_t *tcp, char *reply, size_t cap, size_t *out_len) {
   size_t total = 0;
+  uint64_t deadline = sliver_now_ms() + 5000;
   while (total + 1 < cap && total <= 256) {
     long n = sliver_wg_tcp_read(tcp, reply + total, cap - 1 - total);
+    if (n == -2) {
+      if (sliver_now_ms() >= deadline) {
+        break;
+      }
+      continue;
+    }
     if (n <= 0) {
       break;
     }
