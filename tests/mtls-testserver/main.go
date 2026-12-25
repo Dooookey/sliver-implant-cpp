@@ -283,67 +283,77 @@ func handleBeacon(conn net.Conn, clientPub ed25519.PublicKey, serverPriv ed25519
 	}
 	defer sess.Close()
 
-	stream, err := sess.AcceptStream()
-	if err != nil {
-		log.Printf("beacon accept: %v", err)
-		return
-	}
-	sig, env, err := readFrame(stream)
-	if err != nil {
-		log.Printf("beacon frame: %v", err)
-		return
-	}
-	if !ed25519.Verify(clientPub, env, sig[10:]) {
-		log.Printf("beacon signature INVALID")
-		return
-	}
-
-	ev, eb := envelopeFields(env)
-	body := eb[3]
-	bv, bb := envelopeFields(body)
-
-	switch ev[2] {
-	case 93: // MsgBeaconRegister
-		name := ""
-		if reg, ok := bb[4]; ok {
-			if _, rbb := envelopeFields(reg); rbb[1] != nil {
-				name = string(rbb[1])
-			}
+	// Aligned with the real server: one yamux session carries every check-in, and a
+	// response envelope goes out on a NEW stream opened by the server (the server's
+	// ImplantConnection sender loop does session.Open()); it is never written on the
+	// stream that carried the request. The old fixture replied on the request stream and
+	// closed the connection after one message, which misled the implant side.
+	for {
+		stream, err := sess.AcceptStream()
+		if err != nil {
+			log.Printf("beacon accept: %v", err)
+			return
 		}
-		fmt.Printf("BEACON REGISTER ok: id=%q interval=%d jitter=%d name=%q\n",
-			string(bb[1]), int64(bv[2]), int64(bv[3]), name)
-	case 94: // MsgBeaconTasks
-		tasks := countField(body, 2)
-		fmt.Printf("BEACON CHECKIN ok: tasks=%d\n", tasks)
-		if tasks == 0 && atomic.CompareAndSwapInt32(&beaconTaskInjected, 0, 1) {
-			id := string(bb[1])
-			// Two tasks: an `ls` (must succeed) and a `portfwd` (must be refused by
-			// the implant's capability gate rather than hanging). A shell used to be
-			// the "refused" probe, but beacon now buffers shell frames
-			// (SLIVER_CAP_SHELL_BUFFERED), so that task would spawn a real child and
-			// leave its output in later check-ins.
-			lsTask := makeEnvelope(7, 5, protoStr(1, "."))
-			fwdTask := makeEnvelope(8, 80, protoStr(1, "127.0.0.1"))
-			var bt []byte
-			bt = append(bt, protoStr(1, id)...)
-			for _, task := range [][]byte{lsTask, fwdTask} {
-				bt = append(bt, appendUvarint(nil, 2<<3|2)...)
-				bt = appendUvarint(bt, uint64(len(task)))
-				bt = append(bt, task...)
-			}
-			bt = append(bt, appendUvarint(nil, 3<<3)...)
-			bt = appendUvarint(bt, 1)
-			reply := makeEnvelope(0, 94, bt)
-			// Reply on the SAME stream as the check-in: that is the one the implant reads. Opening a
-			// new stream left the reply unread, so every check-in kept reporting tasks=0.
-			_ = writeFrame(stream, rawSignature(serverPriv, serverPub, reply), reply)
-			// The implant reads the reply after sending its check-in; closing at once turned that read
-			// into EOF (observed as 'recv rc=1 len=0').
-			time.Sleep(500 * time.Millisecond)
-			fmt.Printf("BEACON TASKS sent: ls(type=5,id=7) portfwd(type=80,id=8)\n")
+		sig, env, err := readFrame(stream)
+		if err != nil {
+			log.Printf("beacon frame: %v", err)
+			stream.Close()
+			continue
 		}
-	default:
-		fmt.Printf("BEACON unexpected type=%d\n", ev[2])
+		if !ed25519.Verify(clientPub, env, sig[10:]) {
+			log.Printf("beacon signature INVALID")
+			stream.Close()
+			continue
+		}
+
+		ev, eb := envelopeFields(env)
+		body := eb[3]
+		bv, bb := envelopeFields(body)
+
+		switch ev[2] {
+		case 93: // MsgBeaconRegister
+			name := ""
+			if reg, ok := bb[4]; ok {
+				if _, rbb := envelopeFields(reg); rbb[1] != nil {
+					name = string(rbb[1])
+				}
+			}
+			fmt.Printf("BEACON REGISTER ok: id=%q interval=%d jitter=%d name=%q\n",
+				string(bb[1]), int64(bv[2]), int64(bv[3]), name)
+		case 94: // MsgBeaconTasks
+			tasks := countField(body, 2)
+			fmt.Printf("BEACON CHECKIN ok: tasks=%d\n", tasks)
+			if tasks == 0 && atomic.CompareAndSwapInt32(&beaconTaskInjected, 0, 1) {
+				id := string(bb[1])
+				// Two tasks: an `ls` (must succeed) and a `portfwd` (must be refused by
+				// the implant's capability gate rather than hanging).
+				lsTask := makeEnvelope(7, 5, protoStr(1, "."))
+				fwdTask := makeEnvelope(8, 80, protoStr(1, "127.0.0.1"))
+				var bt []byte
+				bt = append(bt, protoStr(1, id)...)
+				for _, task := range [][]byte{lsTask, fwdTask} {
+					bt = append(bt, appendUvarint(nil, 2<<3|2)...)
+					bt = appendUvarint(bt, uint64(len(task)))
+					bt = append(bt, task...)
+				}
+				bt = append(bt, appendUvarint(nil, 3<<3)...)
+				bt = appendUvarint(bt, 1)
+				reply := makeEnvelope(0, 94, bt)
+				out, oerr := sess.Open()
+				if oerr != nil {
+					log.Printf("beacon reply stream: %v", oerr)
+					stream.Close()
+					return
+				}
+				_ = writeFrame(out, rawSignature(serverPriv, serverPub, reply), reply)
+				time.Sleep(200 * time.Millisecond)
+				out.Close()
+				fmt.Printf("BEACON TASKS sent: ls(type=5,id=7) portfwd(type=80,id=8)\n")
+			}
+		default:
+			fmt.Printf("BEACON unexpected type=%d\n", ev[2])
+		}
+		stream.Close()
 	}
 }
 
