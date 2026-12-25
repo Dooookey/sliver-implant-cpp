@@ -60,12 +60,17 @@
 #define WASI_ENOSPC 51
 #define WASI_ENOSYS 52
 #define WASI_ESPIPE 70
+#define WASI_EEXIST 20
+#define WASI_EISDIR 31
+#define WASI_ENOTDIR 54
+#define WASI_ENOTCAPABLE 76
 
 /* Kind values must keep 0 free: ext_fd() treats kind 0 as "slot unused". */
 #define EXT_FD_NONE 0
 #define EXT_FD_STDIO 1
 #define EXT_FD_PREOPEN 2
 #define EXT_FD_FILE 3
+#define EXT_FD_DIR 4 /* opened directory (P-D1) */
 
 typedef struct {
   int kind;
@@ -124,6 +129,158 @@ static int ext_find_file(ext_ctx_t *ctx, const char *name, uint32_t name_len) {
     }
   }
   return -1;
+}
+
+/* --- memfs path model (P-D1) --------------------------------------------- */
+/* Paths are kept relative to the preopen "." without a leading slash. "//" and "." components
+ * are collapsed; ".." is refused with ENOTCAPABLE (WASI capability model). Returns 0, -1 when
+ * the path does not fit, -2 for "..". */
+static int ext_path_normalize(const char *path, uint32_t path_len, char *out, size_t cap) {
+  size_t o = 0;
+  uint32_t i = 0;
+  if (out == NULL || cap == 0 || (path == NULL && path_len != 0)) {
+    return -1;
+  }
+  while (i < path_len && path[i] == '/') {
+    i++;
+  }
+  while (i < path_len) {
+    uint32_t start = i;
+    uint32_t len;
+    while (i < path_len && path[i] != '/') {
+      i++;
+    }
+    len = i - start;
+    if (len == 1 && path[start] == '.') {
+      /* "." component: skip */
+    } else if (len == 2 && path[start] == '.' && path[start + 1] == '.') {
+      return -2;
+    } else {
+      if (o != 0) {
+        if (o + 1 >= cap) {
+          return -1;
+        }
+        out[o++] = '/';
+      }
+      if (o + len >= cap) {
+        return -1;
+      }
+      memcpy(out + o, path + start, len);
+      o += len;
+    }
+    while (i < path_len && path[i] == '/') {
+      i++;
+    }
+  }
+  out[o] = '\0';
+  return 0;
+}
+
+static int ext_is_dir(ext_ctx_t *ctx, const char *path) {
+  uint32_t i;
+  for (i = 0; i < ctx->dir_count; ++i) {
+    if (strcmp(ctx->dirs[i], path) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void ext_parent_of(const char *path, char *out, size_t cap) {
+  const char *slash = strrchr(path, '/');
+  size_t n;
+  if (slash == NULL) {
+    out[0] = '\0';
+    return;
+  }
+  n = (size_t)(slash - path);
+  if (n >= cap) {
+    n = cap - 1;
+  }
+  memcpy(out, path, n);
+  out[n] = '\0';
+}
+
+/* Parent exists: "" (root) or a directory. This is what makes the tree a real hierarchy. */
+static int ext_parent_exists(ext_ctx_t *ctx, const char *path) {
+  char parent[260];
+  ext_parent_of(path, parent, sizeof(parent));
+  return parent[0] == '\0' || ext_is_dir(ctx, parent);
+}
+
+/* True when `parent` ("": root) is the direct parent of `path`; returns the base name. */
+static int ext_child_of(const char *parent, const char *path, const char **base, size_t *base_len) {
+  size_t plen = strlen(parent);
+  const char *rest;
+  if (plen == 0) {
+    if (strchr(path, '/') != NULL) {
+      return 0;
+    }
+    *base = path;
+    *base_len = strlen(path);
+    return 1;
+  }
+  if (strncmp(path, parent, plen) != 0 || path[plen] != '/') {
+    return 0;
+  }
+  rest = path + plen + 1;
+  if (rest[0] == '\0' || strchr(rest, '/') != NULL) {
+    return 0;
+  }
+  *base = rest;
+  *base_len = strlen(rest);
+  return 1;
+}
+
+/* Directory fd path: "" for root (preopen fd 3 or an fd opened on the root). */
+static const char *ext_fd_dir_path(ext_ctx_t *ctx, ext_fd_t *entry) {
+  if (entry->kind == EXT_FD_PREOPEN || entry->file_index == 0) {
+    return "";
+  }
+  if (entry->file_index > ctx->dir_count) {
+    return "";
+  }
+  return ctx->dirs[entry->file_index - 1];
+}
+
+/* Resolves `path` relative to `dirfd` into a normalised memfs path. Returns 0 or a WASI errno. */
+static uint32_t ext_resolve(ext_ctx_t *ctx, uint32_t dirfd, const char *path, uint32_t path_len,
+                            char *full, size_t cap) {
+  ext_fd_t *dir = ext_fd(ctx, dirfd);
+  char norm[260];
+  const char *base;
+  int nrc;
+  if (ctx == NULL || dir == NULL ||
+      (dir->kind != EXT_FD_PREOPEN && dir->kind != EXT_FD_DIR)) {
+    return WASI_EBADF;
+  }
+  nrc = ext_path_normalize(path, path_len, norm, sizeof(norm));
+  if (nrc == -2) {
+    return WASI_ENOTCAPABLE;
+  }
+  if (nrc != 0) {
+    return WASI_ENOENT;
+  }
+  base = ext_fd_dir_path(ctx, dir);
+  if (base[0] == '\0') {
+    if (strlen(norm) >= cap) {
+      return WASI_ENOSPC;
+    }
+    strcpy(full, norm);
+  } else if (norm[0] == '\0') {
+    if (strlen(base) >= cap) {
+      return WASI_ENOSPC;
+    }
+    strcpy(full, base);
+  } else {
+    if (strlen(base) + 1 + strlen(norm) >= cap) {
+      return WASI_ENOSPC;
+    }
+    strcpy(full, base);
+    strcat(full, "/");
+    strcat(full, norm);
+  }
+  return WASI_ESUCCESS;
 }
 
 /* --- WASI imports: arguments and environment ---------------------------- */
@@ -333,7 +490,9 @@ m3ApiRawFunction(ext_fd_fdstat_get) {
   if (entry == NULL) {
     m3ApiReturn(WASI_EBADF);
   }
-  filetype = (entry->kind == EXT_FD_PREOPEN) ? WASI_FILETYPE_DIRECTORY : WASI_FILETYPE_REGULAR;
+  filetype = (entry->kind == EXT_FD_PREOPEN || entry->kind == EXT_FD_DIR)
+                 ? WASI_FILETYPE_DIRECTORY
+                 : WASI_FILETYPE_REGULAR;
   /* struct fdstat { u8 filetype; u8 flags; u16 pad; u64 rights_base; u64 rights_inheriting } */
   m3ApiCheckMem(stat, 24)
   memset(stat, 0, 24);
@@ -353,45 +512,84 @@ m3ApiRawFunction(ext_path_open) {
   m3ApiGetArg(uint32_t, fdflags)
   m3ApiGetArgMem(uint32_t *, fd_out)
   ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
-  ext_fd_t *dir = ext_fd(ctx, dirfd);
-  int file_index;
+  char full[520];
+  uint32_t rerr;
   uint32_t slot;
+  uint32_t i;
+  int file_index;
+  int dir_index = -1;
 
   (void)dirflags;
   (void)rights_base;
   (void)rights_inheriting;
   (void)fdflags;
-  if (ctx == NULL || dir == NULL || dir->kind != EXT_FD_PREOPEN) {
+  if (ctx == NULL) {
     m3ApiReturn(WASI_EBADF);
   }
   m3ApiCheckMem(path, path_len)
-  file_index = ext_find_file(ctx, path, path_len);
-  if (file_index < 0) {
-    /* oflags bit 0 is CREAT: make an empty entry so fd_write has somewhere to go. */
-    if ((oflags & 1u) != 0 && ctx->file_count < EXT_FILE_MAX) {
-      char *copy = (char *)malloc((size_t)path_len + 1);
-      if (copy == NULL) {
-        m3ApiReturn(WASI_ENOSPC);
+  m3ApiCheckMem(fd_out, sizeof(uint32_t))
+  rerr = ext_resolve(ctx, dirfd, path, path_len, full, sizeof(full));
+  if (rerr != WASI_ESUCCESS) {
+    m3ApiReturn(rerr);
+  }
+  /* Directory (root or one created/opened): open as a directory fd for fd_readdir. */
+  if (full[0] != '\0') {
+    for (i = 0; i < ctx->dir_count; ++i) {
+      if (strcmp(ctx->dirs[i], full) == 0) {
+        dir_index = (int)i;
+        break;
       }
-      memcpy(copy, path, path_len);
-      copy[path_len] = 0;
-      ctx->files[ctx->file_count].name = copy;
-      ctx->files[ctx->file_count].data = NULL;
-      ctx->files[ctx->file_count].len = 0;
-      ctx->files[ctx->file_count].cap = 0;
-      ctx->files[ctx->file_count].dirty = 1;
-      file_index = (int)ctx->file_count;
-      ctx->file_count++;
-    } else {
-      m3ApiReturn(WASI_ENOENT);
     }
+  }
+  if (full[0] == '\0' || dir_index >= 0) {
+    for (slot = 4; slot < EXT_FD_MAX; ++slot) {
+      if (ctx->fds[slot].kind == 0) {
+        ctx->fds[slot].kind = EXT_FD_DIR;
+        ctx->fds[slot].file_index = (dir_index < 0) ? 0 : (dir_index + 1);
+        ctx->fds[slot].offset = 0;
+        m3ApiWriteMem32(fd_out, slot)
+        m3ApiReturn(WASI_ESUCCESS)
+      }
+    }
+    m3ApiReturn(WASI_EBADF) /* fd table exhausted */
+  }
+  file_index = ext_find_file(ctx, full, (uint32_t)strlen(full));
+  if (file_index >= 0) {
+    if ((oflags & 2u) != 0) {
+      m3ApiReturn(WASI_ENOTDIR)
+    }
+  } else {
+    char *copy;
+    if ((oflags & 2u) != 0) {
+      m3ApiReturn(WASI_ENOENT) /* O_DIRECTORY on a path that is not a directory */
+    }
+    if ((oflags & 1u) == 0) {
+      m3ApiReturn(WASI_ENOENT)
+    }
+    if (!ext_parent_exists(ctx, full)) {
+      m3ApiReturn(WASI_ENOENT) /* parent directory does not exist */
+    }
+    if (ctx->file_count >= EXT_FILE_MAX) {
+      m3ApiReturn(WASI_ENOSPC)
+    }
+    copy = (char *)malloc(strlen(full) + 1);
+    if (copy == NULL) {
+      m3ApiReturn(WASI_ENOSPC)
+    }
+    strcpy(copy, full);
+    ctx->files[ctx->file_count].name = copy;
+    ctx->files[ctx->file_count].data = NULL;
+    ctx->files[ctx->file_count].len = 0;
+    ctx->files[ctx->file_count].cap = 0;
+    ctx->files[ctx->file_count].dirty = 1;
+    file_index = (int)ctx->file_count;
+    ctx->file_count++;
   }
   for (slot = 4; slot < EXT_FD_MAX; ++slot) {
     if (ctx->fds[slot].kind == 0) {
       ctx->fds[slot].kind = EXT_FD_FILE;
       ctx->fds[slot].file_index = file_index;
       ctx->fds[slot].offset = 0;
-      m3ApiCheckMem(fd_out, sizeof(uint32_t))
       m3ApiWriteMem32(fd_out, slot)
       m3ApiReturn(WASI_ESUCCESS)
     }
@@ -451,8 +649,20 @@ m3ApiRawFunction(ext_fd_seek) {
   int64_t base = 0;
   int64_t target;
 
-  if (ctx == NULL || entry == NULL || entry->kind != EXT_FD_FILE) {
+  if (ctx == NULL || entry == NULL ||
+      (entry->kind != EXT_FD_FILE && entry->kind != EXT_FD_DIR)) {
     m3ApiReturn(WASI_EBADF);
+  }
+  if (entry->kind == EXT_FD_DIR) {
+    /* Directory fds have no byte offsets; seeking to 0 is allowed (WASI uses cookies for
+     * fd_readdir, not the file offset). */
+    if (whence == 0 && offset == 0) {
+      entry->offset = 0;
+      m3ApiCheckMem(newoffset, sizeof(uint64_t))
+      *newoffset = 0;
+      m3ApiReturn(WASI_ESUCCESS)
+    }
+    m3ApiReturn(WASI_ESPIPE);
   }
   if (whence == 0) {
     base = 0;
@@ -479,22 +689,33 @@ m3ApiRawFunction(ext_path_create_directory) {
   m3ApiGetArgMem(const char *, path)
   m3ApiGetArg(uint32_t, path_len)
   ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
-  ext_fd_t *dir = ext_fd(ctx, dirfd);
+  char full[520];
+  uint32_t rerr;
   char *copy;
 
-  if (ctx == NULL || dir == NULL || dir->kind != EXT_FD_PREOPEN) {
+  if (ctx == NULL) {
     m3ApiReturn(WASI_EBADF);
   }
-  if (ctx->dir_count >= EXT_FILE_MAX) {
-    m3ApiReturn(WASI_ENOSPC);
-  }
   m3ApiCheckMem(path, path_len)
-  copy = (char *)malloc((size_t)path_len + 1);
-  if (copy == NULL) {
-    m3ApiReturn(WASI_ENOSPC);
+  rerr = ext_resolve(ctx, dirfd, path, path_len, full, sizeof(full));
+  if (rerr != WASI_ESUCCESS) {
+    m3ApiReturn(rerr);
   }
-  memcpy(copy, path, path_len);
-  copy[path_len] = 0;
+  if (full[0] == '\0' || ext_is_dir(ctx, full) ||
+      ext_find_file(ctx, full, (uint32_t)strlen(full)) >= 0) {
+    m3ApiReturn(WASI_EEXIST)
+  }
+  if (!ext_parent_exists(ctx, full)) {
+    m3ApiReturn(WASI_ENOENT) /* parent directory missing: the tree is enforced */
+  }
+  if (ctx->dir_count >= EXT_FILE_MAX) {
+    m3ApiReturn(WASI_ENOSPC)
+  }
+  copy = (char *)malloc(strlen(full) + 1);
+  if (copy == NULL) {
+    m3ApiReturn(WASI_ENOSPC)
+  }
+  strcpy(copy, full);
   ctx->dirs[ctx->dir_count++] = copy;
   m3ApiReturn(WASI_ESUCCESS)
 }
@@ -508,11 +729,19 @@ m3ApiRawFunction(ext_path_unlink_file) {
   ext_fd_t *dir = ext_fd(ctx, dirfd);
   int file_index;
 
-  if (ctx == NULL || dir == NULL || dir->kind != EXT_FD_PREOPEN) {
+  if (ctx == NULL || dir == NULL ||
+      (dir->kind != EXT_FD_PREOPEN && dir->kind != EXT_FD_DIR)) {
     m3ApiReturn(WASI_EBADF);
   }
   m3ApiCheckMem(path, path_len)
-  file_index = ext_find_file(ctx, path, path_len);
+  {
+    char full[520];
+    uint32_t rerr = ext_resolve(ctx, dirfd, path, path_len, full, sizeof(full));
+    if (rerr != WASI_ESUCCESS) {
+      m3ApiReturn(rerr);
+    }
+    file_index = ext_find_file(ctx, full, (uint32_t)strlen(full));
+  }
   if (file_index < 0) {
     m3ApiReturn(WASI_ENOENT);
   }
@@ -542,42 +771,76 @@ m3ApiRawFunction(ext_fd_readdir) {
   m3ApiGetArgMem(uint32_t *, bufused)
   ext_ctx_t *ctx = (ext_ctx_t *)(_ctx->userdata);
   ext_fd_t *entry = ext_fd(ctx, fd);
+  const char *dpath;
   uint32_t used = 0;
-  uint32_t index = (uint32_t)cookie; /* cookie is simply "how many entries were already sent" */
-  uint32_t total;
+  uint64_t pos = 0; /* index of the next candidate record in the cookie space */
+  int no_room = 0;
+  uint32_t i;
 
-  if (ctx == NULL || entry == NULL || entry->kind != EXT_FD_PREOPEN) {
+  if (ctx == NULL || entry == NULL ||
+      (entry->kind != EXT_FD_PREOPEN && entry->kind != EXT_FD_DIR)) {
     m3ApiReturn(WASI_EBADF);
   }
-  total = ctx->dir_count + ctx->file_count;
-  while (index < total) {
-    const char *name;
-    uint32_t name_len;
-    uint8_t type;
-    if (index < ctx->dir_count) {
-      name = ctx->dirs[index];
-      type = WASI_FILETYPE_DIRECTORY;
-    } else {
-      name = ctx->files[index - ctx->dir_count].name;
-      type = WASI_FILETYPE_REGULAR;
+  m3ApiCheckMem(bufused, sizeof(uint32_t))
+  dpath = ext_fd_dir_path(ctx, entry);
+  /* Only direct children of dpath are listed: directories first, then files. */
+  for (i = 0; i < ctx->dir_count && !no_room; ++i) {
+    const char *base = NULL;
+    size_t blen = 0;
+    if (!ext_child_of(dpath, ctx->dirs[i], &base, &blen)) {
+      continue;
     }
-    name_len = (uint32_t)strlen(name);
-    if (used + EXT_DIRENT_SIZE + name_len > buf_len) {
-      break; /* the caller gets a short buffer and asks again with the returned cookie */
+    if (pos < cookie) {
+      pos++;
+      continue;
     }
-    m3ApiCheckMem(buf + used, EXT_DIRENT_SIZE + name_len)
+    if (used + EXT_DIRENT_SIZE + blen > buf_len) {
+      no_room = 1;
+      break;
+    }
+    m3ApiCheckMem(buf + used, EXT_DIRENT_SIZE + blen)
     memset(buf + used, 0, EXT_DIRENT_SIZE);
     {
-      uint64_t next = (uint64_t)(index + 1);
-      uint64_t ino = (uint64_t)(index + 1);
+      uint64_t next = pos + 1;
+      uint64_t ino = pos + 1;
+      uint32_t namelen = (uint32_t)blen;
       memcpy(buf + used, &next, sizeof(uint64_t));
       memcpy(buf + used + 8, &ino, sizeof(uint64_t));
-      memcpy(buf + used + 16, &name_len, sizeof(uint32_t));
-      buf[used + 20] = type;
+      memcpy(buf + used + 16, &namelen, sizeof(uint32_t));
+      buf[used + 20] = WASI_FILETYPE_DIRECTORY;
     }
-    memcpy(buf + used + EXT_DIRENT_SIZE, name, name_len);
-    used += EXT_DIRENT_SIZE + name_len;
-    index++;
+    memcpy(buf + used + EXT_DIRENT_SIZE, base, blen);
+    used += EXT_DIRENT_SIZE + (uint32_t)blen;
+    pos++;
+  }
+  for (i = 0; i < ctx->file_count && !no_room; ++i) {
+    const char *base = NULL;
+    size_t blen = 0;
+    if (!ext_child_of(dpath, ctx->files[i].name, &base, &blen)) {
+      continue;
+    }
+    if (pos < cookie) {
+      pos++;
+      continue;
+    }
+    if (used + EXT_DIRENT_SIZE + blen > buf_len) {
+      no_room = 1;
+      break;
+    }
+    m3ApiCheckMem(buf + used, EXT_DIRENT_SIZE + blen)
+    memset(buf + used, 0, EXT_DIRENT_SIZE);
+    {
+      uint64_t next = pos + 1;
+      uint64_t ino = pos + 1;
+      uint32_t namelen = (uint32_t)blen;
+      memcpy(buf + used, &next, sizeof(uint64_t));
+      memcpy(buf + used + 8, &ino, sizeof(uint64_t));
+      memcpy(buf + used + 16, &namelen, sizeof(uint32_t));
+      buf[used + 20] = WASI_FILETYPE_REGULAR;
+    }
+    memcpy(buf + used + EXT_DIRENT_SIZE, base, blen);
+    used += EXT_DIRENT_SIZE + (uint32_t)blen;
+    pos++;
   }
   m3ApiWriteMem32(bufused, used)
   m3ApiReturn(WASI_ESUCCESS)
@@ -592,7 +855,7 @@ m3ApiRawFunction(ext_fd_close) {
   if (entry == NULL) {
     m3ApiReturn(WASI_EBADF);
   }
-  if (entry->kind != EXT_FD_FILE) {
+  if (entry->kind != EXT_FD_FILE && entry->kind != EXT_FD_DIR) {
     m3ApiReturn(WASI_ESUCCESS); /* closing stdio/preopen is a no-op */
   }
   memset(entry, 0, sizeof(*entry));

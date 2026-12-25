@@ -159,7 +159,8 @@ if(SLIVER_ENABLE_WASM_EXT)
     "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-cat.wasm"
     "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-write.wasm"
     "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-spin.wasm"
-    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-ls.wasm")
+    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-ls.wasm"
+    "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/wasi-memfs.wasm")
 
   # The `wasm` RPC family (register/list/exec/deregister) driven through the real handlers.
   add_executable(test_wasm_rpc unit/test_wasm_rpc.c)

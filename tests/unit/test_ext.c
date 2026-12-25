@@ -105,6 +105,7 @@ int main(int argc, char **argv) {
   const char *write_path = "tests/fixtures/wasi-write.wasm";
   const char *spin_path = "tests/fixtures/wasi-spin.wasm";
   const char *ls_path = "tests/fixtures/wasi-ls.wasm";
+  const char *memfs_path = "tests/fixtures/wasi-memfs.wasm";
 
   if (argc > 1) {
     hello_path = argv[1];
@@ -120,6 +121,9 @@ int main(int argc, char **argv) {
   }
   if (argc > 5) {
     ls_path = argv[5];
+  }
+  if (argc > 6) {
+    memfs_path = argv[6];
   }
 
   run_case("hello", hello_path, NULL, 0, "hello\n", 6, 0, 0);
@@ -365,6 +369,73 @@ int main(int argc, char **argv) {
       }
       sliver_ext_files_free(files, 1);
     }
+  }
+
+  /* P-D1: a real memfs hierarchy. The fixture creates a, a/b, a/b/c, creates a/f1.txt through
+   * path_open(CREAT), opens "a" with path_open(O_DIRECTORY), prints the raw dirents of the
+   * root and of "a", then tries path_create_directory(3, "x/y") (missing parent -> 44). */
+  {
+    const char *args[1];
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    int exit_code = -1;
+    char err[256];
+    size_t parse = 0;
+    int records = 0;
+    int saw_root_a = 0;
+    int saw_b = 0;
+    int saw_f1 = 0;
+    uint32_t trailing = 0;
+
+    sliver_ext_file_t files[8];
+    size_t mcount = 0;
+
+    memset(files, 0, sizeof(files));
+    memset(err, 0, sizeof(err));
+    args[0] = "memfs";
+    if (sliver_ext_run(memfs_path, args, 1, files, &mcount, &out, &out_len, &exit_code, err,
+                       sizeof(err)) != 0) {
+      printf("FAIL memfs: %s\n", err);
+      failures++;
+    } else {
+      check(exit_code == 0, "memfs: exit code");
+      check(mcount == 1 && files[0].name != NULL &&
+                strcmp(files[0].name, "a/f1.txt") == 0,
+            "memfs: the created file keeps its hierarchy path (a/f1.txt)");
+      while (parse + 24 <= out_len) {
+        uint32_t name_len = 0;
+        uint8_t type = 0;
+        memcpy(&name_len, out + parse + 16, 4);
+        type = out[parse + 20];
+        if (name_len == 0 || name_len > 64 || parse + 24 + name_len > out_len) {
+          break;
+        }
+        if (records == 0 && name_len == 1 && out[parse + 24] == 'a' && type == 3) {
+          saw_root_a = 1;
+        }
+        if (records == 1 && name_len == 1 && out[parse + 24] == 'b' && type == 3) {
+          saw_b = 1;
+        }
+        if (records == 2 && name_len == 6 && memcmp(out + parse + 24, "f1.txt", 6) == 0 &&
+            type == 4) {
+          saw_f1 = 1;
+        }
+        parse += 24 + name_len;
+        records++;
+      }
+      if (out_len - parse == 4) {
+        memcpy(&trailing, out + parse, 4);
+      }
+      printf("memfs: %u byte(s), %d records, trailing errno=%u\n", (unsigned)out_len, records,
+             (unsigned)trailing);
+      check(records == 3, "memfs: root lists only 'a'; the 'a' fd lists 'b' and 'f1.txt'");
+      check(saw_root_a, "memfs: nested paths do not show up in the root listing");
+      check(saw_b, "memfs: 'a/b' is listed through the directory fd as 'b' (directory)");
+      check(saw_f1, "memfs: 'a/f1.txt' is listed through the directory fd as 'f1.txt' (regular)");
+      check(trailing == 44, "memfs: creating a directory with a missing parent returns ENOENT (44)");
+      free(out);
+    }
+    sliver_ext_files_free(files, 8);
   }
 
   /* v0.27: the wall-clock bound. With a 50 ms budget the spin module must be stopped for *time*,
