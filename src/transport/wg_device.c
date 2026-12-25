@@ -123,6 +123,9 @@ static int wg_rekey_consume(sliver_wg_device_t *d, const uint8_t *buf, size_t n)
   d->rekey_active = 0;
   d->last_send_ms = 0;
   LOG_DEBUG("wg: rekey complete");
+  /* Confirm the new keypair with an empty transport packet (same as wireguard-go after
+   * consuming a handshake response): promotes the responder's next keypair to current. */
+  (void)sliver_wg_device_send(d, NULL, 0);
   return 0;
 }
 
@@ -224,6 +227,11 @@ int sliver_wg_device_handshake(sliver_wg_device_t *d, int timeout_ms, int tries,
           d->handshake_done = 1;
           d->keys_installed_ms = (int64_t)sliver_now_ms();
           LOG_DEBUG("wg: handshake response consumed");
+          /* Handshake confirmation: an empty transport packet proves the new keypair to the
+           * responder so it promotes it for sending (wireguard-go's ConsumeMessageResponse
+           * path calls peer.SendKeepalive()). Without it an idle rekey leaves the responder
+           * sending with the old keypair, which the initiator no longer accepts. */
+          (void)sliver_wg_device_send(d, NULL, 0);
           return 0;
         }
         LOG_DEBUG("wg: response rejected, retrying");
@@ -280,6 +288,7 @@ int sliver_wg_device_poll(sliver_wg_device_t *d, uint8_t *out, size_t out_cap, s
         sliver_wg_handshake_consume_response(&d->session, buf, (size_t)n) == 0) {
       d->handshake_done = 1;
       d->keys_installed_ms = (int64_t)sliver_now_ms();
+      (void)sliver_wg_device_send(d, NULL, 0); /* handshake confirmation keepalive */
     }
     return 0; /* no IP packet in a handshake message */
   }
